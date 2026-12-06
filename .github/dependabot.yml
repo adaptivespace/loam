@@ -25,6 +25,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # Held back, a minor version at a time: each later minor is still proposed, so CI tells when it works again.
+    ignore:
+      - dependency-name: radicale
+        versions: [">=3.9.0, <3.10.0"]  # rejects port 0, which each e2e worker starts it on: #20
     groups:
       python:
         patterns: ["*"]
@@ -41,6 +45,9 @@ updates:
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # Held back, as radicale above.
+      - dependency-name: "@codemirror/view"
+        versions: ["6.44.x"]  # puts typed text at the end of the note: #19
     groups:
       npm:
         patterns: ["*"]
