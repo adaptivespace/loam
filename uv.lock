@@ -414,11 +414,11 @@ sdist = { url = "https://files.pythonhosted.org/packages/f0/6f/84e91828186bbfced
 
 [[package]]
 name = "dnspython"
-version = "2.9.0"
+version = "2.9.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ef/4a/50822184bd67cc6493f0fb6a880749158fcd31ab3fa07409acfd91f9fc85/dnspython-2.9.0.tar.gz", hash = "sha256:b44dc6b18f07a8b1c56676a19fbfdb5209415b046a9cece286baafa87ff3f7f1", size = 423560, upload-time = "2026-10-09T00:07:24.352Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/49/900383b471c645a3c397f47b3211d1fcecb3a540c98f683494cdf86b33de/dnspython-2.9.2.tar.gz", hash = "sha256:8d4d39a513e649d634004ce4d39ade2352efcea472a0247535a5c2d18a9d7ba9", size = 455484, upload-time = "2026-11-03T23:56:53.601Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/02/cdcc9b7c051786a103c3b09e1003a82fa0c66bcb91ffbdabcfbf7b4163b9/dnspython-2.9.0-py3-none-any.whl", hash = "sha256:9a4aedb833c3c1b49214d04d44d3032ab7a9135f7c1d29a549b4ff78fd82fda9", size = 354822, upload-time = "2026-10-09T00:07:22.622Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/0c/5346358b3a20275d256978c35203ddc2c8617f78c1b23795b79ba22ced6d/dnspython-2.9.2-py3-none-any.whl", hash = "sha256:af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8", size = 360455, upload-time = "2026-11-03T23:56:52.088Z" },
 ]
 
 [[package]]
@@ -522,6 +522,71 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/b0/2d/953db970fa7bccd1d74e2870158878ab5b46776f3f34180ca49ce93c4ac8/libpass-1.9.4.tar.gz", hash = "sha256:4ff9a5ebf51aad1e8164453bc29c4a06926cf175a9501d87205612ba247f3cbd", size = 704877, upload-time = "2026-10-17T07:49:01.714Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/be/35/d08a8175f20cb453b3133845afce81378437730f5cd402bb411a5fd54841/libpass-1.9.4-py3-none-any.whl", hash = "sha256:a608621af2d7d64579957988fac287f230f88792c83a2d0f895afb05ee429489", size = 307138, upload-time = "2026-10-17T07:49:00.39Z" },
+]
+
+[[package]]
+name = "loam"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "argon2-cffi" },
+    { name = "authres" },
+    { name = "cryptography" },
+    { name = "defusedxml" },
+    { name = "dkimpy" },
+    { name = "dnspython" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "icalendar" },
+    { name = "nh3" },
+    { name = "publicsuffixlist" },
+    { name = "pyotp" },
+    { name = "pyspf" },
+    { name = "python-multipart" },
+    { name = "pyyaml" },
+    { name = "readability-lxml" },
+    { name = "recurring-ical-events" },
+    { name = "segno" },
+    { name = "tzdata" },
+    { name = "uvicorn" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-xdist" },
+    { name = "radicale" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "argon2-cffi", specifier = ">=25.1" },
+    { name = "authres", specifier = ">=1.2" },
+    { name = "cryptography", specifier = ">=50" },
+    { name = "defusedxml", specifier = ">=0.7.1" },
+    { name = "dkimpy", specifier = ">=1.1.8" },
+    { name = "dnspython", specifier = ">=2.9.2" },
+    { name = "fastapi", specifier = ">=0.151" },
+    { name = "httpx", specifier = ">=0.28" },
+    { name = "icalendar", specifier = ">=6.3" },
+    { name = "nh3", specifier = ">=0.3" },
+    { name = "publicsuffixlist", specifier = ">=1.1.2" },
+    { name = "pyotp", specifier = ">=2.10" },
+    { name = "pyspf", specifier = ">=2.0.14" },
+    { name = "python-multipart", specifier = ">=0.0.32" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "readability-lxml", specifier = ">=0.9" },
+    { name = "recurring-ical-events", specifier = ">=3.8" },
+    { name = "segno", specifier = ">=1.6" },
+    { name = "tzdata", specifier = ">=2025.2" },
+    { name = "uvicorn", specifier = ">=0.54" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=9.1" },
+    { name = "pytest-xdist", specifier = ">=3.8" },
+    { name = "radicale", specifier = ">=3.8.3" },
 ]
 
 [[package]]
@@ -1033,71 +1098,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ad/eb/4e197bf26b023abafc5e9043ec8710d7de0fcb032d0969045236d72aa0b1/starlette-1.9.0.tar.gz", hash = "sha256:3d931de246ed870e35ce605974440816ef895e592f255d1396cfdf191d4c4318", size = 2732466, upload-time = "2026-10-18T15:50:33.189Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f3/93/181df62699d9b5aca1d87e5cfda131dac87e3cdaebf668662f7206ca3470/starlette-1.9.0-py3-none-any.whl", hash = "sha256:fd3f159936e882d06c1108f84688f7cda2cf85fc6a592a50edbd175e882c2ddc", size = 80335, upload-time = "2026-10-18T15:50:31.526Z" },
-]
-
-[[package]]
-name = "loam"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "argon2-cffi" },
-    { name = "authres" },
-    { name = "cryptography" },
-    { name = "defusedxml" },
-    { name = "dkimpy" },
-    { name = "dnspython" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "icalendar" },
-    { name = "nh3" },
-    { name = "publicsuffixlist" },
-    { name = "pyotp" },
-    { name = "pyspf" },
-    { name = "python-multipart" },
-    { name = "pyyaml" },
-    { name = "readability-lxml" },
-    { name = "recurring-ical-events" },
-    { name = "segno" },
-    { name = "tzdata" },
-    { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "pytest-xdist" },
-    { name = "radicale" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "argon2-cffi", specifier = ">=25.1" },
-    { name = "authres", specifier = ">=1.2" },
-    { name = "cryptography", specifier = ">=50" },
-    { name = "defusedxml", specifier = ">=0.7.1" },
-    { name = "dkimpy", specifier = ">=1.1.8" },
-    { name = "dnspython", specifier = ">=2.9" },
-    { name = "fastapi", specifier = ">=0.151" },
-    { name = "httpx", specifier = ">=0.28" },
-    { name = "icalendar", specifier = ">=6.3" },
-    { name = "nh3", specifier = ">=0.3" },
-    { name = "publicsuffixlist", specifier = ">=1.1.2" },
-    { name = "pyotp", specifier = ">=2.10" },
-    { name = "pyspf", specifier = ">=2.0.14" },
-    { name = "python-multipart", specifier = ">=0.0.32" },
-    { name = "pyyaml", specifier = ">=6.0.2" },
-    { name = "readability-lxml", specifier = ">=0.9" },
-    { name = "recurring-ical-events", specifier = ">=3.8" },
-    { name = "segno", specifier = ">=1.6" },
-    { name = "tzdata", specifier = ">=2025.2" },
-    { name = "uvicorn", specifier = ">=0.54" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=9.1" },
-    { name = "pytest-xdist", specifier = ">=3.8" },
-    { name = "radicale", specifier = ">=3.8.3" },
 ]
 
 [[package]]
