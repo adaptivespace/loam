@@ -1,0 +1,9 @@
+{
+  "name": "loam-kindle-extension",
+  "private": true,
+  "type": "module",
+  "description": "loam's Kindle courier: plain JS, no build step, loaded unpacked. This file only makes Node read its files as ES modules for the tests.",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

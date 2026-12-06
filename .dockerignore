@@ -1,0 +1,14 @@
+.git
+**/__pycache__
+**/node_modules
+web/dist
+web/bundled-packages.json
+web/test-results
+web/playwright-report
+.venv
+*.db
+.env
+.env.*
+.data
+web/e2e/.*.json
+web/test-results

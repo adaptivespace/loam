@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Stand-in for date in tests/test_scripts.py: the day the scripts name is $FAKE_TODAY (YYYY-MM-DD), which the box sets
+# once and its tests read too, so a run that crosses midnight doesn't put the two a day apart. Only the forms the
+# scripts name a day with, each only where the real date takes it, so a script's fallback for the other system still
+# runs and fails as it would: +%F, and backup.sh's "N days ago" (-v-Nd +%F on macOS, -d "N days ago" +%F on Linux),
+# each also after -u (merge-latency.sh's UTC day).
+# Every other call is the real date, and so is every call without $FAKE_TODAY: a format such as +%Y-%m-%d, or a time
+# stamp, reads the real clock. $FAKE_TODAY_FILE, when set, holds the day instead: a test that moves the box's day on
+# mid-run writes it.
+set -euo pipefail
+today=${FAKE_TODAY:-}
+if [ -n "${FAKE_TODAY_FILE:-}" ]; then today=$(cat "$FAKE_TODAY_FILE"); fi
+utc="" # -u first: the same forms, the same day (the box has one); the real date gets it back
+if [ -n "$today" ]; then
+  if [ "${1:-}" = -u ]; then utc=-u && shift; fi
+  case "$*" in
+    +%F) echo "$today" && exit 0 ;;
+    "-v-"*"d +%F") if command -p date -v-1d +%F >/dev/null 2>&1; then ago=${1#-v-} ago=${ago%d}; fi ;;
+    "-d "*" days ago +%F") if command -p date -d "1 days ago" +%F >/dev/null 2>&1; then ago=${2%% *}; fi ;;
+  esac
+  [ -z "${ago:-}" ] || exec "$FAKE_PYTHON" -c 'import sys; from datetime import date, timedelta
+print(date.fromisoformat(sys.argv[1]) - timedelta(days=int(sys.argv[2])))' "$today" "$ago"
+fi
+command -p date ${utc:+"$utc"} "$@"

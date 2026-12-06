@@ -1,0 +1,15 @@
+Return-Path: <bounce@news.example.com>
+Received: from news.example.com (news.example.com [93.184.216.36])
+	by mx.example.net (Postfix) with ESMTPS id 4XyZ4
+	for <assistant@example.net>; Thu, 22 Oct 2026 07:30:00 +0000 (UTC)
+From: =?utf-8?q?Caf=C3=A9_News?= <news@example.com>
+To: assistant@example.net
+Subject: =?utf-8?q?Hello_from_the_caf=C3=A9?=
+Date: Thu, 22 Oct 2026 07:29:00 +0000
+Message-ID: <news-2026-10@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><style>p {color: red}</style><script>alert(1)</script></head><body><h1>Hello</h1><p>Our =
+new <b>caf=C3=A9</b> opens&nbsp;Monday.</p><p>See you there.</p></body></html>

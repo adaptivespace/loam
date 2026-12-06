@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import type { Entry } from './knowledge';
+import { compare, editableIn, fileTitle, folders, frontOf, kinds, linkTarget, merged, newNote, pathFor, resolver, sides, under } from './noteedit';
+
+const entry = (path: string, type: string | null = null): Entry =>
+  ({ path, title: path.split('/').pop()!.replace(/\.md$/, ''), type, tags: [], updated: null, etag: 'e', conflict: false });
+
+describe('the note’s text', () => {
+  it('splits off the frontmatter by the server’s rule, and joins back byte for byte', () => {
+    const body = '---\ntitle: X\r\ntags: [a]\n...\n\n\nText [[A]]\n%% kept %%\n';
+    const [front, text] = frontOf(body);
+    expect(text).toBe('Text [[A]]\n%% kept %%\n'); // what the server's `text` is too (test_notes: a note says where its text starts)
+    expect(front + text).toBe(body);
+    expect(frontOf('\ufeff---\r\na: 1\r\n---\r\nBody')).toEqual(['\ufeff---\r\na: 1\r\n---\r\n', 'Body']);
+    expect(frontOf('No frontmatter\n---\n')).toEqual(['', 'No frontmatter\n---\n']);
+    expect(frontOf('---\nnever closed\n')).toEqual(['', '---\nnever closed\n']);
+    expect(frontOf('---\na: 1\n---')).toEqual(['---\na: 1\n---', '']);
+    expect(frontOf('--- \nnot one\n---\n')).toEqual(['', '--- \nnot one\n---\n']); // the server wants `---` alone
+  });
+  it('knows an append-only note, whatever the case, and a folder from a name that starts alike', () => {
+    expect(under('📘 Knowledge/log.md', ['📘 Knowledge/log.md'])).toBe(true);
+    expect(under('📘 knowledge/LOG.md', ['📘 Knowledge/log.md'])).toBe(true);
+    expect(under('Logs/a.md', ['Logs/'])).toBe(true);
+    expect(under('Logsheet.md', ['Logs/', 'Log'])).toBe(false);
+  });
+});
+
+describe('conflicts', () => {
+  it('takes every clash from one side, then the other, with git’s labels', () => {
+    const text = 'top\n<<<<<<< HEAD\nGitHub’s\n=======\nLoam’s\n>>>>>>> 1a2b3c4 (Update x.md)\nmiddle\n<<<<<<< HEAD\nA\n||||||| base\nO\n=======\nB\n>>>>>>> 1a2b3c4 (Update x.md)\nend\n';
+    const s = sides(text)!;
+    expect(s.first).toEqual({ label: 'HEAD', text: 'top\nGitHub’s\nmiddle\nA\nend\n' });
+    expect(s.second).toEqual({ label: '1a2b3c4 (Update x.md)', text: 'top\nLoam’s\nmiddle\nB\nend\n' });
+    expect(sides('no markers\n')).toBeNull();
+    expect(sides('<<<<<<< HEAD\nnever closed\n=======\n')).toBeNull();
+  });
+  it('merges what only one side changed, and leaves a clash between markers', () => {
+    const base = 'a\nb\nc\nd\n';
+    expect(merged(base, 'a\nB\nc\nd\n', 'a\nb\nc\nD\n')).toEqual({ text: 'a\nB\nc\nD\n', clean: true });
+    const clash = merged(base, 'a\nmine\nc\nd\n', 'a\ntheirs\nc\nd\n');
+    expect(clash.clean).toBe(false);
+    expect(clash.text).toBe('a\n<<<<<<< mine\nmine\n=======\ntheirs\n>>>>>>> theirs\nc\nd\n');
+    expect(sides(clash.text)!.second.text).toBe('a\ntheirs\nc\nd\n'); // a hand merge is read back as any conflict
+  });
+  it('lines up two versions, marking what differs', () => {
+    const { left, right } = compare('a\nb\nc', 'a\nB\nc\nd');
+    expect(left).toEqual([{ text: 'a', changed: false }, { text: 'b', changed: true }, { text: 'c', changed: false }]);
+    expect(right.filter((r) => r.changed).map((r) => r.text)).toEqual(['B', 'd']);
+  });
+});
+
+describe('a new note', () => {
+  const notes = [entry('📘 Knowledge/Concepts/A.md', 'concept'), entry('📘 Knowledge/Concepts/B.md', 'Concepts'),
+    entry('📘 Knowledge/Inbox/C.md', 'concept'), entry('People/Ana.md', 'person'), entry('index.md')];
+  it('goes where most notes of its type are, spelled as most of them spell it', () => {
+    expect(kinds(notes)).toEqual([
+      { label: 'Concepts', type: 'concept', folder: '📘 Knowledge/Concepts' }, { label: 'People', type: 'person', folder: 'People' }]);
+    expect(folders(notes)).toEqual(['', '📘 Knowledge', '📘 Knowledge/Concepts', '📘 Knowledge/Inbox', 'People']);
+  });
+  it('is named as Obsidian allows, and starts with its frontmatter', () => {
+    expect(fileTitle('  What/why: a [[test]]? ')).toBe('What why a test');
+    expect(fileTitle('..hidden')).toBe('hidden');
+    expect(pathFor('People', 'Ana Novak')).toBe('People/Ana Novak.md');
+    expect(pathFor('', 'Top')).toBe('Top.md');
+    expect(newNote('Resulting', 'concept', 'personal', '2026-10-26'))
+      .toBe('---\ntitle: Resulting\ntype: concept\ncreated: 2026-10-26\nupdated: 2026-10-26\ntags: [personal]\n---\n');
+    expect(newNote('Why: it works', null, null, '2026-10-26')).toBe('---\ntitle: "Why: it works"\ncreated: 2026-10-26\nupdated: 2026-10-26\n---\n'); // a vault without a tag: no tags line
+    expect(newNote('true', null, 'a b', '2026-10-26')).toContain('title: "true"');
+  });
+});
+
+describe('links', () => {
+  const paths = ['📘 Knowledge/Mental Models/Decision log.md', 'People/Ana Novak.md', 'A/Twin.md', 'B/Twin.md', 'Attachments/x.png'];
+  it('resolves by Obsidian’s rule, as the server does', () => {
+    const resolve = resolver(paths);
+    expect(resolve('decision LOG')).toBe('📘 Knowledge/Mental Models/Decision log.md');
+    expect(resolve('People/Ana Novak')).toBe('People/Ana Novak.md');
+    expect(resolve('Mental Models/Decision log.md')).toBe('📘 Knowledge/Mental Models/Decision log.md');
+    expect(resolve('Twin')).toBeNull(); // two of one name: only a path picks one
+    expect(resolve('B/Twin')).toBe('B/Twin.md');
+    expect(resolve('x.png')).toBeNull();
+  });
+  it('links by the name, or by the path when the name is two notes’', () => {
+    expect(linkTarget('People/Ana Novak.md', paths)).toBe('Ana Novak');
+    expect(linkTarget('A/Twin.md', paths)).toBe('A/Twin');
+  });
+});
+
+describe('whether a note opens in its editor (passage.spec.ts, CI run 46274875355)', () => {
+  const note = { path: 'Concepts/Decision memory.md', truncated: false };
+  const vault = (level: 'read' | 'write', append_only: string[] = []) => ({ level, append_only });
+
+  it('the note’s answer before the vault list, or a list that failed and then Try again: not yet, then yes once it comes', () => {
+    expect(editableIn(note, undefined)).toBe(false); // the list on its way, or failed: knowledge.vaults has no such vault
+    expect(editableIn(note, vault('write'))).toBe(true);
+  });
+
+  it('a vault made writable while the note is open: yes from then on', () => {
+    expect(editableIn(note, vault('read'))).toBe(false);
+    expect(editableIn(note, vault('write'))).toBe(true);
+  });
+
+  it('never for no note, a note cut short, or one under an append-only path', () => {
+    expect(editableIn(null, vault('write'))).toBe(false);
+    expect(editableIn({ ...note, truncated: true }, vault('write'))).toBe(false);
+    expect(editableIn(note, vault('write', ['Concepts/']))).toBe(false);
+    expect(editableIn(note, vault('write', ['People/']))).toBe(true);
+  });
+});

@@ -1,0 +1,34 @@
+# 0027 — The Reader's inbox: a mailbox that is never a channel
+
+- **Context:** newsletters reach Titan's own library (ADR 0025) through a mailbox used for nothing else, set in the app. Each mail becomes a document, and is then deleted from the mailbox. Titan already reads mail as a channel (`imap-smtp`, ADR 0009, ADR 0011): read-only by construction, its messages labelled, granted to agents, able to wake one.
+- **Facing:**
+  - **A mailbox is the channel gateway's shape.** Reusing the email connector would put the Reader's newsletters where agents' grants, `/me`, inbound messages, provenance and wakes reach; a flag to keep them out is one check every one of those paths must remember.
+  - **This mailbox is emptied.** The connector's IMAP is read-only by construction (its guard refuses STORE, EXPUNGE and SELECT before a byte is sent); this one must delete, and only what's in the library.
+  - **The wrong mailbox.** A mailbox set by mistake (your own, a shared one) would be emptied into the Reader.
+  - **Readwise is still the Reader's on instances that have it**: Titan's library isn't made beside it, so nothing can be stored until a later change detaches it.
+- **We decided for:**
+  - **An integration kind of its own, `reader-inbox`,** at most one (`single`), set in Settings → Reader (`page`): never in Settings → Sources (`core.in_sources`), whose routes refuse to add or change it. It has no `channel`, `send` or `fetch_body`, so it is not a channel by construction: the gateway can't make it an account, so nothing grants it, `/me` doesn't list it, `inbound` never sees an item of it, and nothing it brings is labelled or wakes anyone. It stores no items of its own and has no sources: what it brings is the library's documents, read by agents only through `reading`, as untrusted data like any. The engine schedules it like any source, and hands its run to the kind's `run` (loam.reader_inbox), the one kind that writes into another integration. Its routes are under `/ui/api/reading/inbox`, never `/api/v1`.
+  - **The email connector's IMAP client and parsing, with a guard of its own.** `Mailbox` is the connector's `Session` with another pair of guarded imaplib classes: the connector's reads, plus SELECT, `UID STORE <set> +FLAGS.SILENT (\Deleted)`, `UID EXPUNGE <set>` and EXPUNGE. The connector's own guard is unchanged, so no channel session can delete.
+  - **Delete only after commit.** A mail's document (doc and text) is committed, then the mail is marked `\Deleted` and expunged: `UID EXPUNGE` of exactly those mails with UIDPLUS; without it plain EXPUNGE, only while every mail marked `\Deleted` in the folder has its document in the library (else they stay marked, and a later run expunges them). A document keeps its mail's `message_id`, a key bound to the mail's content: `sha256:` of its Message-ID, From address, Date, Subject and decoded text. A crash between commit and delete makes no second document: the same mail gives the same key, so the next run finds it and only deletes the mail. A sender that reuses a Message-ID for another issue still gets two documents, never a mail deleted unread. The key is given to the library apart from the document's fields, so no Readwise document gets one. A mail that can't become a document stays in the mailbox, listed with why (at most 200), and is tried again a day later.
+  - **Confirmation per mailbox.** A mailbox (its user, host and folder, kept apart as a JSON array; shown as `user@host/folder`) is only counted, read-only (EXAMINE), until you confirm in Settings → Reader that its N mails may be imported and deleted. Nothing can be confirmed before it was counted (`counted_at`). The confirmation is for that mailbox: another host, user or folder is asked about again, and going back to an earlier one is too. Port, TLS and the secret may change without asking.
+  - **Waiting for the detach.** While a `readwise` integration is the Reader's library, a run counts the mailbox and stores and deletes nothing; Settings → Reader says "waiting for Readwise to be detached", and the sync log says it once. No mail fails for it.
+  - **The secret** is a SecretStore reference, `imap_password`, as other integrations' (Infisical or `.env`, ADR 0026): `scripts/reader-inbox.sh` stores it as `READER_INBOX_PASSWORD`. The user is config: it's part of what you confirm.
+- **And neglected:**
+  - **An `imap-smtp` account with a flag** (type `reader`, or a folder marked as the Reader's): every channel path would need to skip it, and a missed one would hand newsletters to an agent as messages, labelled, possibly waking it.
+  - **A table of its own instead of an integration:** the secret references, Test, health, backoff, the sync log and the schedule would all be written again.
+  - **Moving or flagging read instead of deleting:** the mailbox is the Reader's alone, and a mailbox that only grows makes every run slower; the document is the copy.
+- **To achieve:**
+  - A newsletter is in the Reader within one look after it arrives, sanitised (ADR 0013), and gone from the mailbox; never twice, never lost.
+  - No agent can reach the mailbox, and no mail in it wakes anything.
+- **Accepting that:**
+  - **On an instance on Readwise, nothing is stored until a later change.** The mail waits in the mailbox, so nothing is lost meanwhile.
+  - **Without UIDPLUS,** another client marking a mail `\Deleted` between Titan's check and its EXPUNGE loses that mail with Titan's. Most servers have UIDPLUS; this mailbox is the Reader's alone.
+  - **A confirmation is for the mailbox, not its count:** mail that arrives between the count and your confirmation comes in with the rest.
+  - **The same issue sent to two of the mailbox's addresses** is one document, unless the sender personalised the text (an unsubscribe link with your address in it): then it's two.
+  - **Without UIDPLUS, a mail another client marked deleted that can't become a document** holds back the expunge until you delete it: Settings → Reader names it.
+  - **A mail is read in linear time.** Links are found in nh3's sanitised output by string search, never by a backtracking pattern over the mail. nh3 itself slows down with how deep tags nest (about 12 s for 100,000 nested `<div>`; it releases the GIL meanwhile), so a mail with more than 50,000 tags is refused before it's sanitised, listed as too complex: that bounds a mail at about 3 s. The library sanitises a mail's HTML again, as it does every way in's: with the cap that costs milliseconds, at worst about 3 s, and no way in can hand it HTML it keeps unsanitised. Reading one mail can only fail that mail: whatever goes wrong, it's listed and the mails after it come in.
+
+Status: accepted; implemented.
+
+**Amendment (2026-11-11):** "Waiting for the detach" is gone: no instance has a `readwise` library the Reader waits
+on, so a run imports once you've confirmed the mailbox, and `state` is `new`, `confirm` or `importing`.

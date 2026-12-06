@@ -1,0 +1,29 @@
+{
+  "parse": [
+    { "title": "[Q014] Call mum #weekly", "tags": ["weekly"] },
+    { "title": "step #3 and #15", "tags": [] },
+    { "title": "#assistant review #Assistant", "tags": ["assistant"] },
+    { "title": "Plan #work-trip_2026 now", "tags": ["work-trip_2026"] },
+    { "title": "C# and page#anchor and ##double", "tags": [] },
+    { "title": "see https://example.org/a#frag and /#path", "tags": [] },
+    { "title": "Café #français #über", "tags": ["français", "über"] },
+    { "title": "#日本語 ok", "tags": ["日本語"] },
+    { "title": "(#paren) [#bracket]", "tags": ["paren", "bracket"] },
+    { "title": "#a1 #1a", "tags": ["a1"] },
+    { "title": "trailing #", "tags": [] },
+    { "title": "tab\t#tag", "tags": ["tag"] },
+    { "title": "&#123; entity", "tags": [] },
+    { "title": "#work, #personal.", "tags": ["work", "personal"] },
+    { "title": "[CRM:abc-123] Coffee ☕ #assistant", "tags": ["assistant"] }
+  ],
+  "strip": [
+    { "title": "[Q014] Call mum #weekly", "key": "weekly", "result": "[Q014] Call mum" },
+    { "title": "#work Plan", "key": "work", "result": "Plan" },
+    { "title": "Plan #Work and #work", "key": "work", "result": "Plan and" },
+    { "title": "A #x B", "key": "x", "result": "A B" },
+    { "title": "#only", "key": "only", "result": "" },
+    { "title": "keep #other", "key": "x", "result": "keep #other" },
+    { "title": "a  #x", "key": "x", "result": "a " },
+    { "title": "#xy #x", "key": "x", "result": "#xy" }
+  ]
+}

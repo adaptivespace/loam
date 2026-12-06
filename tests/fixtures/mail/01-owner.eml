@@ -1,0 +1,16 @@
+Return-Path: <owner@example.org>
+Received: from out1.example.org (out1.example.org [93.184.216.34])
+	by mx.example.net (Postfix) with ESMTPS id 4XyZ1
+	for <assistant@example.net>; Thu, 22 Oct 2026 06:59:58 +0000 (UTC)
+From: Owner <owner@example.org>
+To: Assistant <assistant@example.net>
+Subject: Q3 summary
+Date: Thu, 22 Oct 2026 06:59:57 +0000
+Message-ID: <q3-1@example.org>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+@assistant please draft the Q3 summary for Friday.
+
+Thanks,
+Owner

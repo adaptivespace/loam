@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- Hand-made for loam's tests: shaped like Amazon's sign-in page, which the notebook shows when the browser is
+     signed out. Nothing real in it. -->
+<html lang="en-us">
+<head><meta charset="utf-8"><title>Amazon Sign-In</title></head>
+<body>
+  <div id="authportal-main-section">
+    <form name="signIn" method="post" novalidate action="https://www.amazon.example/ap/signin" class="auth-validate-form">
+      <input type="hidden" name="appActionToken" value="invented-token">
+      <label for="ap_email" class="a-form-label">Email or mobile phone number</label>
+      <input type="email" maxlength="128" id="ap_email" name="email" tabindex="1" class="a-input-text">
+      <input id="continue" tabindex="5" class="a-button-input" type="submit">
+    </form>
+  </div>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "comment": "What a skill upload leaves out (loam/skills.py _ignored, web/src/lib/skills.ts ignored): a file's path, and the ignored folder or file it is (null: kept).",
+  "files": [
+    ["crm/.venv/lib/x.py", "crm/.venv/"],
+    ["crm/.venv/bin/python", "crm/.venv/"],
+    ["crm/venv/lib/x.py", "crm/venv/"],
+    ["crm/.git/HEAD", "crm/.git/"],
+    ["crm/scripts/__pycache__/a.cpython-312.pyc", "crm/scripts/__pycache__/"],
+    ["crm/a/.git/b/.venv/c", "crm/a/.git/"],
+    ["crm/a.pyc", "crm/a.pyc"],
+    ["crm/.DS_Store", "crm/.DS_Store"],
+    ["crm/._SKILL.md", "crm/._SKILL.md"],
+    [".DS_Store", ".DS_Store"],
+    ["crm/SKILL.md", null],
+    ["crm/node_modules/x/index.js", null],
+    ["crm/venv", null],
+    ["crm/.venv", null],
+    ["crm/my.venv/a", null],
+    ["crm/.github/a.yml", null],
+    ["crm/a.pyc.txt", null],
+    ["crm/_SKILL.md", null],
+    ["crm/x.DS_Store", null]
+  ]
+}

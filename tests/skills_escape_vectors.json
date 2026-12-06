@@ -1,0 +1,20 @@
+{
+  "comment": "How a skill's text shows what renders as nothing (loam/skills.py printable, web/src/lib/skills.ts visible): each control character but tab and newline, each format character and each Default_Ignorable_Code_Point as \\u{hex}; and the ranges of that property (skills.DEFAULT_IGNORABLE) and of Cf in Python's unicodedata, which the browser's \\p{DI} and \\p{Cf} must match.",
+  "escaped": [
+    ["a\u200bb", "a\\u{200b}b"],
+    ["\udb40\udc411", "\\u{e0041}1"],
+    ["\u20601", "\\u{2060}1"],
+    ["\udb40\udc041", "\\u{e0004}1"],
+    ["\u3164 \u115f\u1160 \uffa0", "\\u{3164} \\u{115f}\\u{1160} \\u{ffa0}"],
+    ["\u2764\ufe0f", "\u2764\\u{fe0f}"],
+    ["x\udb40\udd00\udb40\uddef", "x\\u{e0100}\\u{e01ef}"],
+    ["\udb40\udc80 \udb43\udfff \u2065 \ufff0", "\\u{e0080} \\u{e0fff} \\u{2065} \\u{fff0}"],
+    ["\u0007\u001b[2J\u007f\u009b", "\\u{7}\\u{1b}[2J\\u{7f}\\u{9b}"],
+    ["\u0600 \ufff9", "\\u{600} \\u{fff9}"],
+    ["\u00ad \u034f \u061c \u17b4 \u180b \u1d17 \ud834\udd73 \ud82f\udca0", "\\u{ad} \\u{34f} \\u{61c} \\u{17b4} \\u{180b} \u1d17 \\u{1d173} \\u{1bca0}"],
+    ["tab\tnew\nline", "tab\tnew\nline"],
+    ["plain caf\u00e9 \u2713 \ud83d\ude00", "plain caf\u00e9 \u2713 \ud83d\ude00"]
+  ],
+  "ignorable": [[173, 173], [847, 847], [1564, 1564], [4447, 4448], [6068, 6069], [6155, 6159], [8203, 8207], [8234, 8238], [8288, 8303], [12644, 12644], [65024, 65039], [65279, 65279], [65440, 65440], [65520, 65528], [113824, 113827], [119155, 119162], [917504, 921599]],
+  "format": [[173, 173], [1536, 1541], [1564, 1564], [1757, 1757], [1807, 1807], [2192, 2193], [2274, 2274], [6158, 6158], [8203, 8207], [8234, 8238], [8288, 8292], [8294, 8303], [65279, 65279], [65529, 65531], [69821, 69821], [69837, 69837], [78896, 78911], [113824, 113827], [119155, 119162], [917505, 917505], [917536, 917631]]
+}

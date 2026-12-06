@@ -1,0 +1,46 @@
+[project]
+name = "loam"
+version = "0.1.0"
+description = "A simplified, self-hosted horizon planner"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.151",
+    "uvicorn>=0.54",
+    "argon2-cffi>=25.1",
+    "pyotp>=2.10",
+    "cryptography>=50",
+    "segno>=1.6",
+    "httpx>=0.28",
+    "icalendar>=6.3",
+    "recurring-ical-events>=3.8",
+    "tzdata>=2025.2",
+    "python-multipart>=0.0.32",
+    "dkimpy>=1.1.8",
+    "pyspf>=2.0.14",
+    "dnspython>=2.9",
+    "authres>=1.2",
+    "publicsuffixlist>=1.1.2",
+    "nh3>=0.3",
+    "pyyaml>=6.0.2",
+    "readability-lxml>=0.9",
+    "defusedxml>=0.7.1",
+]
+
+[project.scripts]
+loam = "loam.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1",
+    "pytest-xdist>=3.8",
+    "radicale>=3.8.3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

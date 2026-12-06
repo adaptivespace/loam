@@ -1,0 +1,73 @@
+# gitleaks's config: .github/workflows/personal.yml scans the tree with it on every pull request. Gitleaks's own
+# rules, and nothing allowed but the fake values in tests and fixtures that a rule takes for a secret: each one only in
+# its file, only for the rule that flags it, and only as that exact value. A new finding is fixed, or added here the
+# same way once it's known to be fake; never a whole file, a folder or a rule. gitleaks never scans this file itself,
+# so every change to it is read by hand. CI refuses a .gitleaksignore and ignores inline gitleaks:allow: this file is
+# the only allowlist.
+title = "loam"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up tokens the secrets scanner must flag: tests/test_skills.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_skills\.py$''']
+regexes = ['''^(Zx81kLqP2mN7vB4cT9wR|q8Fw2LmZ7xKc4VbN0pRt)$''']
+
+[[allowlists]]
+description = "A made-up token in a URL, scrubbed from logs: tests/test_secrets.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_secrets\.py$''']
+regexes = ['''^abcdef123456$''']
+
+[[allowlists]]
+description = "The fake Mattermost server's token: tests/test_scripts.py"
+targetRules = ["mattermost-access-token", "generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_scripts\.py$''']
+regexes = ['''^k3j9x7w1q5m2n8b4v6c0z1a2s3$''']
+
+[[allowlists]]
+description = "A TOTP key written into a test's .env by hand: tests/test_scripts.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_scripts\.py$''']
+regexes = ['''^by-hand-key-0123456789$''']
+
+[[allowlists]]
+description = "The TOTP key of the made-up titan host that rename-to-loam.sh moves: tests/test_scripts.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_scripts\.py$''']
+regexes = ['''^titan-totp-key-0123456789$''']
+
+[[allowlists]]
+description = "The fake Honcho's key, a JWT whose signature says SECRET: tests/fake_honcho.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/fake_honcho\.py$''']
+regexes = ['''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJ3IjoibG9hbSJ9\.SECRET-signature-0123456789$''']
+
+[[allowlists]]
+description = "A variable's name in the check's report, not its value: tests/test_integrations.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_integrations\.py$''']
+regexes = ['''^url=TEST_ICS_URL$''']
+
+[[allowlists]]
+description = "A synthetic Substack mail's link token, base64 of {\"comment\"}: tests/fixtures/mail/substack-post.html"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/fixtures/mail/substack-post\.html$''']
+regexes = ['''^eyJjb21tZW50In0$''']
+
+[[allowlists]]
+description = "Briefing blocks' keys, key=\"reflection_question_1\": loam/briefing_config.py"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^loam/briefing_config\.py$''']
+regexes = ['''^reflection_question_[12]$''']

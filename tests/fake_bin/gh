@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Stand-in for gh in tests/test_scripts.py: only `gh api [--paginate] PATH [-f|-F KEY=VALUE]... [--jq EXPR]`, as
+# scripts/ci-current.sh and merge-latency.sh call it; --paginate changes nothing, the answer being one page. Each PATH is a file under $FAKE_GH, named as the path with each / as _ ({owner} and
+# {repo} as written, the query string too), holding GitHub's answer; --jq filters it as gh does, strings raw (jq -r). A
+# path with no file is GitHub's 404. PATH graphql is the one query ci-current.sh asks, in the file graphql; each field
+# but the query is added to the file fields there, a line each, so a test sees what was asked.
+# `gh repo view --json nameWithOwner --jq .nameWithOwner` is owner/loam; `gh secret set NAME --app actions --repo R`
+# keeps its input in $FAKE_GH/secret-NAME, and its arguments in secret-NAME.args, unless $FAKE_GH/no-admin says it may not;
+# `gh variable set NAME --body VALUE --repo R` keeps VALUE in $FAKE_GH/variable-NAME.
+set -euo pipefail
+case "${1:-} ${2:-}" in
+  "repo view") echo owner/loam && exit 0 ;;
+  "secret set")
+    [ ! -e "$FAKE_GH/no-admin" ] || { echo "failed to fetch public key: HTTP 403: Resource not accessible by integration" >&2; exit 1; }
+    cat >"$FAKE_GH/secret-$3"
+    echo "${@:4}" >"$FAKE_GH/secret-$3.args"
+    echo "✓ Set Actions secret $3 for ${*: -1}" >&2
+    exit 0
+    ;;
+  "variable set")
+    [ "$4" = --body ] || { echo "fake gh: variable set $* isn't faked" >&2; exit 1; }
+    printf '%s' "$5" >"$FAKE_GH/variable-$3"
+    exit 0
+    ;;
+esac
+[ "${1:-}" = api ] || { echo "fake gh: $* isn't faked" >&2; exit 1; }
+shift
+if [ "${1:-}" = --paginate ]; then shift; fi
+path=$1 filter=""
+shift
+while [ $# -gt 0 ]; do
+  case $1 in --jq) filter=$2 && shift 2 ;; -f | -F) [[ $2 == query=* ]] || echo "$2" >>"$FAKE_GH/fields"; shift 2 ;; *) echo "fake gh: api $1 isn't faked" >&2 && exit 1 ;; esac
+done
+answer="$FAKE_GH/${path//\//_}"
+[ -f "$answer" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+if [ -n "$filter" ]; then jq -r "$filter" "$answer"; else cat "$answer"; fi

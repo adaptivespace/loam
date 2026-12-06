@@ -1,0 +1,103 @@
+# Nothing personal ships: scripts/personal-check.sh on every pull request and every push to main, with the terms
+# from the repository secret PERSONAL_TERMS. The terms are never in the repository, and the check prints file and line
+# only, never a term or its line. scripts/ci-current.sh requires this run green for a pull request's head.
+# Without the secret:
+# - a fork's or Dependabot's pull request (GitHub gives neither the repository's secrets) passes with a notice; the push
+#   to main after its merge runs the check;
+# - otherwise it fails once the repository variable PERSONAL_CHECK is `required`, and passes with a notice until then.
+#   scripts/personal-terms-secret.sh sets the secret and that variable together, once the check passes on
+#   main, so no pull request fails for want of a secret the owner hasn't set yet, and none passes unchecked after.
+# Its own workflow, not a job in gate.yml: ci-current.sh reads gate.yml's jobs as one set. Its second job, secrets, runs
+# gitleaks over the tree, so ci-current.sh requires that green too.
+name: personal
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read the code, nothing else.
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  personal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Personal check
+        env:
+          PERSONAL_TERMS: ${{ secrets.PERSONAL_TERMS }}
+          REQUIRED: ${{ vars.PERSONAL_CHECK }}
+          FORK: ${{ github.event.pull_request.head.repo.fork || false }}
+          # Dependabot's runs get its secrets, never the repository's (and there is no Dependabot secret for this).
+          DEPENDABOT: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' }}
+        # Each term masked in the log as well (::add-mask:: lines aren't shown), should anything ever print one. The
+        # terms reach the script through a pipe, never a file in the workspace.
+        run: |
+          if [ -z "$PERSONAL_TERMS" ]; then
+            if [ "$FORK" = true ] || [ "$DEPENDABOT" = true ]; then
+              echo "::notice title=Personal check skipped::a fork's or Dependabot's pull request gets no secrets; the push to main after its merge runs the check"
+              exit 0
+            fi
+            if [ "$REQUIRED" = required ]; then
+              echo "::error title=Personal check::PERSONAL_TERMS isn't set, and PERSONAL_CHECK says the check is required: scripts/personal-terms-secret.sh sets it"
+              exit 1
+            fi
+            echo "::notice title=Personal check not required yet::no PERSONAL_TERMS secret yet (scripts/personal-terms-secret.sh sets it once the check passes on main)"
+            exit 0
+          fi
+          while IFS= read -r term; do
+            term=${term%$'\r'}
+            if [ -n "$term" ]; then echo "::add-mask::$term"; fi
+          done <<<"$PERSONAL_TERMS"
+          scripts/personal-check.sh <(printf '%s\n' "$PERSONAL_TERMS")
+
+  # gitleaks over the tree as it is, never the history: the history stays private, and the public repository starts
+  # from one commit of this tree. .gitleaks.toml allows the tests' fake values, each in its own file only.
+  # A finding is an ::error annotation with its file, line and rule only: never the secret, nor the text around it
+  # (--verbose prints some of that, and these logs will be public).
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The release's binary, pinned by version and by the sha256 its checksums file gives: x64 for GitHub's runners,
+      # arm64 for a Linux arm64 machine. It goes into the runner's temporary folder, outside the tree it scans.
+      - name: Secret scan (gitleaks)
+        env:
+          VERSION: 8.30.1
+        run: |
+          case $(uname -m) in
+            aarch64 | arm64) arch=arm64 sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+            x86_64) arch=x64 sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+            *) echo "::error title=Secret scan::no gitleaks pinned for $(uname -m)"; exit 1 ;;
+          esac
+          tarball="$RUNNER_TEMP/gitleaks_${VERSION}_linux_$arch.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/${tarball##*/}"
+          echo "$sum  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" -C "$RUNNER_TEMP" gitleaks
+          # Nothing is allowed outside .gitleaks.toml: no .gitleaksignore (gitleaks reads one from the tree it scans,
+          # whatever --gitleaks-ignore-path says), and no inline gitleaks:allow (--ignore-gitleaks-allow).
+          ignores=$(find . -name .gitleaksignore -not -path './.git/*')
+          if [ -n "$ignores" ]; then
+            while IFS= read -r f; do
+              echo "::error file=${f#./},title=Secret scan::no .gitleaksignore: allow a fake value in .gitleaks.toml instead"
+            done <<<"$ignores"
+            exit 1
+          fi
+          printf '%s\n' '{{ range . }}::error file={{ .File }},line={{ .StartLine }},title=Secret scan::{{ .RuleID }}{{ "\n" }}{{ end }}' >"$RUNNER_TEMP/leaks.tmpl"
+          "$RUNNER_TEMP/gitleaks" dir . --config .gitleaks.toml --redact --no-banner --ignore-gitleaks-allow \
+            --report-format template --report-template "$RUNNER_TEMP/leaks.tmpl" --report-path -

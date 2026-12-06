@@ -1,0 +1,424 @@
+#!/usr/bin/env bash
+# Stand-in for docker in tests/test_scripts.py: the container "loam" is the folder $FAKE_DATA mounted at /data
+# plus the real loam CLI (tests/fake_bin/loam). Its state (running | stopped | missing) is in $FAKE_DATA/../state;
+# other containers share it, unless state-NAME holds their own (docker inspect only; `inspect NAME` alone finds only
+# those). One of loam's own labels (index .Config.Labels "NAME") is from the NAME=VALUE lines of container-labels
+# (another container has none); its environment has LOAM_HTTPS when $FAKE_HTTPS is set; its com.docker.compose.project is checkout unless
+# container-labels says otherwise, and that project made the networks called loam-… and checkout_…. Every container is
+# on the networks listed in $FAKE_DATA/../networks, or in networks-NAME for container NAME.
+# loam-docker-proxy, loam-egress and loam-egress-openai with a state-NAME of their own ("missing": a host without
+# agents) run once a compose up with the profile runners made them. loam-orchestrator exists once compose made it (its
+# state in $FAKE_DATA/../orchestrator, its log in orchestrator.log; "crashing" in its state makes it restart all the
+# time). Its environment, for an exec in it, is what compose gave it: LOAM_ORCHESTRATOR_TOKEN as its last start had it
+# (the shell's, else the working directory's .env, as compose reads it), and LOAM_URL and LOAM_DOCKER_URL from
+# $FAKE_LOAM_URL and $FAKE_SOCKET_PROXY when they're set (install/'s scripts unset the LOAM_ ones of their shell).
+# compose config merges compose.yml and the first override file (from the checkout, the working directory), as
+# tests/fake_compose.py says; with an override, compose-refuses makes it fail saying what that file holds.
+# The containers are loam, the orchestrator and the lines of ps (NAME<TAB>IMAGE); network inspect and ps --filter
+# network= list those whose networks-NAME file, or else the shared networks file, names it. curl in a
+# container (curlimages/curl) is tests/fake_curl.py. A container's python is $FAKE_PYTHON, also in a shell a run starts
+# (restore.sh's, with loam stopped). Every call is appended to
+# $FAKE_DATA/../docker.log.
+# Images: every one exists (unless no-image) and tag changes nothing, unless $FAKE_DATA/../images holds "NAME ID" lines:
+# then image inspect, image rm (the name only), tag, compose build or up --build (a new id for the image compose.yml
+# names, $LOAM_IMAGE, or loam:local's id when build-same says the build made that image again; on-build, a test's
+# hook, runs while it builds, before it tags) and compose up (loam runs that image's id) keep them there.
+# inspect -f '{{.Image}}' loam is the id in
+# container-image (sha256:loam without it). With no container NAME but a file object-NAME (an image or a volume of
+# that name), inspect -f '{{.Image}}' NAME answers "<no value>", as Docker does, unless it has --type container. A run's
+# -e NAME=VALUE is in its program's environment; on-run, a test's hook, runs before that program, with the run's
+# arguments. image inspect's RootFS.Layers of an id is its line in layers ("ID JSON"), or
+# else the line "* JSON" there, or else one layer named for the id (every image's code its own); FAKE_RUN_STDIN_BYTES=N passes it only the first N bytes of its stdin.
+# A running loam is healthy, or what $FAKE_DATA/../health says (starting, unhealthy, none: no healthcheck) until a
+# compose up, or a start or restart of loam, makes it anew (one without a healthcheck stays none).
+# The runner image's label loam.runtimes is the RUNTIMES its last build had (--build-arg, or runner/Dockerfile's
+# default), kept in runner-runtimes; with no such file it has none, as an image built earlier. A compose up gives
+# loam's environment the LOAM_RUNNER_RUNTIMES it was run with (in runner-runtimes-told).
+# For install/*.sh (tests/test_install.py): version is $FAKE_DOCKER_VERSION's Engine (27.3.1 without it), compose version
+# $FAKE_COMPOSE_VERSION's (2.29.7); pull fails while pull-fails is there; image inspect of the runner image's label
+# loam.runtimes is runner-runtimes, and no image without it; logs of loam are loam.log. A compose up of the
+# LOAM_VERSION in unhealthy-version (as the working directory's .env pins it) makes loam unhealthy, after it migrated
+# the database (user_version 9999), and one of starting-version leaves it starting; compose down removes the containers
+# (missing), and with --volumes empties $FAKE_DATA. compose up makes the volume <project>_loam_data (the project:
+# .env's COMPOSE_PROJECT_NAME, else the folder's name), which volumes lists, volume inspect finds and down --volumes
+# removes. A compose run builds the image it names first when there's none, as compose does (with images). Its line
+# in compose-runs starts with the LOAM_VERSION .env pins; on-restart, a test's hook, runs
+# after it while loam isn't stopped (its restart policy). pull runs on-pull, a test's hook, when it's there. cp copies 10 bytes only while cp-short is there.
+# For scripts/rename-to-loam.sh: a volume's folder is $FAKE_DATA for a <project>_loam_data, else volume-NAME; volume
+# create adds it to volumes; a run's -v NAME:PATH (or FOLDER:PATH) puts that folder for PATH in its arguments. stop,
+# start and rm of a container with a state-NAME change that file (rm: missing); inspect's .Mounts of one with a
+# mounts-NAME file is that file (loam's, else checkout_loam_data). network rm takes the network out of networks. compose
+# config takes -f files. A titan… container is from before the rename: its environment names TITAN_TIMEZONE, its project is
+# checkout's, as is a titan-… network; an exec in it runs while its state-NAME says running, on the volume its
+# mounts-NAME names. A container's env-NAME lines (NAME=VALUE) are in its environment too: inspect's and an exec's.
+set -euo pipefail
+root=$(dirname "$FAKE_DATA")
+echo "docker $*" >>"$root/docker.log"
+args=()
+for a in "$@"; do args+=("${a//\/data/$FAKE_DATA}"); done
+set -- "${args[@]}"
+state=$(cat "$root/state")
+running() { [ "$state" = running ] || { echo "Error: container loam is not running" >&2; exit 1; }; }
+program() { # what runs for a container's program: its python is the test's own (sys.executable), never whichever python
+  # is first on PATH, which lacks loam's dependencies unless a venv happens to be activated
+  case $1 in python | python3) printf '%s' "$FAKE_PYTHON" ;; *) printf '%s' "$1" ;; esac
+}
+
+containers() { # every container here: loam, the orchestrator once compose made it, and the NAME<TAB>IMAGE lines of ps
+  [ "$state" = missing ] || echo loam
+  [ ! -e "$root/orchestrator" ] || echo loam-orchestrator
+  if [ -e "$root/ps" ]; then cut -f 1 "$root/ps"; fi
+}
+on() { # on <network>: the containers on it, by their networks-NAME file, or the shared networks file
+  local c
+  for c in $(containers); do
+    if [ -e "$root/networks-$c" ]; then grep -qx "$1" "$root/networks-$c" && echo "$c"; else grep -qx "$1" "$root/networks" && echo "$c"; fi
+  done
+  true
+}
+image_id() { # image_id <name or id>: the id images gives the name (nothing when it has none), or the id itself
+  case $1 in sha256:*) echo "$1" ;; *) awk -v n="$1" '$1 == n { print $2 }' "$root/images" ;; esac
+}
+volume_folder() { # volume_folder <name>: where the fake keeps that volume's files
+  case $1 in *_loam_data) printf '%s' "$FAKE_DATA" ;; *) printf '%s' "$root/volume-$1" ;; esac
+}
+own_state() { # own_state <state> <arguments>...: a container named there with a state-NAME gets that state, and the
+  # command ends
+  local s=$1 a
+  shift
+  for a in "$@"; do
+    if [ -e "$root/state-$a" ]; then
+      echo "$s" >"$root/state-$a"
+      echo "$a"
+      exit 0
+    fi
+  done
+}
+set_image() { # set_image <name> <id>
+  { grep -v "^$1 " "$root/images" || true; echo "$1 $2"; } >"$root/images.new"
+  mv "$root/images.new" "$root/images"
+}
+
+cmd=$1
+shift
+if [ "$cmd" = info ] || [ "$cmd" = version ]; then # the daemon answers, unless $FAKE_DATA/../daemon-down says it's stopped
+  [ ! -e "$root/daemon-down" ] || { echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2; exit 1; }
+  if [ "$cmd" = version ]; then echo "${FAKE_DOCKER_VERSION:-27.3.1}"; fi # version -f '{{.Server.Version}}'
+  exit 0
+fi
+case $cmd in
+  inspect | exec | logs | rm)
+    if [ "${!#}" = loam-orchestrator ] || [[ " $* " == *" loam-orchestrator "* && $cmd = exec ]]; then
+      [ -e "$root/orchestrator" ] || { echo "Error: No such container: loam-orchestrator" >&2; exit 1; }
+      case $cmd in
+        rm) rm "$root/orchestrator" ;;
+        logs) cat "$root/orchestrator.log" 2>/dev/null || true ;;
+        inspect) # "crashing": Docker restarts it again and again
+          case "$(cat "$root/orchestrator") $*" in
+            "crashing "*RestartCount*) echo "false true $(date +%s%N)" ;;
+            *RestartCount*) echo "true false 0" ;;
+            *) echo true ;;
+          esac
+          ;;
+        exec)
+          if [ -s "$root/orchestrator-token" ]; then LOAM_ORCHESTRATOR_TOKEN=$(cat "$root/orchestrator-token") && export LOAM_ORCHESTRATOR_TOKEN; fi
+          if [ -n "${FAKE_LOAM_URL:-}" ]; then export LOAM_URL=$FAKE_LOAM_URL; fi
+          if [ -n "${FAKE_SOCKET_PROXY:-}" ]; then export LOAM_DOCKER_URL=$FAKE_SOCKET_PROXY; fi
+          while [ "$1" != loam-orchestrator ]; do shift; done
+          shift
+          exec "$(program "$1")" "${@:2}"
+          ;;
+      esac
+      exit 0
+    fi
+    ;;
+esac
+case $cmd in
+  inspect)
+    typed=""
+    if [ "$1" = --type ]; then typed=$2 && shift 2; fi
+    if [ -e "$root/state-${!#}" ]; then state=$(cat "$root/state-${!#}"); fi
+    if [ "$state" = missing ] && [ "$typed" != container ] && [ -e "$root/object-${!#}" ] && [ "${2:-}" = "{{.Image}}" ]; then
+      echo "<no value>" # the image or volume of that name answers, and has no .Image
+      exit 0
+    fi
+    [ "$state" != missing ] || { echo "Error: No such object: ${!#}" >&2; exit 1; }
+    case ${2:-} in
+      "") [ -e "$root/state-$1" ] || { echo "Error: No such object: $1" >&2; exit 1; } ;; # inspect NAME: only one with a state of its own
+      *State.Restarting*) if [ "$state" = running ]; then echo "true false"; else echo "false false"; fi ;;
+      *State.Running*) if [ "$state" = running ]; then echo true; else echo false; fi ;;
+      *Health*) if [ "$state" != running ]; then echo unhealthy; elif [ -e "$root/health" ]; then cat "$root/health"; else echo healthy; fi ;;
+      *Networks*) if [ -e "$root/networks-$3" ]; then cat "$root/networks-$3"; else cat "$root/networks"; fi ;;
+      *Mounts*) if [ -e "$root/mounts-$3" ]; then cat "$root/mounts-$3"; else echo checkout_loam_data; fi ;;
+      "{{.Image}}") cat "$root/container-image" 2>/dev/null || echo sha256:loam ;;
+      "{{.Id}}") echo "sha256:$3" ;;
+      *Config.Image*) echo loam:local ;;
+      *Config.Labels*)
+        if [ "$3" = loam-agent-runner:local ]; then # the runner image's label loam.runtimes
+          if [ -e "$root/runner-runtimes" ]; then cat "$root/runner-runtimes"; else echo "<no value>"; fi
+        elif [ "$3" = loam ] || [ "$3" = titan ]; then # one label of loam's, from the NAME=VALUE lines of container-labels
+          name=${2#*\"} name=${name%%\"*}
+          value=$(sed -n "s/^$name=//p" "$root/container-labels" 2>/dev/null || true)
+          if [ "$name" = com.docker.compose.project ]; then value=${value:-checkout}; fi # compose started it, here
+          echo "${value:-<no value>}"
+        else echo "<no value>"; fi
+        ;;
+      *Config.Env*)
+        case ${!#} in titan*) prefix=TITAN ;; *) prefix=LOAM ;; esac
+        printf '%s_TIMEZONE=%s\n%s_PUBLIC_URL=%s\n' "$prefix" "$FAKE_TIMEZONE" "$prefix" "${FAKE_PUBLIC_URL-http://127.0.0.1:9}"
+        if [ -n "${FAKE_HTTPS:-}" ]; then echo "LOAM_HTTPS=$FAKE_HTTPS"; fi
+        if [ -e "$root/runner-runtimes-told" ]; then echo "LOAM_RUNNER_RUNTIMES=$(cat "$root/runner-runtimes-told")"; fi
+        if [ -e "$root/env-${!#}" ]; then cat "$root/env-${!#}"; fi
+        ;;
+      *) echo "fake docker: inspect $*" >&2; exit 1 ;;
+    esac
+    ;;
+  image) # image inspect [-f '{{.Id}}'] NAME, or image rm NAME
+    if [ "$1" = rm ]; then
+      if [ -e "$root/images" ]; then
+        [ -n "$(image_id "${!#}")" ] || { echo "Error response from daemon: No such image: ${!#}" >&2; exit 1; }
+        { grep -v "^${!#} " "$root/images" || true; } >"$root/images.new"
+        mv "$root/images.new" "$root/images"
+      fi
+      exit 0
+    fi
+    if [[ " $* " == *'"loam.runtimes"'* ]]; then # the runner image's label, as install/*.sh read it
+      cat "$root/runner-runtimes" 2>/dev/null || { echo "Error: No such image: ${!#}" >&2; exit 1; }
+      exit 0
+    fi
+    [ ! -e "$root/no-image" ] || { echo "Error: No such image: ${!#}" >&2; exit 1; }
+    if [ -e "$root/images" ]; then
+      id=$(image_id "${!#}")
+      [ -n "$id" ] || { echo "Error: No such image: ${!#}" >&2; exit 1; }
+      if [[ " $* " == *".Id"* ]]; then echo "$id"; fi
+      if [[ " $* " == *"RootFS.Layers"* ]]; then
+        layers=$(awk -v id="$id" '$1 == id { print $2; exit }' "$root/layers" 2>/dev/null || true)
+        [ -n "$layers" ] || layers=$(awk '$1 == "*" { print $2; exit }' "$root/layers" 2>/dev/null || true)
+        echo "${layers:-[\"$id\"]}"
+      fi
+    fi
+    ;;
+  tag) # tag SOURCE TARGET
+    if [ -e "$root/images" ]; then
+      id=$(image_id "$1")
+      [ -n "$id" ] || { echo "Error: No such image: $1" >&2; exit 1; }
+      set_image "$2" "$id"
+    fi
+    ;;
+  network) # network inspect NAME [-f '…Containers…']: then the containers on it. network ls --filter
+    # label=com.docker.compose.project=checkout: the networks the checkout's project made (loam-…, checkout_…)
+    if [ "$1" = rm ]; then
+      { grep -vx "$2" "$root/networks" || true; } >"$root/networks.new"
+      mv "$root/networks.new" "$root/networks"
+      exit 0
+    fi
+    if [ "$1" = ls ]; then
+      if [[ " $* " == *" label=com.docker.compose.project=checkout "* ]]; then
+        cat "$root"/networks* | grep -E '^(loam-|titan-|checkout_)' | sort -u || true
+      fi
+      exit 0
+    fi
+    grep -qx "$2" "$root/networks" || { echo "Error: network $2 not found" >&2; exit 1; }
+    if [[ " $* " == *Containers* ]]; then on "$2"; fi
+    ;;
+  ps) # ps -aq: the containers' names, as their ids; ps -a --filter network=NAME --format '{{.Names}}': those on it.
+    if [[ " $* " == *" --filter network="* ]]; then
+      for a in "$@"; do case $a in network=*) on "${a#network=}" ;; esac; done
+    else # ps without -a: not one whose state-NAME says it isn't running
+      for c in $(containers); do
+        if [[ " $* " != *" -a"* ]] && [ -e "$root/state-$c" ] && [ "$(cat "$root/state-$c")" != running ]; then continue; fi
+        echo "$c"
+      done
+    fi
+    ;;
+  exec)
+    while [ "${1#-}" != "$1" ]; do # -i, -it, -e NAME=VALUE
+      if [ "$1" = -e ]; then export "${2?}" && shift; fi
+      shift
+    done
+    if [ -e "$root/state-$1" ]; then state=$(cat "$root/state-$1"); fi # the container
+    if [ -e "$root/env-$1" ]; then while IFS= read -r line; do export "${line?}"; done <"$root/env-$1"; fi
+    if [ -e "$root/mounts-$1" ]; then # its /data: the volume its mounts-NAME names
+      data=$(volume_folder "$(cat "$root/mounts-$1")")
+      set -- "${@//"$FAKE_DATA"/$data}"
+    fi
+    shift
+    running
+    exec "$(program "$1")" "${@:2}"
+    ;;
+  cp) # with cp-short there, only 10 bytes arrive (a full disk)
+    running
+    if [ -e "$root/cp-short" ]; then head -c 10 "${1#loam:}" >"$2"; else cp "${1#loam:}" "$2"; fi
+    ;;
+  restart | start)
+    own_state running "$@"
+    echo running >"$root/state"
+    if [[ " $* " == *" loam "* ]] && [ "$(cat "$root/health" 2>/dev/null)" != none ]; then
+      rm -f "$root/health" # loam started anew: healthy, as far as the fake goes
+    fi
+    echo loam
+    ;;
+  stop)
+    own_state stopped "$@"
+    echo stopped >"$root/state"
+    echo loam
+    ;;
+  run)
+    if [[ " $* " == *" curlimages/curl:"* ]]; then # run --rm -i --network NET … curlimages/curl:V ARGS…
+      while [[ $1 != curlimages/curl:* ]]; do
+        if [ "$1" = --network ]; then export FAKE_NETWORK=$2; fi
+        shift
+      done
+      shift
+      exec "$FAKE_PYTHON" "$(dirname "$0")/../fake_curl.py" "$@"
+    fi
+    if [[ " $* " == *" --entrypoint opencode "* && " $* " == *" models openai " ]]; then
+      # shellcheck disable=SC2086 # a space-separated list: the models OpenCode in the runner image knows
+      printf 'openai/%s\n' ${FAKE_OPENCODE_MODELS:-}
+      exit 0
+    fi
+    if [[ " $* " == *" --entrypoint sh loam-agent-runner:local "* ]]; then # runner-check's shell in the runner
+      printf '%s\n' "${FAKE_RUNNER_SHELL:-reach loam yes
+reach provider yes
+reach other no
+reach example.com no
+reach 1.1.1.1 no
+managed no
+python3 Python 3.11.2
+done}"
+      exit 0
+    fi
+    if [[ " $* " == *" --entrypoint claude "* || " $* " == *" --entrypoint opencode "* || " $* " == *" --entrypoint codex "* ||
+      " $* " == *" --entrypoint curl "* ||
+      " $* " == *" --entrypoint python3 "* ]]; then
+      exit 0 # --version in the runner image
+    fi
+    # run --rm -i ... --entrypoint PROGRAM IMAGE ARGS...: PROGRAM ARGS on the same /data
+    if [ -e "$root/on-run" ]; then bash "$root/on-run" "$@"; fi
+    mounts=() # PATH FOLDER, for each -v
+    while [ "$1" != --entrypoint ]; do
+      if [ "$1" = -e ]; then export "${2?}" && shift; fi
+      if [ "$1" = -v ]; then
+        source=${2%%:*} path=${2#*:} path=${path%%:*}
+        case $source in /*) ;; *) source=$(volume_folder "$source") ;; esac
+        mounts+=("$path" "$source")
+        shift
+      fi
+      shift
+    done
+    program=$(program "$2")
+    shift 3
+    if [ ${#mounts[@]} -gt 0 ]; then
+      args=()
+      for a in "$@"; do
+        for ((i = 0; i < ${#mounts[@]}; i += 2)); do
+          case $a in "${mounts[i]}" | "${mounts[i]}"/*) a=${mounts[i + 1]}${a#"${mounts[i]}"} && break ;; esac
+        done
+        args+=("$a")
+      done
+      set -- "${args[@]}"
+    fi
+    mkdir -p "$root/image-bin" # the image's python, for a shell it runs: never whichever python is first on the host's PATH
+    # shellcheck disable=SC2016 # the shim's own $FAKE_PYTHON and arguments
+    printf '#!/bin/sh\nexec "$FAKE_PYTHON" "$@"\n' >"$root/image-bin/python"
+    chmod +x "$root/image-bin/python"
+    export PATH="$root/image-bin:$PATH"
+    if [ -n "${FAKE_RUN_STDIN_BYTES:-}" ]; then exec "$program" "$@" < <(head -c "$FAKE_RUN_STDIN_BYTES"); fi
+    exec "$program" "$@"
+    ;;
+  compose)
+    if [[ " $* " == *" version --short "* ]]; then echo "${FAKE_COMPOSE_VERSION:-2.29.7}" && exit 0; fi
+    pinned=$(sed -n "s/^LOAM_VERSION='\(.*\)'$/\1/p" .env 2>/dev/null || true) # the version the working directory's .env pins
+    project=$(sed -n "s/^COMPOSE_PROJECT_NAME='\(.*\)'$/\1/p" .env 2>/dev/null || true)
+    project=${COMPOSE_PROJECT_NAME:-${project:-$(basename "$PWD" | tr '[:upper:]' '[:lower:]')}} # the shell's first, as compose
+    image=${LOAM_IMAGE:-ghcr.io/adaptivespace/loam:${LOAM_VERSION:-${pinned:-latest}}} # loam's, as compose.yml names it
+    if [[ " $* " == *" down "* ]]; then # every container gone; their data too with --volumes
+      echo missing >"$root/state"
+      rm -f "$root/orchestrator"
+      for c in loam-docker-proxy loam-egress loam-egress-openai; do [ ! -e "$root/state-$c" ] || echo missing >"$root/state-$c"; done
+      if [[ " $* " == *" --volumes "* ]]; then
+        find "$FAKE_DATA" -mindepth 1 -delete
+        { grep -vx "${project}_loam_data" "$root/volumes" 2>/dev/null || true; } >"$root/volumes.new"
+        mv "$root/volumes.new" "$root/volumes"
+      fi
+      exit 0
+    fi
+    if [[ " $* " == *" config "* ]]; then # the files merged, as tests/fake_compose.py reads them
+      if [ -e "$root/compose-refuses" ] && { [ -e compose.override.yml ] || [ -e compose.override.yaml ] ||
+        [ -e docker-compose.override.yml ] || [ -e docker-compose.override.yaml ]; }; then
+        cat "$root/compose-refuses" >&2 # what compose says of an override it can't use
+        exit 15
+      fi
+      exec "$FAKE_PYTHON" "$(dirname "$0")/../fake_compose.py" "$@"
+    fi
+    if [[ " $* " == *" run "* && " $* " == *" --entrypoint "* ]]; then # compose run … --entrypoint PROGRAM SERVICE ARGS…: as run
+      echo "LOAM_VERSION=$pinned compose-run $*" >>"$root/compose-runs"
+      # As compose, it builds the image compose.yml names first when there's none (with images, a new id)
+      if [ -e "$root/images" ] && [ -z "$(image_id "$image")" ]; then set_image "$image" "sha256:built-by-run"; fi
+      while [ "$1" != --entrypoint ]; do shift; done
+      program=$(program "$2")
+      shift 3
+      "$program" "$@"
+      # Meanwhile Docker's restart policy restarts loam, unless it was stopped: on-restart, a test's hook, is that start
+      if [ "$state" = running ] && [ -e "$root/on-restart" ]; then bash "$root/on-restart"; fi
+      exit 0
+    fi
+    if [ -e "$root/images" ] && [[ " $* " == *" build "* || " $* " == *" --build "* ]]; then # a new image each build
+      if [ -e "$root/on-build" ]; then bash "$root/on-build"; fi
+      if [ -e "$root/build-same" ]; then built=$(image_id loam:local); else built="sha256:built-$(grep -cE ' (--)?build( |$)' "$root/docker.log")"; fi
+      set_image "$image" "$built"
+    fi
+    if [[ " $* " == *" up "* ]]; then # the loam container, made or started
+      echo running >"$root/state"
+      printf '%s' "${LOAM_RUNNER_RUNTIMES-}" >"$root/runner-runtimes-told"
+      rm -f "$root/health" # a new container: healthy, as far as the fake goes
+      grep -qsx "${project}_loam_data" "$root/volumes" || echo "${project}_loam_data" >>"$root/volumes"
+      if [ -n "$pinned" ] && [ "$pinned" = "$(cat "$root/starting-version" 2>/dev/null)" ]; then echo starting >"$root/health"; fi
+      if [ -n "$pinned" ] && [ "$pinned" = "$(cat "$root/unhealthy-version" 2>/dev/null)" ]; then # it migrates, then fails
+        "$FAKE_PYTHON" -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA user_version = 9999"); c.commit()' "$FAKE_DATA/loam.db"
+        echo unhealthy >"$root/health"
+      fi
+      if [ -e "$root/images" ]; then image_id "$image" >"$root/container-image"; fi
+    fi
+    if [[ " $* " == *" --profile runners "* && " $* " == *" up "* ]]; then # the runner side, made or started
+      for c in loam-docker-proxy loam-egress loam-egress-openai; do [ ! -e "$root/state-$c" ] || echo running >"$root/state-$c"; done
+    fi
+    if [[ " $* " == *" --profile orchestrator "* && " $* " == *" up "* ]]; then
+      if [ -n "${FAKE_ORCHESTRATOR_TOKEN_SEEN:-}" ]; then printenv LOAM_ORCHESTRATOR_TOKEN >"$FAKE_ORCHESTRATOR_TOKEN_SEEN"; fi
+      printf '%s' "${LOAM_ORCHESTRATOR_TOKEN:-$(sed -n "s/^LOAM_ORCHESTRATOR_TOKEN='\(.*\)'$/\1/p" .env 2>/dev/null || true)}" >"$root/orchestrator-token"
+      [ "$(cat "$root/orchestrator" 2>/dev/null)" = crashing ] || echo running >"$root/orchestrator"
+      echo "INFO loam: Waiting for due runs at http://loam:8484" >>"$root/orchestrator.log"
+    fi
+    ;;
+  build) # build [--build-arg RUNTIMES=…] -t IMAGE runner: the runner image, with the label its RUNTIMES gives it
+    runtimes=$(sed -n 's/^ARG RUNTIMES="\(.*\)"$/\1/p' runner/Dockerfile)
+    while [ $# -gt 0 ]; do
+      case $1 in --build-arg) case ${2:-} in RUNTIMES=*) runtimes=${2#RUNTIMES=} ;; esac ;; esac
+      shift
+    done
+    printf '%s' "$runtimes" >"$root/runner-runtimes"
+    rm -f "$root/no-image" # the build made it
+    ;;
+  logs) if [ "${!#}" = loam ] && [ -e "$root/loam.log" ]; then cat "$root/loam.log"; fi ;;
+  pull)
+    [ ! -e "$root/pull-fails" ] || { echo "Error response from daemon: manifest unknown" >&2; exit 1; }
+    if [ -e "$root/on-pull" ]; then bash "$root/on-pull"; fi
+    ;;
+  volume) # volume inspect NAME, or volume create [--label …] NAME
+    if [ "$1" = create ]; then
+      grep -qsx "${!#}" "$root/volumes" || echo "${!#}" >>"$root/volumes"
+      mkdir -p "$(volume_folder "${!#}")"
+      exit 0
+    fi
+    grep -qsx "${!#}" "$root/volumes" || { echo "Error response from daemon: get ${!#}: no such volume" >&2; exit 1; }
+    ;;
+  rm) # loam itself too: its state is the shared one
+    for a in "$@"; do
+      if [ -e "$root/state-$a" ]; then echo missing >"$root/state-$a"; elif [ "$a" = loam ]; then echo missing >"$root/state"; fi
+    done
+    ;;
+  *)
+    echo "fake docker: $cmd isn't faked" >&2
+    exit 1
+    ;;
+esac

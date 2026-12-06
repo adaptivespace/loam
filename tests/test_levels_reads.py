@@ -1,0 +1,330 @@
+"""A run's level is what it actually read (ADR 0066 section 4): it starts at what its
+bundle hands it and is raised at every read, before the answer leaves, never lowered until it ends.
+
+- The route table (loam.tokens.READS): every route a run's token reaches, and every MCP tool, is in it, and nothing in
+  it is stale; one the table misses raises the run to its agent's clearance (fail closed).
+- One test per route family: after the answer, the run's level, read from another connection (committed), is the level
+  of what it read. GitHub (`repository`) is tests/test_github_read.py's, memory tests/test_memory.py's.
+- What isn't a read: a contact moment loam places or leaves to you, a status change.
+- End to end: the write and send rule on what was read, and the curator's run.
+Every name, address and note here is made up."""
+
+import re
+from typing import get_args
+
+import pytest
+
+from conftest import cleared
+from fake_vault import VaultRemote
+from test_caldav import cal, remote  # noqa: F401  (fixtures: a CalDAV calendar, restricted as every new one starts)
+from test_event_mentions import new_event
+from test_gateway import ME, account, allow, fake, grant, send  # noqa: F401  (fake: the in-memory channel, a fixture)
+from test_mcp import API, bearer, goal, orchestrator, run_as, setup  # noqa: F401  (fixtures)
+from test_notes import RESULTING, connect
+from test_runs import conn  # noqa: F401  (fixture)
+from loam import db, levels, mcp, tokens
+
+UI, INT, AGENTS = "/ui/api", "/ui/api/integrations", "/ui/api/agents"
+
+
+def agent(app, owner, name: str, *scopes: str, clearance: str | None = None, **more):
+    """An agent with a token, at the clearance what it reads needs (conftest.cleared), or at `clearance`."""
+    made = owner.post(AGENTS, json=cleared(owner, {"name": name, "scopes": list(scopes), **more} | ({"clearance": clearance} if clearance else {})))
+    assert made.status_code == 201, made.text
+    a = bearer(app, owner.post(f"{AGENTS}/{made.json()['id']}/tokens").json()["token"])
+    a.id = made.json()["id"]
+    return a
+
+
+def level(conn, run) -> tuple[int, str | None]:
+    """The run's level and why, as committed: read from the test's own connection, after the answer."""
+    return tuple(conn.execute("SELECT level, level_why FROM agent_run WHERE id = ?", (run.run_id,)).fetchone())
+
+
+def vault(owner, monkeypatch, name: str, level_: str, **remote_) -> int:
+    return connect(owner, VaultRemote(monkeypatch, **remote_), name=name, level=level_)
+
+
+def error(r) -> tuple[int, str]:
+    return r.status_code, r.json()["error"]["code"]
+
+
+# --- the table ---------------------------------------------------------------------------------------------------------------
+
+
+def test_every_route_a_run_reaches_and_every_tool_is_in_the_read_table_and_nothing_in_it_is_stale(app):
+    """A new agent route that isn't classified fails here (and raises its runs to their clearance until it is)."""
+    every = {(m, r.path.removeprefix(tokens.PREFIX)) for r in tokens.api_routes(app) for m in r.methods - {"HEAD"}}
+    reachable = {(m, p) for m, p in every if not any(f"{tokens.PREFIX}{p}" == o or f"{tokens.PREFIX}{p}".startswith(f"{o}/") for o in tokens.OWNER_ONLY)}
+    assert tokens.NOT_A_RUNS <= every  # the orchestrator's and a push token's: never a run's, and still there
+    assert reachable - tokens.NOT_A_RUNS - set(tokens.READS) == set(), "a route a run reaches isn't in loam.tokens.READS"
+    assert set(tokens.READS) - reachable == set(), "loam.tokens.READS names a route the app doesn't have"
+    for tool in mcp.TOOLS:  # each calls its route (ADR 0007): found by the gate's own match, its path filled in as a call's is
+        path = re.sub(r"\{\w+\}", "1", tool.path)
+        assert tokens.read_of(tool.method, f"{tokens.PREFIX}{path}") is not None, tool.name
+    assert tokens.read_of("POST", tokens.MCP) == "nothing"  # MCP's own endpoint: its tools' routes are levelled
+    assert set(get_args(tokens.Read)) == tokens.OWN_READS | set(tokens.ITEM_READS) | {"nothing", "clearance"}
+    assert set(tokens.READS.values()) <= set(get_args(tokens.Read))
+
+
+def test_a_route_the_table_doesnt_classify_raises_the_run_to_its_agents_clearance(app, owner, orchestrator, conn, monkeypatch, caplog):
+    keeper = agent(app, owner, "keeper", "read", "contacts", "write")  # private: your contacts
+    monkeypatch.setattr(tokens, "_PATTERNS", [p for p in tokens._PATTERNS if not p[1].fullmatch(f"{tokens.PREFIX}/tags")])
+    run = run_as(app, owner, orchestrator, keeper)
+    assert level(conn, run) == (0, None)
+    assert run.get(f"{API}/tags").status_code == 200  # all goals would be restricted: unclassified, it's its clearance
+    assert level(conn, run) == (2, "a route loam doesn't classify")
+    assert "A run read a route loam doesn't classify: GET /api/v1/tags" in caplog.text
+
+
+# --- one family each: the run at the level of what it read, committed before the answer -------------------------------------
+
+
+def test_goals_all_goals_at_your_goals_level_and_your_share_at_standard(app, owner, orchestrator, conn):
+    reader, mine = agent(app, owner, "reader", "read", "write"), agent(app, owner, "mine", "assigned", "write")
+    g = goal(owner, title="Plan the offsite", assignee_id=mine.id)
+    run = run_as(app, owner, orchestrator, reader)
+    assert run.get(f"{API}/goals/{g['id']}").status_code == 200 and level(conn, run) == (1, "all goals")
+    run = run_as(app, owner, orchestrator, mine)
+    assert run.get(f"{API}/goals/{g['id']}").status_code == 200 and level(conn, run) == (0, None)  # your share
+
+
+@pytest.mark.parametrize("scope, path, own, why", [
+    ("contacts", "/contacts", "contacts", "your contacts"),
+    ("reading", "/reading/documents", "reading", "your reading library"),
+    (None, "/user-md/suggestions", "profile_read", "your profile"),
+])
+def test_loams_own_sources_at_their_own_levels(app, owner, orchestrator, conn, scope, path, own, why):
+    reader = agent(app, owner, "reader", "write", *(["read"] if scope == "contacts" else []), *([scope] if scope else []), clearance="private")
+    run = run_as(app, owner, orchestrator, reader)
+    assert run.get(f"{API}{path}").status_code == 200, path
+    assert level(conn, run) == (levels.rank(levels.own(conn)[own]), why)
+
+
+def test_a_vault_at_its_level(app, owner, orchestrator, conn, monkeypatch):
+    personal = vault(owner, monkeypatch, "Personal", "private")
+    reader = agent(app, owner, "reader", "write", vault_grants=[{"vault_id": personal, "level": "read"}])
+    run = run_as(app, owner, orchestrator, reader)
+    assert run.get(f"{API}/vaults/{personal}/notes/{RESULTING}").status_code == 200
+    assert level(conn, run) == (2, "Personal, a private vault")
+
+
+def test_the_vaults_list_raises_a_run_only_to_a_vault_whose_conflicted_notes_it_names(app, owner, orchestrator, conn, monkeypatch):
+    from loam.integrations import vault as vault_kind
+    personal = vault(owner, monkeypatch, "Personal", "private")
+    reader = agent(app, owner, "reader", "write", vault_grants=[{"vault_id": personal, "level": "read"}])
+    run = run_as(app, owner, orchestrator, reader)
+    assert run.get(f"{API}/vaults").json()["vaults"][0]["conflicts"] == [] and level(conn, run) == (0, None)  # names and settings
+    status = vault_kind.Vault.status
+    monkeypatch.setattr(vault_kind.Vault, "status", staticmethod(lambda cursor: status(cursor) | {"conflicts": ["Inbox/Clash.md"]}))
+    assert run.get(f"{API}/vaults").json()["vaults"][0]["conflicts"] == ["Inbox/Clash.md"]
+    assert level(conn, run) == (2, "Personal, a private vault")
+
+
+def test_messages_at_their_accounts_level(app, owner, orchestrator, conn):
+    reader = agent(app, owner, "reader", "write")
+    acct = account(owner, "Work mail", "shared", level="restricted")["id"]
+    assert grant(owner, reader, {"account_id": acct, "level": "read"}).status_code == 200
+    run = run_as(app, owner, orchestrator, reader)
+    assert run.get(f"{API}/messages").status_code == 200
+    assert level(conn, run) == (1, "Work mail, a restricted account")
+
+
+def test_an_event_at_its_calendars_level(app, owner, orchestrator, conn, cal):
+    calendar = cal["source"]
+    assert owner.patch(f"{INT}/{cal['id']}/sources/{calendar['id']}", json={"level": "private", "code": owner.code()}).status_code == 200
+    event = new_event(owner, calendar["id"], path=f"{UI}/events")
+    keeper = agent(app, owner, "keeper", "read", "contacts", "write")  # private: it may read a private calendar
+    run = run_as(app, owner, orchestrator, keeper)
+    assert run.get(f"{API}/events/{event['id']}").status_code == 200
+    assert level(conn, run) == (2, f"the calendar {calendar['name']}, private")
+
+
+def test_a_calendar_above_the_clearance_is_never_handed_back_by_a_write_a_goal_or_the_legend(app, owner, orchestrator, conn, cal):
+    """A write's answer is a read: an event of a calendar above what the run is handed is 404 to a change (an empty one
+    too, which writes nothing) and a delete, a new goal linked to it (`event_id`) is 404, the events' legend leaves the
+    calendar out, and an event written up into it answers its id alone. The run isn't raised by any of it. Below the
+    clearance, a goal made from an event raises the run to the calendar's level."""
+    calendar = cal["source"]
+    event = new_event(owner, calendar["id"], path=f"{UI}/events", description="The board's offsite", location="Lisbon")
+    assert owner.patch(f"{UI}/levels", json={"goals": "standard", "code": owner.code()}).status_code == 200  # goals raise nothing here
+    planner = agent(app, owner, "planner", "read", "calendar", "write", clearance="restricted")
+    assert owner.patch(f"{INT}/{cal['id']}/sources/{calendar['id']}", json={"level": "private", "code": owner.code()}).status_code == 200
+    run = run_as(app, owner, orchestrator, planner)
+    for r in (run.patch(f"{API}/events/{event['id']}", json={}), run.delete(f"{API}/events/{event['id']}"),
+              run.post(f"{API}/goals", json={"title": "Prepare", "event_id": event["id"]})):
+        assert error(r) == (404, "not_found") and "Lisbon" not in r.text, r.text
+    listed = run.get(f"{API}/events", params={"from": "2026-10-19", "to": "2026-10-26"}).json()
+    assert listed["events"] == [] and calendar["id"] not in [c["source_id"] for c in listed["calendars"]]
+    up = run.post(f"{API}/events", json={"source_id": calendar["id"], "title": "Hold the date", "start": "2026-10-22T15:00:00+02:00"})
+    assert up.status_code == 201 and set(up.json()) == {"id", "modified_at"}, up.text  # written up: its id alone
+    assert level(conn, run) == (0, None)
+    assert owner.patch(f"{INT}/{cal['id']}/sources/{calendar['id']}", json={"level": "restricted", "code": owner.code()}).status_code == 200
+    made = run.post(f"{API}/goals", json={"title": "Prepare", "event_id": event["id"]})
+    assert made.status_code == 201, made.text
+    assert level(conn, run) == (1, f"the calendar {calendar['name']}, restricted")
+
+
+def test_a_chat_refuses_a_conversation_above_the_agents_clearance_whatever_its_definition_names(app, owner, orchestrator, conn, cal):
+    """A source above an agent's clearance is dormant and counts nowhere (agents.reach): here a calendar raised to
+    `private` under `read`. A `private` conversation can't be addressed to that agent."""
+    from loam import agents
+    reader = agent(app, owner, "reader", "read", "write")  # restricted
+    calendar = cal["source"]
+    assert owner.patch(f"{INT}/{cal['id']}/sources/{calendar['id']}", json={"level": "private", "code": owner.code()}).status_code == 200
+    assert agents.level_of(conn, reader.id) == (1, "all goals")
+    made = owner.post(f"{UI}/chat/conversations", json={"agent_id": reader.id, "text": "Hello"})
+    assert made.status_code == 201, made.text
+    conversation = made.json()["id"]
+    with db.write(conn):
+        conn.execute("UPDATE conversation SET level = 2 WHERE id = ?", (conversation,))  # a private note was added to it
+    refused = owner.post(f"{UI}/chat/conversations/{conversation}/messages", json={"text": "And this?"})
+    assert error(refused) == (409, "conversation_restricted"), refused.text
+
+
+def test_an_inbox_item_at_its_mark(app, owner, orchestrator, conn):
+    target = agent(app, owner, "target", "assigned", "write", clearance="restricted")
+    persona = agent(app, owner, "persona", "read", "write")  # reads all goals: what it writes is marked restricted
+    g = goal(owner, title="Plan the offsite", assignee_id=target.id)
+    run = run_as(app, owner, orchestrator, target)
+    assert run.post(f"{API}/inbox/{run.get(f'{API}/inbox').json()['items'][0]['id']}/done").status_code == 200
+    assert level(conn, run) == (0, None)  # your assignment: your share
+    assert persona.post(f"{API}/goals/{g['id']}/comments", json={"body_md": "@target the venue is booked"}).status_code == 201
+    items = run.get(f"{API}/inbox").json()["items"]
+    assert [i["level"] for i in items] == ["restricted"] and level(conn, run) == (1, "an inbox item it read")
+
+
+def test_search_at_the_highest_level_among_its_hits(app, owner, orchestrator, conn):
+    assert owner.post(f"{UI}/contacts", json={"name": "Ana Novak"}).status_code == 201
+    keeper = agent(app, owner, "keeper", "read", "contacts", "write")
+    run = run_as(app, owner, orchestrator, keeper)
+    assert run.get(f"{API}/search", params={"q": "zebra"}).status_code == 200 and level(conn, run) == (0, None)  # no hit: nothing read
+    assert run.get(f"{API}/search", params={"q": "Novak"}).status_code == 200
+    assert level(conn, run) == (2, "your contacts")
+
+
+def test_a_route_that_reads_across_your_sources_raises_the_run_to_its_clearance(app, owner, orchestrator, conn):
+    writer = agent(app, owner, "writer", "read", "reading", "write")  # restricted
+    run = run_as(app, owner, orchestrator, writer)
+    assert run.get(f"{API}/briefing/inputs").status_code == 200
+    assert level(conn, run) == (1, "a route that reads across your sources")
+
+
+def test_a_run_starts_at_what_its_bundle_hands_it(app, owner, orchestrator, conn):
+    """No profile and a task you assigned (your share): `standard`. Tasks from all goals: your goals' level."""
+    mine, reader = agent(app, owner, "mine", "assigned", "write", clearance="restricted"), agent(app, owner, "reader", "read", "write")
+    goal(owner, title="Book the venue", assignee_id=mine.id)
+    goal(owner, title="Plan the agenda", assignee_id=reader.id)
+    for who, task, want in ((mine, "Book the venue", (0, None)), (reader, "Plan the agenda", (1, "all goals"))):
+        run = run_as(app, owner, orchestrator, who)
+        assert level(conn, run) == (0, None)  # USER.md is empty: nothing handed yet
+        bundle = run.get(f"{API}/runs/{run.run_id}/bundle")
+        assert bundle.status_code == 200 and task in bundle.text
+        assert level(conn, run) == want, task
+
+
+# --- what isn't a read -------------------------------------------------------------------------------------------------------
+
+
+def test_a_contact_moment_reads_no_contact_unless_the_agent_picks_one(app, owner, orchestrator, conn):
+    """Placed by loam (a match, a new contact) or left to you (202): what happened, or the decision's id, and the run
+    isn't raised. Only the 409 that hands the agent the candidates raises it to your contacts' level. You see every
+    candidate in Needs you."""
+    for name in ("Ana Novak", "Ana Petrović"):
+        assert owner.post(f"{UI}/contacts", json={"name": name, "email": f"{name.split()[1].lower()}@example.org"}).status_code == 201
+    curator = agent(app, owner, "curator", "read", "contacts", "write")
+    run = run_as(app, owner, orchestrator, curator)
+    moment = {"text": "Met at the fair", "tag": "work", "source": {"kind": "goal", "id": "01JQZ0V3K6Y8J2M4N5P6Q7R8S9"}}
+    placed = run.post(f"{API}/contacts/moments", json=moment | {"name": "Ana Novak", "email": "novak@example.org"})
+    assert placed.status_code == 201 and placed.json() == {"matched": "email", "added": True, "tags_added": ["work"]}
+    made = run.post(f"{API}/contacts/moments", json=moment | {"name": "Ben Example"})
+    assert made.status_code == 201 and made.json() == {"matched": "created", "added": True, "tags_added": ["work"]}
+    asked = run.post(f"{API}/contacts/moments", json=moment | {"name": "Ana"})
+    assert asked.status_code == 202 and set(asked.json()) == {"review_id", "message"}
+    assert level(conn, run) == (0, None)
+    [review] = owner.get(f"{UI}/contact-reviews").json()["reviews"]
+    assert review["id"] == asked.json()["review_id"] and sorted(c["name"] for c in review["candidates"]) == ["Ana Novak", "Ana Petrović"]
+    assert {"email", "company", "last_contact"} <= set(review["candidates"][0])  # in full, for you
+    picked = run.post(f"{API}/contacts/moments", json=moment | {"name": "Ana", "text": "Called", "ask_owner": False})
+    assert error(picked) == (409, "ambiguous") and len(picked.json()["candidates"]) == 2
+    assert level(conn, run) == (2, "your contacts")
+
+
+def test_a_private_run_marks_its_own_task_done_but_changes_no_title(app, owner, orchestrator, conn):
+    """A status change (done_date alone, goals.STATUS) carries no content; a title is content, at your goals' level."""
+    keeper = agent(app, owner, "keeper", "read", "contacts", "write")
+    g = goal(owner, title="Call the venue", assignee_id=keeper.id)
+    run = run_as(app, owner, orchestrator, keeper)
+    assert run.get(f"{API}/contacts").status_code == 200 and level(conn, run)[0] == 2  # private
+    done = run.patch(f"{API}/goals/{g['id']}", json={"done_date": "2026-10-20"})
+    assert done.status_code == 200 and done.json()["done_date"] == "2026-10-20"
+    assert run.patch(f"{API}/goals/{g['id']}", json={"done_date": None}).json()["done_date"] is None  # and not done again
+    for change in ({"title": "Call the venue about Ana"}, {"done_date": "2026-10-20", "notes_md": "Ana Novak confirmed"}):
+        refused = run.patch(f"{API}/goals/{g['id']}", json=change)
+        assert error(refused) == (403, "level") and "your goals is restricted" in refused.json()["error"]["message"], change
+    assert owner.get(f"{UI}/goals/{g['id']}").json()["title"] == "Call the venue"
+
+
+# --- end to end --------------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def vaults(owner, monkeypatch) -> dict[str, int]:
+    """Personal (private: only you read it) and Work (restricted: colleagues read it)."""
+    personal = vault(owner, monkeypatch, "Personal", "private")
+    work = vault(owner, monkeypatch, "Work", "restricted", url="https://github.test/work-account/notes.git", token="github_pat_11WORK0000",
+                 env="TEST_WORK_TOKEN")
+    return {"personal": personal, "work": work}
+
+
+def test_a_run_writes_where_what_it_read_may_go_and_a_source_lowered_mid_run_lowers_nothing(app, owner, orchestrator, conn, vaults):
+    writer = agent(app, owner, "writer", "write", vault_grants=[{"vault_id": vaults["personal"], "level": "read"},
+                                                                 {"vault_id": vaults["work"], "level": "write"}])
+    run = run_as(app, owner, orchestrator, writer)
+    assert run.get(f"{API}/vaults/{vaults['personal']}/notes/{RESULTING}").status_code == 200  # private
+    refused = run.put(f"{API}/vaults/{vaults['work']}/notes/Copied.md", json={"body": "Judging a decision by its outcome."})
+    assert error(refused) == (403, "level") and "writer read Personal, a private vault" in refused.json()["error"]["message"]
+    config = owner.get(f"{INT}/{vaults['personal']}").json()["config"]
+    lowered = owner.patch(f"{INT}/{vaults['personal']}", json={"config": config | {"level": "restricted"}, "code": owner.code()})
+    assert lowered.status_code == 200, lowered.text
+    assert level(conn, run) == (2, "Personal, a private vault")  # what it read stays read
+    assert error(run.put(f"{API}/vaults/{vaults['work']}/notes/Copied.md", json={"body": "x"})) == (403, "level")
+    run.post(f"{API}/runs/{run.run_id}/end", json={"status": "ok"})
+
+    run = run_as(app, owner, orchestrator, writer)  # reads only restricted data: writes there
+    assert run.get(f"{API}/vaults/{vaults['work']}/notes/{RESULTING}").status_code == 200
+    assert run.put(f"{API}/vaults/{vaults['work']}/notes/Copied.md", json={"body": "Judging a decision by its outcome."}).status_code == 201
+    assert level(conn, run) == (1, "Work, a restricted vault")
+
+
+def test_a_run_that_read_only_standard_data_sends_to_a_stranger(app, owner, orchestrator, conn):
+    sender = agent(app, owner, "sender", "write")
+    allow(owner, sender.id, "ana@example.net")
+    mailbox = account(owner, "sender@", "agent", agent_id=sender.id)["id"]  # standard
+    assert grant(owner, sender, {"account_id": mailbox, "level": "send"}).status_code == 200
+    run = run_as(app, owner, orchestrator, sender)
+    assert run.get(f"{API}/messages").status_code == 200 and level(conn, run) == (0, None)
+    assert send(run, mailbox, "ana@example.net").status_code == 200
+
+
+def test_the_curator_reads_restricted_notes_logs_moments_writes_marks_done_and_stays_restricted(app, owner, orchestrator, conn, vaults):
+    """The owner's case (2026-12-01): a curator reads restricted notes, logs a moment loam places and one it leaves to
+    you, writes a restricted vault, marks its task done and clears its inbox item. Every step succeeds; the run is
+    `restricted` from its first read to its end."""
+    for name in ("Ana Novak", "Ana Petrović"):
+        assert owner.post(f"{UI}/contacts", json={"name": name}).status_code == 201
+    curator = agent(app, owner, "curator", "read", "contacts", "write", vault_grants=[{"vault_id": vaults["work"], "level": "write"}])
+    task = goal(owner, title="File the week's meeting notes", assignee_id=curator.id)
+    run = run_as(app, owner, orchestrator, curator)
+    assert run.get(f"{API}/vaults/{vaults['work']}/notes/{RESULTING}").status_code == 200
+    assert level(conn, run) == (1, "Work, a restricted vault")
+    source = {"kind": "note", "vault_id": vaults["work"], "path": RESULTING, "sha": "a" * 40}
+    moment = {"text": "Presented the Q4 numbers", "tag": "work", "source": source}
+    assert run.post(f"{API}/contacts/moments", json=moment | {"name": "Ben Example"}).status_code == 201  # placed: a new contact
+    assert run.post(f"{API}/contacts/moments", json=moment | {"name": "Ana"}).status_code == 202  # yours to decide
+    wrote = run.put(f"{API}/vaults/{vaults['work']}/notes/Meetings/Q4.md", json={"body": "Ben Example presented the Q4 numbers."})
+    assert wrote.status_code == 201, wrote.text
+    assert run.patch(f"{API}/goals/{task['id']}", json={"done_date": "2026-10-20"}).status_code == 200
+    [item] = run.get(f"{API}/inbox").json()["items"]
+    assert run.post(f"{API}/inbox/{item['id']}/done").status_code == 200
+    assert level(conn, run) == (1, "Work, a restricted vault")

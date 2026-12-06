@@ -1,0 +1,188 @@
+# CI on every pull request and every push to main, on GitHub's runners: first the fast gate
+# (`make test-gate`), the checks a targeted set never includes; then, once it passes, the full suites side by side
+# (`make test-py` and `make e2e` in shards, `make test-web`), so their results are in the pull request before its review
+# ends.
+name: gate
+
+# A pull request's run covers every push to its branch, on the branch merged with its base (main, or the slice below it
+# in a stack). Running on branch pushes too would run everything twice for each of them. A branch without a pull
+# request runs it by hand (workflow_dispatch, Actions → gate → Run workflow). No merge_group: GitHub's merge queue needs
+# a repository an organisation owns, and this one is a user's.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read the code, nothing else: no job writes anywhere, and no step needs a secret.
+permissions:
+  contents: read
+
+# A newer push makes an older run of the same branch or pull request pointless, so it cancels it, full suites and all.
+# On main each commit gets a group of its own: GitHub replaces a pending run in a group even without
+# cancel-in-progress, which would skip the checks of a merge between two others. So every merge to main keeps its run
+# and its result.
+concurrency:
+  group: gate-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# A uv.lock that doesn't match pyproject.toml fails here rather than being rewritten: the Docker build installs uv.lock
+# as it is (`uv sync --frozen`), so a stale one would ship what no test ran.
+# A cache download that fails part-way leaves @actions/cache's segment timer running (setup-uv, setup-node and
+# actions/cache all bundle it; its promiseWithTimeout clears the timer only on success), and the step waits it out:
+# 10 minutes by default, as setup-node did in run 42867592571. Two minutes is plenty for these caches.
+env:
+  UV_LOCKED: "1"
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
+jobs:
+  gate:
+    # GitHub's runner, a fresh machine per job: 2 CPUs and 8 GB in a private repository, 4 and 16 in a public one, so
+    # the workers follow the machine (`nproc`), never a fixed count. Never a self-hosted runner: there a public
+    # repository's pull requests would run anyone's code (tests/test_release.py checks every runs-on).
+    runs-on: ubuntu-24.04
+    # The gate took about 1.5 minutes on 4 CPUs, setup included; a hung test mustn't burn the minutes.
+    timeout-minutes: 15
+    # The suites' jobs repeat these steps, as the same anchors (&…, *…): one copy to pin and to read.
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step needs the token after checkout: leave none in .git/config for the code under test to read.
+          persist-credentials: false
+
+      # Each job starts on a fresh machine, so without these caches every job downloads Python, the wheels and the
+      # npm packages again. uv as the Dockerfile pins it; it reads the Python version from .python-version.
+      - &setup-uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.3"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-python: true
+
+      - &setup-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # make and shellcheck (for make lint-sh, and the tests that run it) are in GitHub's image, so this does nothing
+      # there; a runner without them installs them.
+      - &make-shellcheck
+        name: Install make and shellcheck
+        run: |
+          if ! command -v make >/dev/null || ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends make shellcheck
+          fi
+
+      # An install script runs a dependency's code. None is needed: only fsevents (macOS only) has one, and
+      # svelte-check passes without it. With web/node_modules here, make doesn't run npm ci itself, and npx runs the
+      # Playwright the lockfile pins.
+      - &npm-ci
+        name: npm ci
+        working-directory: web
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # The main this run tests, for scripts/ci-current.sh: a pull request's checkout is its branch merged, when it was
+      # pushed, into its base as the base was then, and no API keeps that merge's parents. The checkout is shallow, so
+      # git shows the merge without parents; the commit object still records them, base first.
+      - name: Tested on
+        run: echo "ci-base $(git cat-file -p HEAD | awk '/^parent /{print $2; exit}')"
+
+      - name: make test-gate
+        run: make test-gate N="$(nproc)"
+
+  # The full suites, once the gate passed, each job on a machine of its own, side by side. pytest took about 26 minutes
+  # and Playwright about 24 on 4 CPUs (December 2026), so well over 40 each on 2: both run in shards. SHARD=i/n, from
+  # the matrix, makes `make test-py` and `make e2e` run the i-th of n about equal parts (Playwright's --shard, and
+  # pytest's in tests/conftest.py). Another shard is another number in `shard`. scripts/ci-current.sh requires every
+  # one of these jobs green, by these names.
+  # Not on a push to main: a pull request merges only when scripts/ci-current.sh finds its run green on main's tip as it
+  # is, so main then holds exactly the tree that run tested, and running them again would spend minutes for nothing.
+  # The gate still runs on main.
+  test-py:
+    needs: gate
+    if: &suites ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    name: test-py-${{ matrix.shard }}
+    strategy:
+      fail-fast: false # a red shard leaves the others to finish: one run shows every failure there is
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *setup-uv
+      - *setup-node
+      - *make-shellcheck
+      - *npm-ci
+      - name: make test-py
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        # A worker per CPU: four took about 2.7 GB together at their peak.
+        run: make test-py N="$(nproc)"
+
+  test-web:
+    needs: gate
+    if: *suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-node
+      - *npm-ci
+      - name: make test-web
+        run: make test-web
+
+  e2e:
+    needs: gate
+    if: *suites
+    name: e2e-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *setup-uv
+      - *setup-node
+      - *npm-ci
+
+      # Playwright's headless chromium, kept in GitHub's cache under the browser builds this Playwright pins
+      # (browsers.json), so a run downloads it (about 110 MB) only when a Playwright update changes them. Only the
+      # headless shell: the specs never open a window, and the key says so. Its system libraries are in GitHub's image
+      # (its Google Chrome needs the same ones), so no `--with-deps`; were one missing, Playwright would name it at
+      # launch. Main's push runs skip this job, so no run on main saves it: each pull request's first run downloads it
+      # (a run by hand on main, Actions → gate → Run workflow, saves one they all read).
+      - name: Restore chromium
+        id: chromium
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/node_modules/playwright-core/browsers.json') }}
+
+      - name: Install chromium
+        id: install
+        if: ${{ steps.chromium.outputs.cache-hit != 'true' }}
+        working-directory: web
+        run: npx playwright install --only-shell chromium
+
+      # Saved at once, not at the job's end: actions/cache saves only when every step passed, so a red test would make
+      # each next run download it again. Only a whole install: a broken one kept would break every run after it. The
+      # shards may each install it; the first to save wins, and the others' saves only warn.
+      - name: Save chromium
+        if: ${{ steps.install.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium.outputs.cache-primary-key }}
+
+      - name: make e2e
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        # A worker per CPU, each with a loam of its own (web/e2e/loam.ts): four took about 2.6 GB at their peak.
+        run: make e2e N="$(nproc)"

@@ -1,0 +1,1297 @@
+"""The `vault` kind (ADR 0019): a git repository of Markdown notes (an Obsidian vault) that loam clones under
+/data/vaults/<integration id>/, fetches on the scheduler and pushes to when a note changes in loam. One source, the
+notes on the branch. Agents never touch git or GitHub (ADR 0004): loam does, here.
+
+- **Items:** one per `*.md` file outside the hidden paths, keyed by its path. `etag` is the blob sha; `data` the parsed
+  frontmatter, the outgoing wikilinks and embeds, its links into a vault by name
+  (`obsidian://open?vault=…&file=…`), the first lines, whether it carries conflict markers and whether it's `#private` (`marked`). The body
+  isn't stored: it's in the clone. Notes are read from git's objects, never through the working tree, so a symlink in
+  the repository can't point the index at a file outside it; one over NOTE_MAX is indexed by its name only.
+- **Pull is a delta from git:** settle the clone (what a run that died left behind), fetch, bring the clone up to the
+  remote, then `git diff` from the cursor's commit. loam's own unpushed commits are those between where the remote was
+  before the fetch and HEAD, and only those are ever pushed: rebased onto the remote, or merged with the conflict
+  markers committed (never resolved by loam); a remote whose history was rewritten (a force-push) is taken as it is,
+  with loam's unpushed commits put back on top. A first sync, another branch, changed hidden paths or a cursor whose
+  commit the clone doesn't have (a restore re-cloned it) lists every note again. A clone of another address or branch,
+  or one loam can't settle, is cloned again.
+- **Writes are commits:** create, update or delete one note with the blob sha as the ETag; each is one commit,
+  authored `loam (<who>)`, pushed at once. A push the remote refuses as not a fast-forward drops the commit, brings the
+  clone up to the remote and writes again if the note didn't change there (else a Conflict with its version). A write
+  that can't be pushed is dropped, so what the caller is told is what GitHub has.
+- **The token** (a fine-grained PAT for this one repository) reaches only git's environment, through a credential
+  helper for the vault's host that reads it from there: never a URL, an argument, `.git/config` or a log. Git runs
+  without system or global configuration, without hooks, over https only, with an empty home of its own.
+
+Errors name the host only.
+"""
+
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+import uuid
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path, PurePosixPath
+from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
+
+import yaml
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+from loam.integrations.core import (
+    AuthError, ConfigError, Conflict, Ctx, IntegrationError, Item, PullResult, ReadOnly, Refused, RetryableError, SourceInfo,
+    SourceState, Unreachable, Window, WriteOp, Written, host_of,
+)
+from loam.levels import DEFAULT, Level
+
+SOURCE_ID = "notes"
+RULES = 5  # how a listing decides what's a note: 2, hidden paths whatever the case; 3, tool folders at any depth;
+# 4, links into a vault by name, which the notes listed before it don't have; 5, `private` (`marked`)
+GIT = "git"  # the binary, from PATH
+GIT_TIMEOUT = 100.0  # seconds a git command may take; a clone, CLONE_TIMEOUT
+CLONE_TIMEOUT = 780.0  # a first clone of a large vault (some are hundreds of MB on GitHub)
+RUN_TIMEOUT = 900.0  # the scheduler's limit for one of a vault's runs (Vault.run_timeout): a clone, then the rest
+# Never items, and never written, whatever the vault's own hidden paths say: git's, Obsidian's and the agent tools' folders.
+HIDDEN_ALWAYS = (".git/", ".obsidian/", ".trash/", ".agents/", ".claude/", ".gemini/", ".opencode/")
+TOOL_FOLDERS = frozenset(p.rstrip("/").casefold() for p in HIDDEN_ALWAYS)  # hidden at any depth, not only the root
+# What agents take as their instructions, wherever it is: an agent may read it, never write it, so one led astray
+# can't rewrite the rules another follows. staff-engineer: the files of the agents that run on the vaults (Claude Code,
+# Codex and OpenCode's AGENTS.md, Gemini); another tool's (.github/copilot-instructions.md) joins here if it ever runs there.
+INSTRUCTIONS = frozenset({"agents.md", "claude.md", "claude.local.md", "gemini.md"})
+NOTE_MAX = 2 * 1024 * 1024  # a note larger than this is indexed by its name only
+# staff-engineer: a note larger than this is `#private` without being read: reading it for the tag would cost a
+# sync (and a diff, and a write's check) its whole size in memory. 20 MB is ten times NOTE_MAX, far past any note a
+# person writes; a vault that keeps larger ones in Markdown would scan them in chunks (git cat-file --batch) instead.
+MARK_MAX = 20 * 1024 * 1024
+BATCH = 32 * 1024 * 1024  # bytes of notes read from git at a time
+FRONTMATTER_MAX = 64 * 1024
+EXCERPT = 300  # characters of the body after the frontmatter
+LINKS_MAX = 500
+TITLE_MAX = 500
+PATHS_MAX = 50  # hidden or append-only paths per vault
+PATHSPECS_MAX = 500  # paths on one git command line; more, and the whole tree is listed instead
+AUTHOR_EMAIL = "loam@localhost"
+# Its committer address before the rename (ADR 0068): the commits it made then are its own too, in every vault's history and in
+# one not yet pushed when the name changed. Never drop it.
+OLD_EMAIL = "titan@localhost"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's tree with nothing in it: what a root commit is diffed against
+# A credential helper that answers git's "get" with the token from git's own environment, and nothing else.
+HELPER = '!f() { test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "$LOAM_VAULT_TOKEN"; }; f'
+SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false",
+        "-c", "core.quotePath=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "submodule.recurse=false",
+        "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30", "-c", "merge.conflictStyle=merge")
+# A wikilink or embed: `!`, the target, its heading or block (`#…`, `^…`) and its alias, as lib/knowledge.ts reads them.
+WIKILINK = re.compile(r"(!?)\[\[([^\[\]|#^\n]+)([#^][^\[\]|\n]*)?(?:\|([^\[\]\n]*))?\]\]")
+# Where a link to an Obsidian URI starts: a Markdown link's address, `](…)` or `](<…>)` (spaces and one line end
+# allowed before it, as CommonMark does), or an autolink, `<…>`.
+URI = re.compile(r"(?:(\]\([ \t]*(?:\n[ \t]*)?)(<)?|(<))(?=obsidian://open\?)", re.IGNORECASE)
+PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")  # what a backslash escapes in CommonMark
+SPACES = " \t\n\r\f\v"  # what's trimmed off a URI's parameter, here and in lib/knowledge.ts alike
+BRANCH = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
+# A repository's host as a vault's address may name it: a name or an IPv4 address, or an IPv6 one in brackets, and a port.
+# Nothing else, since it's spelled into git's `-c credential.<scheme>://<host>.helper=` (helper), which git splits at its first `=`.
+HOST = re.compile(r"^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$")
+# A generated index's templates: `{field}` or `{field|what it says when the note has none}`, a field a frontmatter
+# key or one of the note's own (loam.vault_index.render); `{{` and `}}` are a brace.
+TEMPLATE = re.compile(r"\{\{|\}\}|\{([^{}|\n]+)(?:\|([^{}\n]*))?\}")
+TEMPLATE_MAX = 300
+_home: str | None = None
+
+
+def nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+BIDI = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")  # overrides that make a name read otherwise
+
+
+def clean_path(value: str, normalize: bool = True) -> str:
+    """A path inside the vault as git spells it: relative, `/`-separated, no `.` or `..` part, no control character
+    (a newline would end up in a commit message); NFC unless `normalize` is off (a note's key, as git spelled it)."""
+    path = nfc(value.strip()) if normalize else value
+    parts = path.split("/")
+    if not path or path.startswith("/") or "\\" in path or any(unicodedata.category(c) == "Cc" or c in BIDI for c in path) \
+            or any(p in ("", ".", "..") for p in parts[:-1]) or parts[-1] in (".", ".."):
+        raise ValueError(f"{value!r} isn't a path inside the vault")
+    return path
+
+
+def under(path: str, prefixes: tuple[str, ...]) -> bool:
+    """Whether a path is one of these, or inside one (a prefix ending in `/` is a folder), whatever the case: on a Mac's
+    disk `.Claude/` is `.claude/`, so a note there would land in the hidden folder."""
+    path = nfc(path).casefold()
+    return any(path == (q := nfc(p).casefold()).rstrip("/") or path.startswith(q if q.endswith("/") else q + "/") for p in prefixes)
+
+
+def concealed(path: str, prefixes: tuple[str, ...]) -> bool:
+    """Hidden: under one of these prefixes, or anywhere inside git's, Obsidian's or an agent tool's folder."""
+    return under(path, prefixes) or any(nfc(part).casefold() in TOOL_FOLDERS for part in path.split("/")[:-1])
+
+
+def case_twin(path: str, paths) -> str | None:
+    """The existing file or folder that `path`, or one of its folders, matches only when case is ignored: on a Mac's disk
+    (Obsidian's clone, a runner's) the two would be one, so a new note there would land in another's folder."""
+    parts = path.split("/")
+    known: dict[str, set[str]] = {}
+    for p in paths:
+        q = p.split("/")
+        for i in range(1, len(q) + 1):
+            prefix = "/".join(q[:i])
+            known.setdefault(nfc(prefix).casefold(), set()).add(prefix)
+    for i in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:i])
+        spelled = known.get(nfc(prefix).casefold(), set())
+        if spelled and prefix not in spelled:
+            return sorted(spelled)[0]
+    return None
+
+
+def in_the_way(path: str, paths) -> str | None:
+    """The file that is one of `path`'s folders (`a.md`, for `a.md/b.md`), or `path` itself when it's a folder of one of
+    `paths`: no disk holds both, so a write there would fail. None when nothing is."""
+    paths = set(paths)
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        if (prefix := "/".join(parts[:i])) in paths:
+            return prefix
+    return path if any(p.startswith(path + "/") for p in paths) else None
+
+
+def repository_key(url: str) -> str:
+    """A repository's address as loam compares it: in lowercase, without https's own port (443), a trailing / or .git, so
+    the same repository typed another way is found as the one it is (scripts/vault-add.sh changes its vault; Settings →
+    Setup refuses a second). staff-engineer: the path's case too, as GitHub, GitLab and Gitea ignore it; a host that
+    told Notes from notes would have them taken for one repository."""
+    parts = urlsplit(url.strip())
+    scheme, netloc = parts.scheme.lower(), parts.netloc.lower()
+    netloc = netloc.removesuffix(":443") if scheme == "https" else netloc
+    return f"{scheme}://{netloc}{parts.path.rstrip('/').casefold().removesuffix('.git')}"
+
+
+def helper(url: str) -> tuple[str, ...]:
+    """The credential helper, for the vault's own scheme and host only: a redirect elsewhere gets no token."""
+    parts = urlsplit(url)
+    return ("-c", f"credential.{parts.scheme}://{parts.netloc}.helper={HELPER}")  # netloc: no user info (refused), a port kept
+
+
+class VaultConfig(BaseModel):
+    """Where the repository is, which branch (empty: the remote's default), the paths no agent is ever served, those a
+    write may only add to the end of, and its level (loam.levels, ADR 0066), which only a fresh code changes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    branch: str = ""
+    hidden_paths: list[str] = []
+    append_only_paths: list[str] = []
+    level: Level = DEFAULT  # restricted, standard or private (loam.levels); above standard, reading it restricts an agent
+    owner_emails: list[str] = []  # the addresses your own commits carry (Obsidian's git): a note's provenance is `owner`
+    # The name Obsidian knows it by (its folder's), as `obsidian://open?vault=` says it: links from a note reach
+    # it only by this name; empty, and no link across vaults reaches it.
+    obsidian_vault: str = ""
+    # Where agents' notes are linted on every write (loam.lint): the notes in a folder inside one of these.
+    lint_paths: list[str] = []
+    # The vault's index notes (none by default): the vault lint asks that each lists the
+    # typed notes below its folder and that its entries' notes exist; each is a hub, never linted as a typed note.
+    index_paths: list[str] = []
+    # The index notes loam generates from the notes' frontmatter (none by default), each also in index_paths: a
+    # section a note (`index_section`, its heading) and a row (`index_row`), templates (TEMPLATE); the vault lint's
+    # index rules are off for them, and an agent's write to one is refused (loam.vault_index).
+    generated_index_paths: list[str] = []
+    index_section: str = "{type}"
+    index_row: str = "- {link}: {summary}"
+    # Where a note the vault lints is asked for a one-line `summary:` in its frontmatter (nowhere by default).
+    summary_paths: list[str] = []
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        value = value.strip()
+        parts = urlsplit(value)  # staff-engineer: urlsplit drops a tab or line end silently, so those are refused here first
+        # no space, control, format (a zero-width space, a right-to-left override) or unassigned character: none spoofs the address
+        if any(c.isspace() or unicodedata.category(c)[0] == "C" for c in value) or not HOST.match(parts.netloc) \
+                or parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment \
+                or parts.path.strip("/") == "":
+            raise ValueError("use the repository's https:// address, e.g. https://github.com/you/notes.git, without a token in it")
+        return value
+
+    @field_validator("branch")
+    @classmethod
+    def _branch(cls, value: str) -> str:
+        value = value.strip()
+        if value and not BRANCH.match(value):
+            raise ValueError("a branch name: letters, digits, . _ / and -")
+        return value
+
+    @field_validator("hidden_paths", "append_only_paths", "lint_paths", "index_paths", "generated_index_paths", "summary_paths")
+    @classmethod
+    def _paths(cls, value: list[str]) -> list[str]:
+        if len(value) > PATHS_MAX:
+            raise ValueError(f"at most {PATHS_MAX} paths")
+        return list(dict.fromkeys(clean_path(p) for p in value if p.strip()))
+
+    @field_validator("index_paths", "generated_index_paths")
+    @classmethod
+    def _notes(cls, value: list[str]) -> list[str]:  # after _paths: each is clean already
+        if any(not p.casefold().endswith(".md") for p in value):
+            raise ValueError("an index is a note: its path, ending .md")
+        return value
+
+    @field_validator("index_section", "index_row")
+    @classmethod
+    def _template(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) > TEMPLATE_MAX or "\n" in value or "\r" in value:
+            raise ValueError(f"one line, at most {TEMPLATE_MAX} characters")
+        if re.search(r"[{}]", TEMPLATE.sub("", value)):
+            raise ValueError("a field is {name} or {name|what it says without one}; write a brace as {{ or }}")
+        return value
+
+    @model_validator(mode="after")
+    def _generated(self) -> "VaultConfig":
+        """A generated index is one of the vault's index notes, a note loam may write and keeps whole (never hidden,
+        append-only or agents' instructions); a summary is asked only where the vault lints."""
+        named = {nfc(p).casefold() for p in self.index_paths}
+        for p in self.generated_index_paths:
+            if nfc(p).casefold() not in named:
+                raise ValueError(f"generated_index_paths: {p} is an index, so name it in index_paths too")
+            if concealed(p, self.hidden()) or under(p, tuple(self.append_only_paths)) or nfc(PurePosixPath(p).name).casefold() in INSTRUCTIONS:
+                raise ValueError(f"generated_index_paths: {p} is hidden, append-only or agents' instructions, so loam can't keep it")
+        if not any(m[1] for m in TEMPLATE.finditer(self.index_row)):
+            raise ValueError("index_row: a row needs a field of its note, e.g. - {link}: {summary}")
+        for p in self.summary_paths:
+            if not under(p, tuple(lp if lp.endswith("/") else lp + "/" for lp in self.lint_paths)):
+                raise ValueError(f"summary_paths: {p} isn't inside a lint path, and a summary is asked only of the notes the vault lints")
+        return self
+
+    @field_validator("owner_emails")
+    @classmethod
+    def _emails(cls, value: list[str]) -> list[str]:
+        if len(value) > PATHS_MAX:
+            raise ValueError(f"at most {PATHS_MAX} addresses")
+        out = [v.strip() for v in value if v.strip()]
+        if any(not re.fullmatch(r"[^@\s]+@[^@\s]+", v) for v in out):
+            raise ValueError("an email address per entry")
+        return list(dict.fromkeys(out))
+
+    @field_validator("obsidian_vault")
+    @classmethod
+    def _obsidian(cls, value: str) -> str:
+        value = nfc(value.strip())
+        if len(value) > 200 or any(c in "/\\" or unicodedata.category(c) == "Cc" or c in BIDI for c in value):
+            raise ValueError("the vault's folder name, as Obsidian shows it: no / or \\")
+        return value
+
+    def hidden(self) -> tuple[str, ...]:
+        return HIDDEN_ALWAYS + tuple(self.hidden_paths)
+
+
+# --- what loam keeps of a note ---------------------------------------------------------------------------------------
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML without aliases: a note's frontmatter may be anyone's (a colleague's, on the work repository), and aliases
+    are how a small document expands into a huge one."""
+
+    def compose_node(self, parent, index):  # type: ignore[override]
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("aliases aren't allowed in frontmatter")
+        return super().compose_node(parent, index)
+
+
+def _plain(value: Any) -> Any:
+    """Frontmatter as JSON: dates as ISO strings, `.inf` and `.nan` as text, anything else YAML can make as text."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def frontmatter(text: str) -> tuple[dict, str, bool]:
+    """(the frontmatter, the body after it, whether it parsed). No frontmatter: ({}, text, True)."""
+    text = text.removeprefix("﻿")
+    first, sep, rest = text.partition("\n")
+    if first.rstrip("\r") != "---" or not sep:
+        return {}, text, True
+    end = re.search(r"^(?:---|\.\.\.)[ \t]*\r?$", rest, re.MULTILINE)
+    if end is None:
+        return {}, text, False
+    raw, body = rest[:end.start()], rest[end.end():].lstrip("\r\n")
+    if len(raw) > FRONTMATTER_MAX:
+        return {}, body, False
+    try:  # anything a hostile document can make the parser raise (nesting too deep, an integer too long) is a bad header
+        loaded = _plain(yaml.load(raw, Loader=_Loader)) if raw.strip() else {}
+    except Exception:
+        return {}, body, False
+    if not isinstance(loaded, dict):
+        return {}, body, False
+    return loaded, body, True
+
+
+def _unfenced(body: str) -> str:
+    """The body without its fenced code blocks (``` or ~~~), line by line."""
+    out, fence = [], None
+    for line in body.split("\n"):
+        stripped = line.lstrip()
+        if fence:
+            if stripped.startswith(fence):
+                fence = None
+        elif stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def outgoing(body: str) -> tuple[list[str], list[str], list[dict]]:
+    """Everything a body links to: its wikilinks' notes and its embeds' files, by the name written (Obsidian resolves
+    it), and its links into a vault by name, Obsidian's URIs (`[a](obsidian://open?vault=…&file=…)`:
+    `{"vault", "target"}`), in order, once each. Fenced code isn't looked at."""
+    text = _unfenced(body)
+    links: dict[str, None] = {}
+    embeds: dict[str, None] = {}
+    for m in WIKILINK.finditer(text):
+        target = m.group(2).strip()
+        if target:
+            (embeds if m.group(1) else links).setdefault(target, None)
+    across: dict[tuple[str, str], None] = {}
+    for m in URI.finditer(text):
+        address = _address(text, m.end(), angled=bool(m.group(2) or m.group(3)), escapes=bool(m.group(1)))
+        found = vault_link(address) if address else None
+        if found:
+            across.setdefault(found, None)
+    return list(links)[:LINKS_MAX], list(embeds)[:LINKS_MAX], [{"vault": v, "target": t} for v, t in list(across)[:LINKS_MAX]]
+
+
+def _address(text: str, at: int, angled: bool, escapes: bool) -> str | None:
+    """A link's address from `at`, as CommonMark (and so marked, which renders it) reads it, or None for one that isn't:
+    between `<` and `>`, or up to the space or the `)` that isn't one of its own pairs (`file=Note%20(draft)` keeps its
+    brackets). In a Markdown link's address a backslash escapes punctuation (`\\)` is a `)`); in an autolink, nothing.
+    One line at most."""
+    end = text.find("\n", at)
+    line = text[at:] if end < 0 else text[at:end]
+    out: list[str] = []
+    depth, i = 0, 0
+    while i < len(line):
+        c = line[i]
+        if escapes and c == "\\" and i + 1 < len(line) and line[i + 1] in PUNCTUATION:
+            out.append(line[i + 1])
+            i += 2
+            continue
+        if angled and c == ">":
+            return "".join(out)
+        if angled and (c == "<" or (not escapes and (c.isspace() or ord(c) < 0x20))):
+            return None  # not a link: `<` inside, or an autolink with a space
+        if not angled and (c.isspace() or ord(c) < 0x20 or c == "﻿" or (c == ")" and depth == 0)):
+            return "".join(out) if depth == 0 else None
+        depth += {"(": 1, ")": -1}.get(c, 0) if not angled else 0
+        out.append(c)
+        i += 1
+    return None  # the line ended first: no `>`, or no `)` that closes the link
+
+
+def vault_link(uri: str) -> tuple[str, str] | None:
+    """An `obsidian://open` URI's vault and note, decoded, or None: the note is Obsidian's `file`, a path from the
+    vault's root or a name, its `.md` left out. Percent-decoding only, never a form's: `+` is a plus, as Obsidian's own
+    URIs (encodeURIComponent) mean it. A parameter given twice counts the first time, empty or not. lib/knowledge.ts's
+    vaultLink reads them the same way."""
+    query = uri.split("?", 1)[1].split("#", 1)[0] if "?" in uri else ""
+    params: dict[str, str] = {}
+    for pair in query.split("&"):
+        key, _, value = pair.partition("=")
+        params.setdefault(unquote(key, errors="replace"), unquote(value, errors="replace"))
+    name, target = nfc(params.get("vault", "").strip(SPACES)), params.get("file", "").strip(SPACES)
+    return (name, target) if name and target and len(name) <= 200 and len(target) <= 1000 else None
+
+
+def has_markers(text: str) -> bool:
+    """Whether a merge left conflict markers: a `<<<<<<<` line, then `=======`, then `>>>>>>>`, in one pass. Fenced code
+    counts too: git puts markers wherever the lines clash."""
+    state = 0
+    for line in text.split("\n"):
+        line = line.rstrip("\r")
+        if state == 0 and (line == "<<<<<<<" or line.startswith("<<<<<<< ")):
+            state = 1
+        elif state == 1 and line == "=======":
+            state = 2
+        elif state == 2 and (line == ">>>>>>>" or line.startswith(">>>>>>> ")):
+            return True
+    return False
+
+
+# The tag `#private` written in a note's text: not after a letter, digit, `#`, `&` or `/` (a word, a heading link's
+# `[[Note#private]]`, an entity, a URL's fragment), nor followed by what would make it another tag (`#privately`,
+# `#private-ish`); a tag below it (`#private/health`) counts, as Obsidian's tag search counts it.
+PRIVATE_TAG = re.compile(r"(?<![\w#&/])#private(?![\w-])", re.IGNORECASE)
+
+
+def marked(text: str, fm: dict, parsed: bool) -> bool:
+    """Whether a note is `#private` (ADR 0066's part 3b amendment): its frontmatter's `tags` (or `tag`) hold
+    `private` or a tag below it (`private/…`), in any case, with or without its `#`; or its text has `#private` anywhere
+    (`PRIVATE_TAG`), its frontmatter's lines and fenced code included, which Obsidian doesn't count: loam's answer is
+    never narrower than Obsidian's. A frontmatter that doesn't read, with the word in it, counts too: fail closed."""
+    for key, value in fm.items():  # `Tags`, `TAGS` and `Tag` too: YAML's keys keep their case, Obsidian's don't
+        if str(key).casefold() not in ("tags", "tag"):
+            continue
+        for t in value if isinstance(value, list) else re.split(r"[\s,]+", value) if isinstance(value, str) else []:
+            tag = str(t).strip().lstrip("#").casefold()
+            if tag == "private" or tag.startswith("private/"):
+                return True
+    return bool(PRIVATE_TAG.search(text)) or (not parsed and "private" in text.casefold())
+
+
+PRIVATE_BYTES = re.compile(PRIVATE_TAG.pattern.encode(), re.IGNORECASE)  # the same, in a note's bytes (ASCII's \w)
+
+
+def marked_large(raw: bytes) -> bool:
+    """`marked`, for a note over NOTE_MAX, never decoded whole: the frontmatter from its head (one longer than that
+    doesn't read, so the word in it counts), the tag anywhere in its bytes."""
+    head = raw[:FRONTMATTER_MAX + 4096].decode("utf-8", "replace")
+    fm, _, parsed = frontmatter(head)
+    return marked(head, fm, parsed) or bool(PRIVATE_BYTES.search(raw))
+
+
+def note(path: str, blob: str, raw: bytes | None, committed: datetime | None, size: int) -> Item:
+    """A note's item; one over NOTE_MAX is indexed by its name only, and whether it's `#private` (`marked_large`; with
+    no `raw`, or over MARK_MAX, it isn't read for it: `private`, failing closed)."""
+    if raw is None or size > NOTE_MAX:
+        return Item(path, PurePosixPath(path).stem, starts_at=committed, etag=blob, data={
+            "frontmatter": {}, "links": [], "embeds": [], "vault_links": [], "excerpt": "", "conflict": False, "size": size, "too_large": True,
+            "private": raw is None or size > MARK_MAX or marked_large(raw)})
+    text = raw.decode("utf-8", "replace")
+    fm, body, parsed = frontmatter(text)
+    links, embeds, across = outgoing(body)
+    title = fm.get("title")
+    title = (title.strip() if isinstance(title, str) else "")[:TITLE_MAX] or PurePosixPath(path).stem
+    data = {"frontmatter": fm, "links": links, "embeds": embeds, "vault_links": across, "excerpt": " ".join(body.split())[:EXCERPT],
+            "conflict": has_markers(text), "size": size, "private": marked(text, fm, parsed)}
+    if not parsed:
+        data["frontmatter_invalid"] = True
+    return Item(path, title, starts_at=committed, etag=blob, data=data)
+
+
+class Resolver:
+    """Which note a wikilink's target is, by Obsidian's rule: a name alone is the note of that name anywhere in the vault,
+    when there's one (two of one name: neither, only a path picks one); a target with a `/` is a path from the vault's
+    root, or the one note whose path ends so. Case and Unicode normalisation don't matter, as in Obsidian on a Mac."""
+
+    def __init__(self, paths):
+        self.by_name: dict[str, list[str]] = {}
+        self.by_path: dict[str, str] = {}
+        for p in paths:
+            if p.endswith(".md"):
+                key = nfc(p[:-3]).casefold()
+                self.by_path[key] = p
+                self.by_name.setdefault(key.rsplit("/", 1)[-1], []).append(p)
+
+    def matches(self, target: str) -> list[str]:
+        """Every note the target could be: one, the note it resolves to; two or more, neither (the vault lint says
+        which)."""
+        key = nfc(target.strip()).casefold().removesuffix(".md")
+        if "/" not in key:
+            return list(self.by_name.get(key, []))  # a copy: the caller's to keep
+        if key in self.by_path:
+            return [self.by_path[key]]
+        # staff-engineer: a target with a folder that isn't a path from the root scans every note, so the vault lint's
+        # links cost notes × such links (O(n·L)); fine at a few thousand. An index by each path's suffixes is the upgrade.
+        return [p for k, p in self.by_path.items() if k.endswith("/" + key.lstrip("/"))]
+
+    def resolve(self, target: str) -> str | None:
+        found = self.matches(target)
+        return found[0] if len(found) == 1 else None
+
+    def target(self, path: str) -> str:
+        """What a wikilink to the note at `path` says to reach it: its name when that's the one note of that name, else its
+        path, without `.md`.
+        staff-engineer: a name with `#`, `^`, `|`, `[` or `]` (which Obsidian warns against) makes a broken link; and your
+        notes in hidden paths are never items, so a name one of them shares is ambiguous in Obsidian though unique here.
+        Escaping, and resolving over the clone's whole tree, are the upgrades if a vault needs them."""
+        stem = PurePosixPath(path).stem
+        return stem if self.resolve(stem) == path else path.removesuffix(".md")
+
+
+def relink(text: str, target: Any) -> str:
+    """The text with each wikilink outside fenced code given the target `target` returns for it (None: as it is), keeping
+    its heading, block, alias and `!`."""
+    def swap(m: re.Match) -> str:
+        new = target(m.group(2))
+        if new is None:
+            return m.group(0)
+        start, end = m.start(2) - m.start(0), m.end(2) - m.start(0)
+        return m.group(0)[:start] + new + m.group(0)[end:]
+
+    out, fence = [], None
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        if fence:
+            fence = None if stripped.startswith(fence) else fence
+        elif stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+        else:
+            line = WIKILINK.sub(swap, line)
+        out.append(line)
+    return "\n".join(out)
+
+
+# --- the cursor ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Cursor:
+    head: str  # the commit the stored items are of
+    branch: str
+    hidden: list[str]  # the hidden paths they were listed with
+    conflicts: list[str] = field(default_factory=list)  # notes with conflict markers in them, as of `head`
+    rules: int = 1  # RULES the items were listed by; older: a full listing (hidden paths compared case-blind since 2)
+
+    def dump(self) -> str:
+        return json.dumps({"v": 1, **asdict(self)}, separators=(",", ":"), ensure_ascii=False)
+
+    @classmethod
+    def load(cls, raw: str | None) -> "Cursor | None":
+        try:
+            d = json.loads(raw or "")
+            if d.pop("v") != 1:
+                return None
+            return cls(**d)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return None
+
+
+# --- git --------------------------------------------------------------------------------------------------------------
+
+_AUTH = re.compile(r"Authentication failed|could not read (Username|Password)|Invalid username or password|terminal prompts disabled"
+                   r"|returned error: 40[13]|Permission to .* denied|Repository not found|HTTP Basic: Access denied", re.IGNORECASE)
+_READ_ONLY = re.compile(r"Permission to .* denied|returned error: 403|You are not allowed to push|User permission denied", re.IGNORECASE)
+_NO_BRANCH = re.compile(r"Remote branch .* not found|couldn't find remote ref", re.IGNORECASE)
+_REJECTED = re.compile(r"\[rejected\].*\((fetch first|non-fast-forward)\)", re.IGNORECASE)
+_REFUSED = re.compile(r"\[remote rejected\][^(\n]*\(([^)\n]{1,200})\)", re.IGNORECASE)
+# Why a command that reached for the remote failed, and how: Unreachable when it never answered (Settings → Setup says
+# so in plain words, ADR 0062), a RetryableError like any other to a sync.
+_WHY = ((re.compile(r"Could not resolve host", re.I), "the host isn't found", Unreachable),
+        (re.compile(r"timed out", re.I), "timed out", Unreachable),
+        (re.compile(r"too slow", re.I), "timed out", RetryableError),  # it answered, slowly
+        (re.compile(r"Connection refused|Failed to connect", re.I), "connection refused", Unreachable),
+        (re.compile(r"returned error: 429", re.I), "too many requests (HTTP 429)", RetryableError),
+        (re.compile(r"returned error: (5\d\d)", re.I), "HTTP {0}", RetryableError))
+
+
+class Rejected(Exception):
+    """The remote refused a push as not a fast-forward."""
+
+
+def _git_home() -> str:
+    """An empty folder of loam's own for git's HOME, so no `.netrc` or other file in a shared one is read."""
+    global _home
+    if _home is None or not os.path.isdir(_home):
+        _home = tempfile.mkdtemp(prefix="loam-git-home-")
+    return _home
+
+
+class Repo:
+    """The clone of one vault, and git run on it under the rules above."""
+
+    def __init__(self, ctx: Ctx, folder: Path | None = None):
+        """`folder`: where the clone is; the vault's own (ctx.workdir) unless another is given. Commands that only talk to
+        the remote (ls-remote) need none."""
+        self.ctx, self.dir = ctx, folder or ctx.workdir
+        self.url: str = ctx.config.url
+        self.host = host_of(self.url)
+
+    # running git
+
+    def _env(self, network: bool, author: str = "loam", email: str = AUTHOR_EMAIL) -> dict[str, str]:
+        """`email`: the author's; the committer's is always AUTHOR_EMAIL, which is how `own` finds loam's commits."""
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": _git_home(), "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_LITERAL_PATHSPECS": "1",
+               "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": author, "GIT_COMMITTER_EMAIL": AUTHOR_EMAIL}
+        if network:
+            token = self.ctx.secrets.get("token")
+            # the credential helper prints it as a line of git's credential protocol: a line end in it would add another
+            if any(c.isspace() or unicodedata.category(c)[0] == "C" for c in token):
+                raise ConfigError("the access token isn't one word")
+            env["LOAM_VAULT_TOKEN"] = token
+        return env
+
+    def git(self, *args: str, cwd: Path | None = None, network: bool = False, check: bool = True, author: str = "loam",
+            stdin: bytes | None = None, timeout: float = GIT_TIMEOUT, email: str = AUTHOR_EMAIL) -> subprocess.CompletedProcess:
+        try:
+            res = subprocess.run([GIT, *SAFE, *helper(self.url), *args], cwd=cwd or self.dir or tempfile.gettempdir(),
+                                 env=self._env(network, author, email), input=stdin, capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            raise (Unreachable if network else RetryableError)(f"{self.host}: git {args[0]} timed out after {timeout:.0f} s") from None
+        except OSError:
+            raise ConfigError("git isn't installed where loam runs") from None
+        if res.returncode != 0 and check:
+            raise self._error(args[0], res.stderr.decode("utf-8", "replace"), network)
+        return res
+
+    def _error(self, command: str, stderr: str, network: bool) -> IntegrationError:
+        if network and _AUTH.search(stderr):
+            return AuthError(f"{self.host}: access refused; check that the token can read and write this repository")
+        if network and (m := _REFUSED.search(stderr)):
+            return ConfigError(f"{self.host}: the remote refused the push ({m.group(1)})")
+        if network and _NO_BRANCH.search(stderr):
+            return ConfigError(f"{self.host}: the branch {self.ctx.config.branch or '(default)'} isn't there")
+        for pattern, why, error in _WHY:
+            if network and (m := pattern.search(stderr)):
+                return error(f"{self.host}: git {command}: {why.format(*m.groups())}")
+        return RetryableError(f"{self.host}: git {command} failed") if network else IntegrationError(f"the vault's clone: git {command} failed")
+
+    def out(self, *args: str) -> str:
+        return self.git(*args).stdout.decode("utf-8", "surrogateescape").strip()
+
+    def ok(self, *args: str) -> bool:
+        return self.git(*args, check=False).returncode == 0
+
+    # the clone
+
+    @property
+    def cloned(self) -> bool:
+        if self.dir is None:
+            raise ConfigError("the vault has no folder for its clone")
+        return (self.dir / ".git").is_dir()
+
+    def clone(self) -> None:
+        """A fresh clone, made aside and moved in whole: a clone cut short never looks like one. What an earlier clone
+        cut short left aside goes first."""
+        self.dir.parent.mkdir(parents=True, exist_ok=True)
+        for leftover in self.dir.parent.glob(f".{self.dir.name}.*"):
+            shutil.rmtree(leftover, ignore_errors=True)
+        aside = self.dir.parent / f".{self.dir.name}.{uuid.uuid4().hex}"
+        branch = self.ctx.config.branch
+        try:
+            self.git("clone", "--no-tags", "--single-branch", *(("--branch", branch) if branch else ()), "--", self.url, str(aside),
+                     cwd=self.dir.parent, network=True, timeout=CLONE_TIMEOUT)
+            shutil.rmtree(self.dir, ignore_errors=True)
+            aside.rename(self.dir)
+        finally:
+            shutil.rmtree(aside, ignore_errors=True)
+
+    def settle(self) -> None:
+        """Whatever a run that died left behind (a rebase, merge or cherry-pick under way, a lock, a detached HEAD,
+        changes in the working tree), undone: back on the branch at its last commit. Called under the run lock, so
+        nothing else is using the clone."""
+        meta = self.dir / ".git"
+        for marker, command in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
+                                ("CHERRY_PICK_HEAD", "cherry-pick")):
+            if (meta / marker).exists():
+                self.git(command, "--abort", check=False)
+        for leftover in ("rebase-merge", "rebase-apply"):
+            shutil.rmtree(meta / leftover, ignore_errors=True)
+        for leftover in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "index.lock", "HEAD.lock"):
+            (meta / leftover).unlink(missing_ok=True)
+        if not self.ok("symbolic-ref", "-q", "HEAD"):
+            branches = self.out("for-each-ref", "--format=%(refname:strip=2)", "refs/heads").split("\n")
+            if len(branches) != 1 or not branches[0]:
+                raise IntegrationError("the vault's clone is in a state loam can't tell")
+            self.git("checkout", "-q", "-f", branches[0])
+        self.git("reset", "-q", "--hard")
+
+    def origin(self) -> str:
+        """The address the clone was made from, as written (not rewritten by any insteadOf)."""
+        return self.git("config", "--get", "remote.origin.url", check=False).stdout.decode("utf-8", "replace").strip()
+
+    def branch(self) -> str:
+        return self.out("symbolic-ref", "--short", "HEAD")
+
+    def head(self) -> str:
+        return self.out("rev-parse", "HEAD")
+
+    def has(self, commit: str) -> bool:
+        return self.ok("cat-file", "-e", f"{commit}^{{commit}}")
+
+    def ancestor(self, a: str, b: str) -> bool:
+        return self.ok("merge-base", "--is-ancestor", a, b)
+
+    def tracking(self, branch: str) -> str | None:
+        """Where the remote's branch was when loam last fetched or pushed it."""
+        res = self.git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}^{{commit}}", check=False)
+        return res.stdout.decode().strip() or None if res.returncode == 0 else None
+
+    def commits(self, since: str) -> list[str]:
+        """The commits on HEAD that `since` doesn't have, oldest first."""
+        return self.out("rev-list", "--reverse", f"{since}..HEAD").split()
+
+    def own(self, since: str) -> list[str]:
+        """Of those, the ones loam made itself (its committer address), merges aside: never one of the remote's."""
+        return self.out("rev-list", "--reverse", "--no-merges", f"--committer=<{AUTHOR_EMAIL}>", f"--committer=<{OLD_EMAIL}>",
+                        f"{since}..HEAD").split()
+
+    def unpushed(self, branch: str) -> int:
+        old = self.tracking(branch)
+        return len(self.own(old)) if old else 0
+
+    def fetch(self, branch: str) -> str:
+        """The remote's branch now, fetched into a ref of loam's own: `refs/remotes/origin/<branch>` moves only once the
+        clone has caught up (_integrate), so a run that dies in between can't take the remote's commits for loam's."""
+        self.git("fetch", "--no-tags", "origin", f"+refs/heads/{branch}:refs/loam/fetched", network=True)
+        return self.out("rev-parse", "refs/loam/fetched")
+
+    def push(self, branch: str) -> None:
+        res = self.git("push", "--porcelain", "origin", f"HEAD:refs/heads/{branch}", network=True, check=False)
+        if res.returncode != 0:
+            text = res.stderr.decode("utf-8", "replace") + res.stdout.decode("utf-8", "replace")
+            if _REJECTED.search(text):
+                raise Rejected()
+            raise self._error("push", text, True)
+
+    def conflicted(self) -> list[str]:
+        out = self.git("diff", "--name-only", "-z", "--diff-filter=U").stdout.decode("utf-8", "surrogateescape")
+        return sorted(filter(None, out.split("\0")))
+
+    def pick(self, commit: str) -> list[str]:
+        """Cherry-pick one of loam's commits (never a merge: `own` leaves them out); a conflict is committed with its
+        markers. Returns the paths in conflict."""
+        if self.ok("cherry-pick", commit):
+            return []
+        clashed = self.conflicted()
+        if not clashed:  # nothing left of it once the rewritten history had its changes
+            self.git("cherry-pick", "--skip", check=False)
+            return []
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-edit", "--allow-empty")
+        return clashed
+
+    # what's in it
+
+    def tree(self, paths: list[str] | None = None, at: str = "HEAD") -> dict[str, str]:
+        """Path → blob sha of the regular files at a commit (not symlinks or submodules), all or these."""
+        out = self.git("ls-tree", "-r", "-z", at, *(("--", *paths) if paths else ())).stdout.decode("utf-8", "surrogateescape")
+        found = {}
+        for entry in filter(None, out.split("\0")):
+            meta, _, path = entry.partition("\t")
+            mode, kind, sha = meta.split(" ")
+            if kind == "blob" and mode in ("100644", "100755"):
+                found[path] = sha
+        return found
+
+    def sizes(self, shas: list[str]) -> dict[str, int]:
+        if not shas:
+            return {}
+        out = self.git("cat-file", "--batch-check", stdin="".join(f"{s}\n" for s in dict.fromkeys(shas)).encode()).stdout.decode()
+        return {sha: int(size) for sha, _, size in (line.split(" ") for line in out.splitlines() if line.count(" ") == 2)}
+
+    def blobs(self, shas: list[str], sizes: dict[str, int]) -> Iterator[dict[str, bytes]]:
+        """The bytes of these blobs, BATCH bytes at a time, so a big vault is never all in memory at once."""
+        batch: list[str] = []
+        total = 0
+        for sha in dict.fromkeys(shas):
+            if batch and total + sizes[sha] > BATCH:
+                yield self._read(batch)
+                batch, total = [], 0
+            batch.append(sha)
+            total += sizes[sha]
+        if batch:
+            yield self._read(batch)
+
+    def _read(self, shas: list[str]) -> dict[str, bytes]:
+        out = self.git("cat-file", "--batch", stdin="".join(f"{s}\n" for s in shas).encode()).stdout
+        found, i = {}, 0
+        while i < len(out):
+            nl = out.index(b"\n", i)
+            sha, _, size = out[i:nl].decode().split(" ")
+            start = nl + 1
+            found[sha] = out[start:start + int(size)]
+            i = start + int(size) + 1
+        return found
+
+    def blob(self, sha: str) -> bytes:
+        return self.git("cat-file", "blob", sha).stdout
+
+    def changes(self, since: str, head: str) -> list[tuple[str, str]]:
+        """(status letter, path) of what changed between two commits, renames as a delete and an add."""
+        out = self.git("diff", "--no-renames", "-z", "--name-status", since, head).stdout.decode("utf-8", "surrogateescape")
+        parts = out.split("\0")
+        return [(parts[i][0], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+
+    def changed(self, commits: list[tuple[str, str | None]], spec: list[str] = ()) -> dict[str, list[str]]:
+        """Each commit's changed paths against its first parent (a root commit: its files), from `git diff-tree --stdin
+        --name-status -z`: each commit's id, then a status and a path for each change, all NUL-separated. A path is only
+        ever read where a path stands, after its status, so no name a pusher picks (a sha's, a separator) is taken for
+        anything else."""
+        if not commits:
+            return {}
+        stdin = "".join(f"{c} {p}\n" if p else f"{c}\n" for c, p in commits).encode()
+        out = self.git("diff-tree", "--stdin", "--root", "-r", "-z", "--name-status", "--no-renames", "--", *spec, stdin=stdin).stdout
+        tokens = out.decode("utf-8", "surrogateescape").split("\0")
+        found: dict[str, list[str]] = {c: [] for c, _ in commits}
+        current, i = None, 0
+        while i < len(tokens):
+            if tokens[i] in found:  # where a status would stand: a commit's id (a status is one letter)
+                current, i = tokens[i], i + 1
+            elif tokens[i] and current and i + 1 < len(tokens):
+                found[current].append(tokens[i + 1])
+                i += 2
+            else:
+                i += 1
+        return found
+
+    def committed(self, paths: set[str], since: str | None) -> dict[str, datetime]:
+        """When each of these paths last changed on the branch, from its history (all of it, or since a commit). A merge
+        counts as changing what it brought in (first parent only)."""
+        wanted, found = set(paths), {}
+        spec = sorted(wanted) if len(wanted) <= PATHSPECS_MAX else []
+        listed = [line.split(" ") for line in self.out("log", "--first-parent", "--format=%H %ct %P",
+                                                       *((f"{since}..HEAD",) if since else ("HEAD",)), "--", *spec).splitlines() if line]
+        for i in range(0, len(listed), 500):  # newest first, a batch at a time, until every path is found
+            batch = listed[i:i + 500]
+            changes = self.changed([(c[0], c[2] if len(c) > 2 else None) for c in batch], spec)
+            for c in batch:
+                when = datetime.fromtimestamp(int(c[1]), UTC)
+                for path in changes[c[0]]:
+                    if path in wanted and path not in found:
+                        found[path] = when
+            if len(found) == len(wanted):
+                break
+        return found
+
+    # for loam.notes: reads at a commit, from git's objects only
+
+    def author(self, path: str, at: str) -> tuple[str, str, datetime] | None:
+        """Who made the last commit that changed the note, up to `at`: (name, email, when)."""
+        out = self.git("log", "-1", "--first-parent", "-m", "--format=%an%x00%ae%x00%ct", at, "--", path).stdout.decode("utf-8", "replace").strip()
+        if not out:
+            return None
+        name, email, when = out.split("\0")
+        return name, email, datetime.fromtimestamp(int(when), UTC)
+
+    def history(self, since: str | None, at: str, limit: int) -> tuple[list[dict], bool]:
+        """The branch's commits (first parent) and whether there are more: after `since`, the oldest `limit` first, so the
+        last is where the next page starts; without it, the newest `limit`, newest first. Each with its sha, when,
+        author, subject and the paths it changed (a merge's against its first parent)."""
+        listed = self.out("rev-list", "--first-parent", *(("--reverse", f"{since}..{at}") if since else (f"--max-count={limit + 1}", at))).split()
+        shas, more = listed[:limit], len(listed) > limit
+        return self._described(shas), more
+
+    def between(self, at: str, until: int, after: int | None, limit: int) -> tuple[list[dict], bool]:
+        """The commits made at `until` or before and after `after` (Unix seconds, as git keeps a commit's time), in git's
+        walk order (newest first, but a commit can come before a later-dated parent), at most `limit`, as `history`
+        describes them, and whether there are more. Every parent's, merges left out
+        (Knowledge's changelog): Obsidian Git commits on the laptop, then pulls with a merge, so what loam pushed
+        meanwhile, an agent's commits among it, is on the merge's second parent, and on the first parent it would be the
+        merge's, by whoever merged. `--since-as-filter`, not `--max-age`: that one stops the walk at the first commit
+        older than `after`, and a merge brings in commits dated out of order."""
+        # staff-engineer: the filter doesn't stop the walk, so each call reads the vault's whole history once per vault per
+        # request: fine at a personal vault's thousands of commits. The upgrade: bound it with --max-age=<after - 30 days>
+        # beside the filter (a commit dated that far out of order is lost), and write a commit-graph after each sync.
+        window = (f"--min-age={until}", *((f"--since-as-filter=@{after + 1}",) if after is not None else ()))
+        listed = self.out("rev-list", "--no-merges", f"--max-count={limit + 1}", *window, at).split()
+        return self._described(listed[:limit]), len(listed) > limit
+
+    def _described(self, shas: list[str]) -> list[dict]:
+        if not shas:
+            return []
+        # Six fields a commit, NUL-separated (-z): none can hold a NUL, so a subject or a name can't shift them.
+        fields = self.git("log", "--no-walk=unsorted", "-z", "--format=%H%x00%P%x00%an%x00%ae%x00%ct%x00%s", *shas,
+                          "--").stdout.decode("utf-8", "surrogateescape").split("\0")
+        meta = [fields[i:i + 6] for i in range(0, len(fields) - 5, 6)]
+        paths = self.changed([(m[0], m[1].split(" ")[0] or None) for m in meta])
+        return [{"sha": sha, "at": datetime.fromtimestamp(int(when), UTC), "author": name, "email": email, "message": subject,
+                 "paths": paths[sha]} for sha, _, name, email, when, subject in meta]
+
+    def diff(self, commit: str, path: str, limit: int) -> tuple[str, bool]:
+        """What a commit changed in one file, against its first parent (a root commit: against nothing), as a unified
+        diff, at most `limit` characters; and whether it was cut."""
+        parent = self.git("rev-parse", "-q", "--verify", f"{commit}^1^{{commit}}", check=False).stdout.decode().strip() or EMPTY_TREE
+        out = self.git("diff", "--no-color", "--no-ext-diff", "--no-renames", "-U3", parent, commit, "--", path).stdout.decode("utf-8", "replace")
+        return out[:limit], len(out) > limit
+
+    def grep(self, words: list[str], at: str) -> set[str]:
+        """The files at `at` whose text has every one of these words, any case (fixed strings, never patterns)."""
+        args = [a for w in words for a in ("-e", w)]
+        res = self.git("grep", "-z", "-I", "-i", "-F", "-l", "--all-match", *args, at, check=False)
+        if res.returncode not in (0, 1):
+            raise IntegrationError("the vault's clone: git grep failed")
+        return {p.removeprefix(f"{at}:") for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+
+
+# --- the kind ---------------------------------------------------------------------------------------------------------
+
+
+class Vault:
+    name = "vault"
+    capabilities = frozenset({"read", "write"})
+    item_type = "note"
+    sync_mode = "delta"
+    Config = VaultConfig
+    secret_fields = ("token",)
+    # What loam does with its notes, changed without a code; where it pushes them with the token (url, branch: gh-pages
+    # would publish the vault) needs one (ADR 0061), and so does its level, either way (store.level_changed, ADR 0066)
+    everyday_config = ("hidden_paths", "append_only_paths", "level", "owner_emails", "obsidian_vault", "lint_paths", "index_paths",
+                       "generated_index_paths", "index_section", "index_row", "summary_paths")
+    workdir = "vaults"  # its clone is under /data/vaults/<integration id> (core.workdir)
+    interval_s = 300  # synced every 5 minutes, so a note changed in your editor reaches loam soon
+    run_timeout = RUN_TIMEOUT  # a first clone takes longer than the scheduler's usual 120 s
+
+    @staticmethod
+    def is_note(path: str, hidden: tuple[str, ...]) -> bool:
+        return path.endswith(".md") and not concealed(path, hidden)
+
+    def _remote_branch(self, ctx: Ctx) -> str:
+        """The branch to sync: the configured one, which must exist, or the remote's default."""
+        repo = Repo(ctx, Path(tempfile.gettempdir()))
+        if ctx.config.branch:
+            out = repo.git("ls-remote", "--heads", "--", repo.url, f"refs/heads/{ctx.config.branch}", network=True).stdout
+            if not out.strip():
+                raise ConfigError(f"{repo.host}: the branch {ctx.config.branch} isn't there")
+            return ctx.config.branch
+        out = repo.git("ls-remote", "--symref", "--", repo.url, "HEAD", network=True).stdout.decode("utf-8", "replace")
+        m = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", out, re.MULTILINE)
+        if not m:
+            raise ConfigError(f"{repo.host}: the repository is empty or has no default branch")
+        return m.group(1)
+
+    def discover(self, ctx: Ctx) -> list[SourceInfo]:
+        """One source, the notes on the branch, once the token reaches the repository."""
+        branch = self._remote_branch(ctx)
+        name = PurePosixPath(urlsplit(ctx.config.url).path).as_posix().strip("/").removesuffix(".git")
+        return [SourceInfo(SOURCE_ID, f"{name} ({branch})", writable_hint=True)]
+
+    def may_push(self, ctx: Ctx) -> None:
+        """Whether the token may write, sending nothing (Settings → Setup's check, ADR 0062): a dry-run push that deletes a
+        branch nobody has, from an empty repository of its own, goes through the remote's receive-pack, which takes only
+        a token that may write, and stops there ("remote ref does not exist", or [deleted] as a dry run). ReadOnly when
+        the remote refuses it the write (403, "Permission … denied"); else as git's errors are. staff-engineer: verified
+        against tests/fake_vault.py (a bare repository behind git's file transport) only; confirm on GitHub, GitLab and
+        Gitea over https."""
+        folder = Path(tempfile.mkdtemp(prefix="loam-vault-push-"))
+        try:
+            repo = Repo(ctx, folder)
+            repo.git("init", "-q")
+            res = repo.git("push", "--dry-run", "--porcelain", "--", repo.url, f":refs/heads/loam-check-{uuid.uuid4().hex}",
+                           network=True, check=False)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        said = (res.stdout + res.stderr).decode("utf-8", "replace")
+        if res.returncode == 0 or "remote ref does not exist" in said:
+            return
+        if _READ_ONLY.search(said):
+            raise ReadOnly(f"{repo.host}: the token may read this repository, but not write to it")
+        raise repo._error("push", said, True)
+
+    def check(self, ctx: Ctx) -> list[tuple[bool, str]]:
+        """Test: a shallow fetch into a temporary folder, structure only ("reachable, branch main, 412 notes"), and a push
+        that only asks whether it would be accepted, so a token that can't write is found now."""
+        try:
+            branch = self._remote_branch(ctx)
+            with tempfile.TemporaryDirectory(prefix="loam-vault-check-") as tmp:
+                repo = Repo(ctx, Path(tmp))
+                repo.git("init", "-q", "-b", branch)
+                repo.git("fetch", "--depth", "1", "--no-tags", "--", repo.url, f"refs/heads/{branch}", network=True)
+                files = repo.git("ls-tree", "-r", "-z", "--name-only", "FETCH_HEAD").stdout.decode("utf-8", "surrogateescape")
+                notes = sum(1 for p in filter(None, files.split("\0")) if self.is_note(p, ctx.config.hidden()))
+                found = [(True, f"reachable, branch {branch}, {notes} note{'s' if notes != 1 else ''}")]
+                try:
+                    repo.git("push", "--dry-run", "--porcelain", "--", repo.url, f"FETCH_HEAD:refs/heads/{branch}", network=True)
+                    found.append((True, "the token may push"))
+                except AuthError:
+                    found.append((False, "the token can read but not push: give it Contents: Read and write"))
+        except IntegrationError as exc:
+            return [(False, str(exc))]
+        return found
+
+    @staticmethod
+    def status(cursor: str | None) -> dict:
+        """What the vault's page shows of the clone: the branch, the commit and the notes with conflict markers."""
+        cur = Cursor.load(cursor)
+        return {"branch": cur.branch, "head": cur.head, "conflicts": cur.conflicts} if cur else {}
+
+    # --- the clone --------------------------------------------------------------------------------------------------
+
+    def _ready(self, ctx: Ctx, repo: Repo) -> bool:
+        """The clone, settled and of this address and branch; cloned again otherwise. Returns whether it was cloned now."""
+        why = None
+        if not repo.cloned:
+            why = ""
+        elif repo.origin() != ctx.config.url:
+            why = "the vault's address changed"
+        else:
+            try:
+                repo.settle()  # first: a dead run may have left HEAD detached, with no branch to compare
+            except IntegrationError:
+                why = "loam's clone was in a state it couldn't settle"
+            else:
+                if not ctx.config.branch or repo.branch() == ctx.config.branch:
+                    return False
+                why = "the vault's branch changed"
+        if why:
+            try:
+                lost = repo.unpushed(repo.branch()) if why != "the vault's address changed" else 0
+            except IntegrationError:
+                lost = 0
+            ctx.warn(f"{why}: cloned it again" + (f"; {lost} change(s) loam hadn't pushed yet are lost" if lost else ""))
+        repo.clone()
+        return True
+
+    def _integrate(self, ctx: Ctx, repo: Repo, branch: str) -> list[str]:
+        """Bring the clone up to the remote, and the remote up to what loam committed and couldn't push. loam's own
+        are the commits it made itself (its committer, no merges) since where the remote was before this fetch, and
+        only those ever go to the remote: HEAD as it is when that's the remote plus them, else the remote's branch with
+        them cherry-picked on top (a clash committed with its markers). Returns the paths that came into conflict, for
+        you to resolve, never resolved here. A remote whose history was rewritten (a force-push) is taken as it is."""
+        old = repo.tracking(branch)
+        remote = repo.fetch(branch)
+        mine = repo.own(old) if old else []
+        rewritten = bool(old) and not repo.ancestor(old, remote)
+        conflicted: list[str] = []
+        if rewritten or not repo.ancestor(remote, repo.head()) or repo.commits(remote) != mine:
+            repo.git("reset", "-q", "--hard", remote)
+            for commit in mine:
+                conflicted += repo.pick(commit)
+        if rewritten:
+            ctx.warn("the remote's history was rewritten; loam took it as it is"
+                     + (f" and put back {len(mine)} change(s) of its own it hadn't pushed" if mine else ""))
+        repo.git("update-ref", f"refs/remotes/origin/{branch}", remote)  # caught up; a push moves it on to HEAD
+        if repo.head() != remote:
+            try:
+                repo.push(branch)
+            except Rejected:  # the remote moved again meanwhile: the next sync
+                ctx.warn("the remote changed while loam pushed; the next sync pushes again")
+        return conflicted
+
+    # --- reading ------------------------------------------------------------------------------------------------------
+
+    def pull(self, ctx: Ctx, source: SourceState, window: Window) -> PullResult:
+        cur = Cursor.load(source.cursor)
+        repo = Repo(ctx)
+        hidden = ctx.config.hidden()
+        fresh = self._ready(ctx, repo)
+        branch = repo.branch()
+        conflicted = [] if fresh else self._integrate(ctx, repo, branch)
+        head = repo.head()
+        full = cur is None or cur.branch != branch or cur.hidden != list(hidden) or cur.rules != RULES or not repo.has(cur.head)
+        deleted: list[str] = []
+        if full:
+            tree = repo.tree()
+            blobs = {p: s for p, s in tree.items() if self.is_note(p, hidden)}
+            # Notes now under a hidden path go at once, not behind keep_only's guard: hiding half the vault is a decision.
+            deleted = [p for p in tree if p.endswith(".md") and concealed(p, hidden)]
+        elif cur.head == head:
+            blobs = {}
+        else:
+            changed = []
+            for status, path in repo.changes(cur.head, head):
+                if not self.is_note(path, hidden):
+                    continue
+                (deleted if status == "D" else changed).append(path)
+            # Many changed paths (a folder renamed): one listing of the tree, not a command line of paths.
+            tree = repo.tree(changed) if 0 < len(changed) <= PATHSPECS_MAX else repo.tree() if changed else {}
+            blobs = {p: tree[p] for p in changed if p in tree}
+            deleted += [p for p in changed if p not in blobs]  # now a symlink or a submodule: no longer a note
+        sizes = repo.sizes(list(blobs.values()))
+        when = repo.committed(set(blobs), None if full else cur.head) if blobs else {}
+        by_sha: dict[str, list[str]] = {}
+        for path, sha in blobs.items():
+            by_sha.setdefault(sha, []).append(path)
+        # A note over NOTE_MAX is read alone, only to tell whether it's #private (marked_large); over MARK_MAX, not at all.
+        items = [note(p, sha, repo.blob(sha) if sizes[sha] <= MARK_MAX else None, when.get(p), sizes[sha])
+                 for sha, paths in by_sha.items() if sizes[sha] > NOTE_MAX for p in paths]
+        for content in repo.blobs([s for s in by_sha if sizes[s] <= NOTE_MAX], sizes):
+            items += [note(p, sha, raw, when.get(p), sizes[sha]) for sha, raw in content.items() for p in by_sha[sha]]
+        items.sort(key=lambda i: i.remote_key)
+        marked = {i.remote_key for i in items if i.data["conflict"]}
+        before = set(cur.conflicts) if cur else set()
+        conflicts = sorted(marked if full else (before - set(blobs) - set(deleted)) | marked)
+        new = tuple(p for p in conflicts if p not in before)
+        others = [p for p in conflicted if not self.is_note(p, hidden)]
+        if others:
+            ctx.warn(f"a merge left conflict markers in {', '.join(others[:3])}: not notes, so resolve them in Obsidian or git")
+        if conflicts:
+            shown = ", ".join(conflicts[:3]) + (f" and {len(conflicts) - 3} more" if len(conflicts) > 3 else "")
+            ctx.warn(f"conflict markers in {shown}: resolve them in Obsidian or loam")
+        listed = tuple(sorted(blobs))
+        return PullResult(items=items, deleted_keys=sorted(set(deleted)), cursor=Cursor(head, branch, list(hidden), conflicts, RULES).dump(),
+                          history=cur is None, keep_only=(("", listed),) if full and cur is not None else (), conflicts=new)
+
+    # --- writing --------------------------------------------------------------------------------------------------------
+
+    def write(self, ctx: Ctx, source: SourceState, op: WriteOp) -> Written:
+        """Create, replace or delete one note, or rename it (an update with `rename`: one commit that also rewrites the
+        links to it in every note). `op.fields`: `path` (a create's), `body` (the note's text), `rename` (the new path),
+        `owner` (you: your hidden paths may be written, never git's or Obsidian's), and who it's for the commit, `author`
+        ("me", an agent's name, "Granola"), `author_email` (loam@localhost unless given) and `run_id`. `data` (bytes) instead of `body` creates a file a note embeds, yours alone
+        (an image pasted into a note): it's never an item. The ETag is the blob sha. What's answered is what GitHub
+        has: a write that can't be pushed is dropped."""
+        repo = Repo(ctx)
+        self._ready(ctx, repo)
+        hidden = HIDDEN_ALWAYS if op.fields.get("owner") else ctx.config.hidden()
+        try:
+            path = clean_path(op.fields.get("path") or "") if op.action == "create" else clean_path(op.remote_key or "", normalize=False)
+            renamed = clean_path(op.fields["rename"]) if op.fields.get("rename") is not None else None
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        data = op.fields.get("data")
+        if data is not None and not (isinstance(data, bytes) and op.action == "create" and op.fields.get("owner") and not path.endswith(".md")
+                                     and "/" in path and nfc(path.split("/", 1)[0]).casefold() == "attachments"):
+            raise Refused("only your owner adds a file, and only a new one in Attachments/ that isn't a note")
+        for p in (path, renamed):
+            if p is not None and not p.endswith(".md") and data is None:
+                raise Refused("only Markdown notes (.md) can be written")
+            if p is not None and concealed(p, hidden):
+                raise Refused(f"{p} is in a hidden path of this vault")
+            if p is not None and not op.fields.get("owner") and nfc(PurePosixPath(p).name).casefold() in INSTRUCTIONS:
+                raise Refused(f"{p} holds agents' instructions: only your owner changes it")
+        if renamed is not None and op.action != "update":
+            raise Refused("only a note that's there can be renamed")
+        appendonly = tuple(ctx.config.append_only_paths)
+        if renamed is not None and (under(path, appendonly) or under(renamed, appendonly)):
+            raise Refused(f"{path} is append-only: it can't be renamed")
+        body, append = op.fields.get("body"), op.fields.get("append")
+        if op.action != "delete" and renamed is None and not isinstance(body, str) and not isinstance(append, str) and data is None:
+            raise Refused("a note needs its text")
+        new = data if data is not None else body.encode("utf-8") if isinstance(body, str) else b""
+
+        def plan() -> tuple[str | None, dict[str, bytes | None]]:
+            """(the blob the note has now, the files to change), against the clone as it is: refused or a Conflict if
+            the note isn't as the caller saw it."""
+            current = repo.tree([path]).get(path)
+            if op.action == "create" and current is not None:
+                raise Conflict(path, current, None if data is not None else self._stored(repo, path, current))
+            if op.action == "create" and (twin := case_twin(path, tree := repo.tree())):
+                raise Refused(f"{twin} is there already, spelled otherwise; on a Mac's disk it's the same, so write there instead")
+            if op.action == "create" and (blocking := in_the_way(path, tree)):
+                raise Refused(f"{blocking} is a {'folder' if blocking == path else 'note'} there already, so nothing can be written at {path}")
+            if op.action != "create" and current is None:
+                raise Conflict(path, op.etag, None, gone=True)
+            if append is not None:  # added to whatever the note has now, as bytes: a retry after a refused push adds to GitHub's
+                old = repo.blob(current)
+                sep = b"\n" if old and not old.endswith(b"\n") and not append.startswith("\n") else b""
+                return current, {path: old + sep + append.encode("utf-8")}
+            if op.action != "create" and op.etag != current:
+                raise Conflict(path, current, self._stored(repo, path, current))
+            if renamed is not None:
+                return current, self._renamed(repo, path, renamed)
+            if op.action == "update" and repo.sizes([current])[current] > NOTE_MAX:
+                raise Refused(f"{path} is larger than loam reads whole ({NOTE_MAX // (1024 * 1024)} MB): change it in Obsidian")
+            if under(path, appendonly):
+                old = repo.blob(current) if current else b""
+                if op.action == "delete" or not new.startswith(old):
+                    raise Refused(f"{path} is append-only: a write may only add to its end")
+            return current, {path: None if op.action == "delete" else new}
+
+        verb = "Rename" if renamed else {"create": "Create", "update": "Update", "delete": "Delete"}[op.action]
+        what = f"{path} → {renamed}" if renamed else path
+        run = op.fields.get("run_id")
+        message = f"{verb} {what}" + (f" (run {run})" if run else "")
+        who = f"loam ({op.fields.get('author') or 'me'})"
+        email = op.fields.get("author_email") or AUTHOR_EMAIL  # loam's filing of Granola's meetings is granola@localhost
+        current, changes = plan()
+        if not self._commit(repo, changes, message, who, email):  # the note already reads so: nothing to write
+            return self._unchanged(ctx, repo, path, current)
+        branch = repo.branch()
+        try:
+            repo.push(branch)
+        except Rejected:  # the remote moved: catch up, and write again if this note didn't change there
+            repo.git("reset", "-q", "--hard", "HEAD~1")
+            self._integrate(ctx, repo, branch)
+            current, changes = plan()
+            if not self._commit(repo, changes, message, who, email):
+                return self._unchanged(ctx, repo, path, current)
+            try:
+                repo.push(branch)
+            except Rejected:
+                repo.git("reset", "-q", "--hard", "HEAD~1")
+                raise RetryableError(f"{repo.host}: the remote kept changing while loam pushed; try again") from None
+            except Exception:  # whatever stopped it (the secret store down too), the commit mustn't go out later
+                repo.git("reset", "-q", "--hard", "HEAD~1")
+                raise
+        except Exception:
+            repo.git("reset", "-q", "--hard", "HEAD~1")
+            raise
+        if op.action == "delete":
+            return Written(path, None, None)
+        if data is not None:  # a file, not a note: nothing to index
+            return Written(path, repo.tree([path]).get(path), None)
+        landed = repo.tree(list(changes) if len(changes) <= PATHSPECS_MAX else None)
+        items = {p: note(p, landed[p], content, ctx.now, len(content)) for p, content in changes.items()
+                 if content is not None and p in landed and not concealed(p, ctx.config.hidden())}
+        key = renamed or path
+        item = None if concealed(key, ctx.config.hidden()) else items.pop(key, None) or self._stored(repo, key, landed[key])  # a hidden note: never an item
+        return Written(key, landed.get(key), item, removed=(path,) if renamed else (), also=tuple(items.values()))
+
+    def _unchanged(self, ctx: Ctx, repo: Repo, path: str, current: str | None) -> Written:
+        """The answer to a write that changed nothing (`existed`: no commit was made, so nothing to store)."""
+        return Written(path, current, None, existed=True)
+
+    def _renamed(self, repo: Repo, old: str, new: str) -> dict[str, bytes | None]:
+        """A rename's files: the note under its new path, and every note (yours in hidden paths too) whose wikilinks
+        resolved to it, with those links pointing at the new one: by its name when that's unique, else by its path."""
+        tree = repo.tree()
+        if new in tree or case_twin(new, rest := [p for p in tree if p != old]) or in_the_way(new, rest):
+            raise Refused(f"there's a note at {new} already (or a file or folder spelled otherwise there)")
+        notes = {p: s for p, s in tree.items() if p.endswith(".md") and not concealed(p, HIDDEN_ALWAYS)}
+        before, after = Resolver(notes), Resolver([p for p in notes if p != old] + [new])
+        name = PurePosixPath(new).stem
+        by_name = name if after.resolve(name) == new else new.removesuffix(".md")
+
+        def target(link: str) -> str | None:
+            """What a link must say after the rename: the renamed note's new name or path, or, for a link the new name
+            would take from another note (now two of one name), that note's path; None: as it is."""
+            was = before.resolve(link)
+            if was == old:
+                return new.removesuffix(".md") if "/" in link else by_name
+            if was is not None and after.resolve(link) != was:
+                return was.removesuffix(".md")
+            return None
+
+        sizes = repo.sizes(list(notes.values()))
+        changes: dict[str, bytes | None] = {old: None}
+        for content in repo.blobs([s for s in dict.fromkeys(notes.values()) if sizes[s] <= NOTE_MAX], sizes):
+            for p, sha in notes.items():
+                if sha not in content:
+                    continue
+                text = content[sha].decode("utf-8", "surrogateescape")
+                rewritten = relink(text, target)
+                if p == old:
+                    changes[new] = rewritten.encode("utf-8", "surrogateescape")
+                elif rewritten != text:
+                    changes[p] = rewritten.encode("utf-8", "surrogateescape")
+        if new not in changes:  # too large to read for its links: moved as it is
+            changes[new] = repo.blob(tree[old])
+        return changes
+
+    def _commit(self, repo: Repo, changes: dict[str, bytes | None], message: str, who: str, email: str = AUTHOR_EMAIL) -> bool:
+        """The changes as one commit, authored `who` <`email`>. False when they change nothing (the notes already read so)."""
+        for path, content in changes.items():
+            target = self._target(repo, path)
+            if content is None:
+                repo.git("rm", "-q", "--", path)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+                repo.git("add", "--", path)
+        if repo.ok("diff", "--cached", "--quiet"):
+            return False
+        repo.git("commit", "-q", "-m", message, author=who, email=email)
+        return True
+
+    @staticmethod
+    def _target(repo: Repo, path: str) -> Path:
+        """The file in the working tree, refused if any folder on the way, or the file, is a symlink: a link in the
+        repository must not let a write land outside it."""
+        target = repo.dir
+        for part in path.split("/"):
+            target = target / part
+            if target.is_symlink():
+                raise Refused(f"{path} goes through a symlink in the vault")
+        return target
+
+    @staticmethod
+    def _stored(repo: Repo, path: str, blob: str) -> Item:
+        size = repo.sizes([blob])[blob]
+        when = repo.committed({path}, None).get(path)
+        return note(path, blob, repo.blob(blob) if size <= MARK_MAX else None, when, size)

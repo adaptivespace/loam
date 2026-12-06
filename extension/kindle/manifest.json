@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "loam: Kindle highlights",
+  "version": "0.1.0",
+  "minimum_chrome_version": "121",
+  "description": "Carries your Kindle highlights from Amazon's notebook to your loam server, with your browser's Amazon session. It never sees your Amazon password.",
+  "permissions": ["alarms", "storage"],
+  "optional_permissions": ["scripting"],
+  "host_permissions": ["https://read.amazon.com/*"],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"], "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["https://read.amazon.com/notebook*", "https://read.amazon.com/kp/notebook*"],
+      "js": ["notebook.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": { "default_title": "loam: Kindle highlights", "default_popup": "popup.html" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "browser_specific_settings": { "gecko": { "id": "kindle@loam.invalid", "strict_min_version": "128.0" } }
+}

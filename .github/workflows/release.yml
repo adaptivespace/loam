@@ -1,0 +1,200 @@
+# Releases (docs/RELEASING.md, ADR 0047): a pushed tag YYYY.MM.N publishes loam's image,
+# ghcr.io/<owner>/loam, for amd64 and arm64, signed keyless with cosign and with an SBOM; then a GitHub Release with
+# the release's compose.yml, its install scripts (ADR 0048), the image's licence notices and notes from the merged pull
+# requests. loam's image only: the agent runner is never published (owner, 2026-11-18, ADR 0045), each host builds its
+# own from runner/Dockerfile, which the Release carries as runner.tar.gz.
+# GitHub's runners only: on a self-hosted one in a public repository, whatever a tag points at would run there, and the
+# cut-over's export refuses any other runs-on. Every action is pinned by its commit; no secret but the run's own token.
+name: release
+
+on:
+  push:
+    # Anything starting with a digit is meant as a version: the Version step fails one that isn't, out loud, rather than
+    # leave it unreleased in silence. Other tags start no run.
+    tags: ["[0-9]*"]
+
+# Nothing by default: each job asks for what it needs.
+permissions: {}
+
+# One run per tag at a time, never cancelled half-way (an image pushed but not signed).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    # A private repository never releases: before the cut-over the private one has this owner too, and its image
+    # would link (Settings → About, AGPL-3.0 §13) to source nobody can read. Skipped, the run uses no runner at all.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    # The arm64 half builds under emulation (the SPA and the notices don't): about 15 minutes, by estimate.
+    timeout-minutes: 60
+    permissions:
+      contents: read # the checkout
+      packages: write # the push to ghcr.io/<owner>/loam
+      id-token: write # cosign's keyless signature: the run's own identity, no key to keep or leak
+    outputs:
+      image: ${{ steps.version.outputs.image }}
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, for the On main step
+
+      # Before anything is built: the tag is a version, YYYY.MM.N, which is also a LOAM_REVISION loam accepts at start
+      # (loam.config); and the image's name, in lower case as the registry wants it.
+      - name: Version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: python3 scripts/release.py check "$TAG" "$OWNER" >>"$GITHUB_OUTPUT"
+
+      # A release is of code that was reviewed and merged: the tagged commit is on main.
+      - name: On main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=Release::the tag's commit isn't on main: tag a commit of main (docs/RELEASING.md)"
+            exit 1
+          fi
+
+      # A version is released once: a published Release with this tag stops the run before its image is pushed again
+      # (a draft a failed run left isn't one; this job's token can't even see it).
+      - name: Not released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.version }}
+        run: |
+          [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" != false ] || {
+            echo "::error title=Release::$TAG is released already: release the next version (docs/RELEASING.md)"
+            exit 1
+          }
+
+      # Each image by version and digest, not :latest, and outside the Actions cache (no cache a tag's run shares).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      # LOAM_REVISION is the version: Settings → About and /health show it, and the source link points at its tag. The
+      # SBOM (by BuildKit's syft scanner, pinned by digest) and the provenance go into the image's index as
+      # attestations, which the signature below covers. Only :<version> here: :latest follows once it is signed.
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: LOAM_REVISION=${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          tags: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
+          attests: type=sbom,generator=docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
+          provenance: mode=max
+          push: true
+
+      # cosign's release binary, pinned by version and by the sha256 its cosign_checksums.txt gives, as personal.yml
+      # pins gitleaks. It signs the index by digest: both architectures and the attestations with it. Then it verifies
+      # the signature as the release's notes tell everyone to, so a release never says what doesn't hold, and only then
+      # points :latest at that digest: :latest is never an image without its signature.
+      - name: Sign (cosign, keyless)
+        env:
+          VERSION: 3.1.4
+          SUM: 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+          IMAGE: ${{ steps.version.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign" "https://github.com/sigstore/cosign/releases/download/v$VERSION/cosign-linux-amd64"
+          echo "$SUM  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" sign --yes "$IMAGE@$DIGEST"
+          "$RUNNER_TEMP/cosign" verify "$IMAGE@$DIGEST" --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+
+  release:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the Release and its assets
+      packages: read # the image, for its notices: a new package is private until made public (docs/RELEASING.md)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The release's compose.yml (its image pinned to this version); install/'s scripts stamped with this repository
+      # (and install.sh with this version) and runner/ as runner.tar.gz, as tests/test_install.py's STAMP, which its
+      # releases are made with (ADR 0048); and the licence notices out of the image as pushed.
+      - name: Assets
+        env:
+          TAG: ${{ needs.image.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          dir=$RUNNER_TEMP/assets
+          python3 scripts/release.py check "$TAG" "$OWNER" "$dir" >/dev/null
+          for f in install.sh update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh; do
+            sed -e "s|^REPO=\"\"|REPO=\"$GITHUB_REPOSITORY\"|" -e "s|^RELEASE=\"\"|RELEASE=\"$TAG\"|" "install/$f" >"$dir/$f"
+          done
+          tar --owner=0 --group=0 --numeric-owner -czf "$dir/runner.tar.gz" runner
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          id=$(docker create --platform linux/amd64 "$IMAGE@$DIGEST")
+          docker cp "$id:/usr/share/licenses/loam" "$dir/licences"
+          docker rm "$id" >/dev/null
+          tar -czf "$dir/loam-$TAG-licences.tar.gz" -C "$dir" licences
+          test -s "$dir/licences/NOTICE"
+
+      # A draft first, published once every asset is up: never a release that lacks one. A draft a failed run left is
+      # replaced; a published release with this tag stops it.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.image.outputs.version }}
+          IMAGE: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          dir=$RUNNER_TEMP/assets
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          cat >"$RUNNER_TEMP/notes.md" <<EOF
+          To install it, with Docker alone (docs/INSTALL.md, Quick install):
+          \`\`\`bash
+          curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh && bash install.sh
+          \`\`\`
+          To update an install to it: \`~/loam/update.sh --version $TAG\`.
+
+          The image: \`$IMAGE:$TAG\` (\`$DIGEST\`), for linux/amd64 and linux/arm64. The agent runner isn't published: each host builds its own, from \`runner.tar.gz\` below.
+
+          Its signature:
+          \`\`\`bash
+          cosign verify $IMAGE@$DIGEST --certificate-identity $IDENTITY --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          \`\`\`
+          Its SBOM: \`docker buildx imagetools inspect $IMAGE:$TAG --format '{{ json .SBOM }}'\`. Its licence notices: \`/usr/share/licenses/loam\` in the image, and \`loam-$TAG-licences.tar.gz\` below.
+
+          EOF
+          assets=("$dir"/{compose.yml,install.sh,update.sh,uninstall.sh,reset-totp.sh,reset-password.sh,unlock.sh,runner.tar.gz} "$dir/loam-$TAG-licences.tar.gz")
+          gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "loam $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -1,0 +1,70 @@
+# Dependabot: once a week, one pull request per ecosystem with its minor and patch updates together; a major
+# version comes alone, as it may need code changed. Each runs CI as any pull request does, and personal.yml passes it
+# with a notice (Dependabot's runs get none of the repository's secrets); the push to main after its merge checks it.
+# A version waits 7 days before it's proposed (cooldown): a compromised release is usually found and pulled by then.
+# Not covered, as Dependabot reads none of them: the AI tools runner/Dockerfile installs with npm, Caddy's version
+# (Dockerfile's CADDY_VERSION), the uv setup-uv installs (gate.yml) and gitleaks' (personal.yml).
+version: 2
+updates:
+  # Every action is pinned by its commit, with its version as a comment: Dependabot updates both.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # pyproject.toml and uv.lock.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The base images. Python's and Node's versions are chosen, not drifted into: Python's follows .python-version (3.13),
+  # Node's the LTS line (24), so neither moves past it here.
+  - package-ecosystem: docker
+    directories: [/, /runner]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+    groups:
+      docker:
+        patterns: ["*"]
+
+  # compose.yml's images pinned by tag and digest: Squid and the Docker socket proxy.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      compose:
+        patterns: ["*"]

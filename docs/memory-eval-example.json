@@ -1,0 +1,19 @@
+[
+  {"category": "updates", "question": "What's the status of the community orchard in Kessel Bay?",
+   "expected": "Planting is under way; the opening moved from 4 April to 25 April 2027 because the young trees arrived late."},
+  {"category": "updates", "question": "How many of the old pear trees are being replaced?",
+   "expected": "All eight, not just the two with canker."},
+  {"category": "timing", "question": "When did the town approve the orchard's grant?",
+   "expected": "3 November 2026."},
+  {"category": "timing", "question": "When is Idris's first match with the junior football team?",
+   "expected": "14 March 2027."},
+  {"category": "across sessions", "question": "Who are Karim and Idris, and what does each of them do?",
+   "expected": "Karim Haddad is Noor's brother, the arborist on the orchard; Idris is Noor's eight-year-old son, who plays football."},
+  {"category": "roles", "question": "What's Ruben Aalders's role in the orchard?",
+   "expected": "He chairs the town's green spaces committee; Noor reports to him."},
+  {"category": "roles", "question": "Who decided to replace all the pear trees, and who supervises the planting?",
+   "expected": "Noor and Karim decided together; Karim supervises the planting."},
+  {"category": "abstain", "question": "What's Noor's home address?",
+   "expected": "Memory doesn't say: the answer should say so rather than guess."},
+  {"category": "abstain", "question": "Which car does Karim drive to Kessel Bay?"}
+]

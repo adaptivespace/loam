@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Stand-in for the infisical CLI in tests/test_scripts.py. Folders are directories under $FAKE_INFISICAL,
+# each secret a file; a folder's .imports lists the folders it imports (`run` injects theirs too, unless
+# --include-imports=false, as the real one does). Only the commands scripts/lib.sh uses are faked. Like the real one it
+# needs .infisical.yaml or .infisical.json in the current directory, and $FAKE_INFISICAL_LOGGED_OUT makes it a CLI that
+# isn't logged in. export prints a folder's secrets as JSON (with its imports unless --include-imports=false); with
+# $FAKE_INFISICAL_EXPORT_FAILS set it fails, as a CLI whose server doesn't answer.
+set -euo pipefail
+[ -z "${FAKE_INFISICAL_LOGGED_OUT:-}" ] || { echo "error: You must be logged in to run this command. To login, run [infisical login]" >&2; exit 1; }
+[[ " $* " == *" --projectId="* ]] || [ -f .infisical.yaml ] || [ -f .infisical.json ] || { echo "error: Please either run infisical init to connect to a project or pass in project id with --projectId flag" >&2; exit 1; }
+path=/ imports=1 type=personal
+for a in "$@"; do
+  [ "$a" != -- ] || break # the command run gets the rest
+  case $a in --path=*) path=${a#--path=} ;; --include-imports=false) imports=0 ;; --type=*) type=${a#--type=} ;; esac
+done
+dir="$FAKE_INFISICAL$path"
+
+case "$1 ${2:-} ${3:-}" in
+  "run "*)
+    [ -d "$dir" ] || { echo "error: folder $path not found" >&2; exit 1; }
+    while [ "$1" != -- ]; do shift; done
+    shift
+    if [ "$imports" = 1 ] && [ -f "$dir/.imports" ]; then
+      while IFS= read -r from; do
+        for f in "$FAKE_INFISICAL$from"/*; do if [ -f "$f" ]; then export "${f##*/}=$(cat "$f")"; fi; done
+      done <"$dir/.imports"
+    fi
+    for f in "$dir"/*; do if [ -f "$f" ]; then export "${f##*/}=$(cat "$f")"; fi; done
+    exec "$@"
+    ;;
+  "export "*)
+    [ -d "$dir" ] || { echo "error: folder $path not found" >&2; exit 1; }
+    [ -z "${FAKE_INFISICAL_EXPORT_FAILS:-}" ] || { echo "error: could not fetch secrets" >&2; exit 1; }
+    folders=("$dir")
+    if [ "$imports" = 1 ] && [ -f "$dir/.imports" ]; then
+      while IFS= read -r from; do folders+=("$FAKE_INFISICAL$from"); done <"$dir/.imports"
+    fi
+    exec "$FAKE_PYTHON" -c 'import json, os, sys
+print(json.dumps([{"key": n, "value": open(os.path.join(d, n)).read()} for d in sys.argv[1:] for n in sorted(os.listdir(d))
+                  if os.path.isfile(os.path.join(d, n)) and not n.startswith(".")]))' "${folders[@]}"
+    ;;
+  "secrets folders get") for d in "$dir"/*/; do if [ -d "$d" ]; then basename "$d"; fi; done ;;
+  "secrets folders create")
+    for a in "$@"; do case $a in --name=*) mkdir "$dir/${a#--name=}" ;; esac; done
+    ;;
+  "secrets set "*)
+    [ -d "$dir" ] || { echo "error: folder $path not found" >&2; exit 1; }
+    pair=$3
+    value=${pair#*=}
+    case $value in @*) value=$(cat "${value#@}") ;; esac
+    printf '%s' "$value" >"$dir/${pair%%=*}"
+    ;;
+  "secrets delete "*) # like the real one, it deletes a personal secret unless --type=shared; the fake stores only shared ones
+    if [ "$type" != shared ] || [ ! -f "$dir/$3" ]; then echo "Response Code: 404 Not Found" >&2; echo "Message: Secret not found" >&2; exit 1; fi
+    rm "$dir/$3"
+    ;;
+  *)
+    echo "fake infisical: $* isn't faked" >&2
+    exit 1
+    ;;
+esac

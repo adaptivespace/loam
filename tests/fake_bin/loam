@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# The loam CLI as it runs inside the container, on the fake /data (see tests/fake_bin/docker).
+set -euo pipefail
+if [ "${1:-}" = restore ] && [ "${2:-}" != --offline ] && [ -e "$FAKE_DATA/../restore-fails" ]; then # a restore that
+  # fails as a full disk fails it, exit 1 (tests/test_install.py, tests/test_scripts.py): the restore itself, so that
+  # `loam restore --offline` runs, and says what its own `loam restore` did
+  echo "loam: [Errno 28] No space left on device" >&2
+  exit 1
+fi
+if [ "${1:-}" = openai-models ]; then # it asks chatgpt.com, out of reach here: tests/test_opencode.py checks it against a fake
+  [ -n "${FAKE_OPENAI_MODELS:-}" ] || { echo "loam: loam holds no ChatGPT login; scripts/openai-login.sh signs in" >&2; exit 1; }
+  # shellcheck disable=SC2086 # a space-separated list: the models the account offers, its default first
+  printf '%s\n' $FAKE_OPENAI_MODELS
+  exit 0
+fi
+if [ "${1:-}" = openai-reach ]; then # the same: what FAKE_OPENAI_REACH says, one "what<TAB>status<TAB>verdict" per line
+  [ -n "${FAKE_OPENAI_REACH:-}" ] || { echo "loam: loam holds no ChatGPT login; scripts/openai-login.sh signs in" >&2; exit 1; }
+  printf '%b\n' "$FAKE_OPENAI_REACH"
+  exit 0
+fi
+if [ "${1:-}" = granola-login ] && [ "${2:-}" != --check ]; then # Granola is out of reach here (tests/test_granola.py signs
+  # in against a fake): a sign-in keeps a login for FAKE_GRANOLA_LOGIN, as the callback would, and switches the source on
+  [ -n "${FAKE_GRANOLA_LOGIN:-}" ] || { echo "loam: Granola didn't register loam as a client (HTTP 503)" >&2; exit 1; }
+  echo "Open this address in a browser and sign in to Granola within 10 minutes:"
+  echo "https://mcp-auth.granola.ai/oauth2/authorize?client_id=client_fake"
+  LOAM_DB="$FAKE_DATA/loam.db" exec "$FAKE_PYTHON" -c 'import os
+from contextlib import closing
+from datetime import UTC, datetime
+from loam import auth, db, granola, logins
+from loam.config import Settings
+from loam.integrations import store
+s = Settings.from_env()
+with closing(db.connect(s.db_path)) as c:
+    row = granola.integration(c)
+    logins.put(c, auth.fernet(s), granola.LOGIN, {"integration_id": row["id"], "email": os.environ["FAKE_GRANOLA_LOGIN"],
+                 "client_id": "client_fake", "access": "gat-fake", "refresh": "grt-fake", "expires_at": "2026-01-01T00:00:00+00:00"},
+                 datetime.now(UTC))
+    store.update_integration(c, row["id"], {"enabled": True})
+print("Signed in as", os.environ["FAKE_GRANOLA_LOGIN"])'
+fi
+if [ "${1:-}" = outlook-mail-login ] && [ -n "${2:-}" ] && [ "${2:-}" != --list ] && [ "${3:-}" != --check ]; then # Microsoft is out of reach
+  # here too (tests/test_outlook.py signs in against a fake): a sign-in keeps a login for FAKE_OUTLOOK_LOGIN
+  [ -n "${FAKE_OUTLOOK_LOGIN:-}" ] || { echo "loam: the app registration doesn't allow public client flows" >&2; exit 1; }
+  echo "Open https://microsoft.com/devicelogin in a browser, sign in to Microsoft as $FAKE_OUTLOOK_LOGIN and enter the code FAKECODE"
+  LOAM_DB="$FAKE_DATA/loam.db" exec "$FAKE_PYTHON" -c 'import os, sys
+from contextlib import closing
+from datetime import UTC, datetime
+from loam import auth, db, logins
+from loam.config import Settings
+s, iid = Settings.from_env(), int(sys.argv[1])
+with closing(db.connect(s.db_path)) as c:
+    logins.put(c, auth.fernet(s), logins.name(iid), {"integration_id": iid, "user": os.environ["FAKE_OUTLOOK_LOGIN"], "client_id": "x",
+               "scope": "offline_access", "access": "mat-fake", "refresh": "mrt-fake", "expires_at": "2026-01-01T00:00:00+00:00"}, datetime.now(UTC))
+print("Signed in as", os.environ["FAKE_OUTLOOK_LOGIN"])' "$2"
+fi
+case "${1:-} ${2:-}" in
+  "snipd-login --check") ;;
+  snipd-login* | snipd-check*) # Snipd is out of reach too: loam's own commands, against tests/fake_snipd.py's API, which
+    # refuses the pairing unless FAKE_SNIPD_LOGIN is set
+    FAKE_TESTS=$(cd "$(dirname "$0")/.." && pwd) LOAM_DB="$FAKE_DATA/loam.db" LOAM_TIMEZONE="$FAKE_TIMEZONE" \
+      exec "$FAKE_PYTHON" -c 'import os, sys
+sys.path.insert(0, os.environ["FAKE_TESTS"])
+from fake_snipd import SnipdRemote
+from loam import cli
+from loam.integrations import engine, snipd
+remote, made = SnipdRemote(), engine.Env
+remote.pairing_status = None if os.environ.get("FAKE_SNIPD_LOGIN") else 400
+snipd.PACE = 0.0
+engine.Env = lambda *a, **k: made(*a, **k, transport=remote.transport)
+sys.exit(cli.main(sys.argv[1:]))' "$@"
+    ;;
+esac
+if [ "${1:-} ${2:-}" = "memory eval" ] && [ -n "${FAKE_EVAL:-}" ]; then # memory on (tests/test_scripts.py): the eval's tar,
+  # its three files as loam.cli writes them (FAKE_EVAL=ok), or with answers.csv a link to FAKE_EVAL instead
+  exec "$FAKE_PYTHON" -c 'import io, os, sys, tarfile
+target = os.environ["FAKE_EVAL"]
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    for name, data in (("answers.csv", b"question\n"), ("summary.csv", b"category\n"), ("run.json", b"{\n \"questions\": 1,\n \"at\": \"x\"\n}\n")):
+        info = tarfile.TarInfo(name)
+        if name == "answers.csv" and target != "ok":
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            tar.addfile(info)
+            continue
+        info.size, info.mode = len(data), 0o600
+        tar.addfile(info, io.BytesIO(data))'
+fi
+if [ "${1:-} ${2:-}" = "integration check" ] && [ -n "${FAKE_CHECK:-}" ]; then # the same: what Granola or Outlook.com would answer
+  printf '%s\n' "$FAKE_CHECK"
+  exit 0
+fi
+# The container's environment, as compose.yml sets it (tests/fake_bin/docker shows it to `docker inspect`), with the
+# LOAM_DB a command line names (update.sh's restore into a database of its own). Its public
+# URL refuses at once: a script that reaches it without the `live` fixture never goes to the internet. Its key is
+# FAKE_TOTP_KEY where the caller has no LOAM_TOTP_KEY: install/'s scripts unset theirs, as compose gives loam .env's.
+LOAM_DB="${LOAM_DB:-$FAKE_DATA/loam.db}" LOAM_TIMEZONE="$FAKE_TIMEZONE" LOAM_PUBLIC_URL=${FAKE_PUBLIC_URL-http://127.0.0.1:9} \
+  LOAM_TOTP_KEY=${LOAM_TOTP_KEY:-${FAKE_TOTP_KEY:-}} exec "$FAKE_PYTHON" -m loam.cli "$@"

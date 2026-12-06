@@ -1,0 +1,738 @@
+#!/usr/bin/env bash
+# Install loam on this computer from a release (docs/INSTALL.md, Quick install): no checkout, only Docker with Compose
+# 2.24 or later, curl and openssl. Safe to run again: an install that's there is kept as it is (but
+# for what --address and --https move), and started if it's down.
+#   1. checks Docker, Compose, curl and openssl
+#   2. finds the release (this script's own, else the newest) and downloads its compose.yml, update.sh, uninstall.sh,
+#      reset-totp.sh, reset-password.sh, unlock.sh and runner/
+#   3. asks for the address, the backup folder and the agents' runtimes: the flags below answer them, and without a
+#      terminal their defaults do. The timezone is a setting in loam, which its first run in the browser suggests.
+#      On an install that's there it asks nothing: --address and --https move it to another address or https mode
+#   4. checks that the folder is new or an earlier run's, that no container or data volume of an earlier install is in
+#      the way, that loam's ports are free, and Docker Engine 26 or later with agents (an older one lets an agent's
+#      container resolve outside names, so it could leak data through DNS lookups)
+#   5. pulls loam's image
+#   6. writes the folder (default ~/loam): those files, and .env (mode 600) with a new LOAM_TOTP_KEY, LOAM_VERSION
+#      pinned, LOAM_PUBLIC_URL, LOAM_HTTPS, LOAM_BACKUP_DIR and COMPOSE_PROJECT_NAME, all before loam's first start.
+#      An existing .env keeps your answers, a LOAM_TIMEZONE in it included, but for LOAM_PUBLIC_URL and LOAM_HTTPS
+#      when --address or --https moves loam: then compose.override.yml publishes ports 80 and 443 for https, and
+#      goes again for localhost if it's still just what this wrote. A run that finds .env keeps every file there
+#   7. builds the agent runner on this computer, with the runtimes you chose (none: no agents)
+#   8. starts loam, waits until it's healthy, and prints a setup link for your browser and its QR code for a phone: it
+#      works once, for 60 minutes. Run this again for a fresh one, while loam has no account
+#   9. with https internal: exports the root of loam's own certificate authority to loam-root.crt in the folder, and
+#      prints its SHA-256 fingerprint and where docs/INSTALL.md says how your devices trust it
+#  10. with agents: loam issues the orchestrator's token into .env (LOAM_ORCHESTRATOR_TOKEN), which a run again keeps
+#      while loam takes it (one revoked in Settings → Agents only --agents replaces), and the orchestrator starts with
+#      it, checked to reach loam and the socket proxy; loam never gets the Docker socket (ADR 0004)
+#  11. with agents asked for (--agents, or the question), in a terminal: asks whether they run on your Claude or your
+#      ChatGPT subscription, and connects it. Claude: you paste the token `claude setup-token` prints, unseen, and
+#      it goes into .env as CLAUDE_CODE_OAUTH_TOKEN, and loam restarts with it. ChatGPT: loam signs in itself (loam
+#      openai-login: an address and a code for any browser). Again: it reconnects. Without a terminal it says how to later
+#
+# Usage: bash install.sh [--dir FOLDER] [--address ADDRESS] [--https internal|auto] [--backups FOLDER] [--agents RUNTIMES]
+#                        [--version VERSION] [--repo OWNER/NAME]
+#   --dir       where loam's files go (default ~/loam): a new folder, or one of an earlier run; never / or your home.
+#               Its name names loam's Docker project and data volume
+#   --address   where you reach loam, which picks how it serves https: localhost (the default: this computer only, over
+#               http); a name or address on your network or tailnet, e.g. loam.local, 192.168.1.20 or
+#               loam.tail1234.ts.net (https with loam's own certificate authority); or a domain of yours whose DNS
+#               points here, e.g. loam.example.org (https with Let's Encrypt). The last two publish ports 80 and 443.
+#               On an install that's there, it moves loam to that address, and restarts it there
+#   --https     internal or auto, in place of what the address picks: internal for a public name that Let's Encrypt
+#               can't reach from the internet; auto for a public one the rules take for a tailnet's (*.ts.net).
+#               Alone, on an install that serves https, it changes the mode for the address loam has
+#   --backups   where loam backs itself up every night, and update.sh before each update (default ~/loam-backups)
+#   --agents    the runtimes to build the agent runner with, separated by commas: claude-code (on a Claude
+#               subscription), codex and opencode (on a ChatGPT subscription), each downloaded from npm under its own
+#               licence; or none (the default). Run this again with it to add agents later, to connect their
+#               subscription again, or to switch their runs on again after you revoked the orchestrator's token in
+#               Settings → Agents
+#   --version   the release to install, e.g. 2026.11.0 (default: this script's own, else the newest)
+#   --repo      the GitHub repository it comes from, OWNER/NAME (default: this script's own)
+set -euo pipefail
+
+REPO="" # the release workflow writes its repository here (OWNER/NAME): where these scripts download a release from
+# --- The same lines in every script of install/ (tests/test_install.py): each runs alone, from a release, with no
+# checkout and no scripts/lib.sh beside it. Written for macOS's bash 3.2 too.
+ME=$(basename "$0")
+CONTAINER=loam
+ORCHESTRATOR=loam-orchestrator # starts the agents' runs, once agents are set up here and .env holds its token
+RUNNER_IMAGE=loam-agent-runner:local # the agent runner, built on this computer from runner/ and never published
+VERSION_RE='^20[0-9][0-9]\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]{0,3})$' # a release: YYYY.MM.N, as the release workflow tags it
+# .env alone configures loam: a LOAM_ variable of this shell would win over it in compose (LOAM_VERSION, say), and a
+# COMPOSE_ one would point compose at another project, other files or other profiles
+for _name in $(compgen -v LOAM_); do unset "$_name"; done
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
+_failed=""
+_env_tmp="" # .env as env_set writes it, beside it
+if [ -t 1 ]; then _bold=$'\033[1m' _red=$'\033[31m' _green=$'\033[32m' _off=$'\033[0m'; else _bold="" _red="" _green="" _off=""; fi
+step() { printf '\n%s==> %s%s\n' "$_bold" "$*" "$_off"; }
+ok() { printf '%sOK: %s%s\n' "$_green" "$*" "$_off"; }
+fail() { _failed=1; printf '%sFAILED: %s%s\n' "$_red" "$*" "$_off" >&2; exit 1; }
+# shellcheck disable=SC2317 # the EXIT trap calls these two
+cleanup() { :; } # a script's own, for its temporary files: it runs on every exit
+# shellcheck disable=SC2317
+_on_exit() {
+  local rc=$?
+  cleanup || true
+  if [ -n "$_env_tmp" ]; then rm -f "$_env_tmp"; fi
+  if [ "$rc" -ne 0 ] && [ -z "$_failed" ]; then
+    printf '%sFAILED: %s stopped (exit %s); the error is above%s\n' "$_red" "$ME" "$rc" "$_off" >&2
+  fi
+}
+trap _on_exit EXIT
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0; }
+need() { local tool; for tool in "$@"; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done; }
+state() { # running | stopped | missing ("stopped" includes a container stuck restarting)
+  local s
+  s=$(docker inspect -f '{{.State.Running}} {{.State.Restarting}}' "$CONTAINER" 2>/dev/null) || { echo missing; return; }
+  if [ "$s" = "true false" ]; then echo running; else echo stopped; fi
+}
+health() { # what loam's healthcheck says: healthy, starting, unhealthy, none (no healthcheck) or missing
+  docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CONTAINER" 2>/dev/null || echo missing
+}
+wait_healthy() { # up to 2 min; compose's first healthcheck runs 30 s after a start. Prints the log if it fails. Gives
+  # up at once when stopped is set (update.sh's Ctrl-C).
+  local waited=0 status
+  while :; do
+    if [ -n "${stopped:-}" ]; then
+      echo "  Stopped while waiting for loam to be healthy." >&2
+      return 1
+    fi
+    status=$(health)
+    if [ "$status" = healthy ]; then
+      echo "  Healthy after ${waited}s."
+      return 0
+    fi
+    if [ "$status" = unhealthy ] || [ "$status" = missing ] || [ "$waited" -ge 120 ]; then
+      docker logs --tail 100 "$CONTAINER" 2>&1 || true
+      printf '\n%s is %s after %ss; its log is above.\n' "$CONTAINER" "$status" "$waited" >&2
+      return 1
+    fi
+    sleep 3
+    waited=$((waited + 3))
+  done
+}
+env_get() { # env_get <NAME>: its value in ./.env (NAME='value', as install.sh writes it); false without one
+  local line value=""
+  [ -f .env ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in "$1="*) value=${line#"$1="} ;; *) continue ;; esac
+    case $value in \'*\' | \"*\") value=${value:1:${#value}-2} ;; esac
+  done <.env
+  [ -n "$value" ] && printf '%s' "$value"
+}
+env_set() { # env_set <NAME> <value>: .env with NAME's line replaced, or added last. The whole file is built first, then
+  # written by one checked write beside it (mode 600) and moved into place: a write that fails (a full disk) leaves .env
+  # as it was, LOAM_TOTP_KEY in it, never a part of it
+  local line text="" put=""
+  case $2 in *\'* | *$'\n'*) fail "$1 can't hold a ' or a line break; .env is unchanged" ;; esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      "$1="*) if [ -z "$put" ]; then text+="$1='$2'"$'\n'; fi; put=1 ;;
+      *) text+=$line$'\n' ;;
+    esac
+  done <.env || fail "couldn't read .env; it's unchanged"
+  if [ -z "$put" ]; then text+="$1='$2'"$'\n'; fi
+  _env_tmp=$(mktemp .loam-env.XXXXXX)
+  chmod 600 "$_env_tmp"
+  printf '%s' "$text" >"$_env_tmp" || fail "couldn't write .env anew; it's unchanged"
+  mv -f "$_env_tmp" .env
+  _env_tmp=""
+}
+in_install() { # goes to the folder this script is in, and stops unless install.sh made it: this script a file there (not
+  # piped into bash, which would leave it in whatever folder it runs in), loam's compose.yml and a .env with loam's key
+  if [ -z "${BASH_SOURCE[0]:-}" ] || [ ! -f "$0" ]; then
+    fail "run it as the file in the folder install.sh made (e.g. bash ~/loam/<script>), not piped into bash. Nothing was changed"
+  fi
+  cd "$(dirname "$0")"
+  if [ ! -f compose.yml ] || [ -z "$(image_of compose.yml)" ] || ! env_get LOAM_TOTP_KEY >/dev/null; then
+    fail "$PWD isn't a folder install.sh made (loam's compose.yml, and a .env with LOAM_TOTP_KEY): run the $ME in that one. Nothing was changed"
+  fi
+}
+runner_runtimes() { # the runtimes the agent runner here was built with (its label), space-separated; nothing without one
+  docker image inspect -f '{{index .Config.Labels "loam.runtimes"}}' "$RUNNER_IMAGE" 2>/dev/null | grep -vx '<no value>' || true
+}
+compose() { # compose <args>...: docker compose in loam's folder, on the profile core; once the agent runner is built
+  # here, runners too (the egress proxies and the socket proxy), which loam is told the runtimes of (compose.yml), and
+  # orchestrator once .env holds its token, which compose gives it from there
+  local runtimes
+  runtimes=$(runner_runtimes)
+  if [ -z "$runtimes" ]; then
+    docker compose --profile core "$@"
+  elif env_get LOAM_ORCHESTRATOR_TOKEN >/dev/null; then
+    LOAM_RUNNER_RUNTIMES=$runtimes docker compose --profile core --profile runners --profile orchestrator "$@"
+  else
+    LOAM_RUNNER_RUNTIMES=$runtimes docker compose --profile core --profile runners "$@"
+  fi
+}
+orchestrator_token() { # loam issues the orchestrator a token, into .env in place of any there; never on the terminal
+  local token
+  token=$(docker exec "$CONTAINER" loam orchestrator-token) || fail "loam issued no orchestrator token (error above)"
+  [[ $token =~ ^loamorch_[A-Za-z0-9]{32}$ ]] || fail "loam didn't answer with an orchestrator token; nothing was stored"
+  env_set LOAM_ORCHESTRATOR_TOKEN "$token"
+  echo "  loam issued the orchestrator's token, into .env."
+}
+orchestrator_sees() { # what the orchestrator, 3 s after its start (time to exit, with a token it can't read), sees of
+  # loam and the socket proxy. Its status is --check's: 0 when loam takes the token and the proxy answers but refuses
+  # images, 3 when loam refuses the token (401), another code otherwise
+  sleep 3
+  docker exec "$ORCHESTRATOR" python -m loam.orchestrator --check 2>&1
+}
+# shellcheck disable=SC2120 # update.sh never renews: only install.sh --agents does
+orchestrator_up() { # orchestrator_up [renew]: with agents, while loam runs: the orchestrator runs with the token loam
+  # issued it, in .env, and reaches loam and the socket proxy. A token there is kept while loam takes it, so a run again
+  # issues none. One loam refuses was revoked in Settings → Agents, which stops every run: only renew (install.sh
+  # --agents) replaces it. compose recreates the orchestrator only when its token or image changed.
+  local seen status=0 token
+  token=$(env_get LOAM_ORCHESTRATOR_TOKEN) || token=""
+  # none yet; or, with renew, one that isn't an orchestrator token at all (the orchestrator would exit on it)
+  if [ -z "$token" ] || { [ "${1:-}" = renew ] && ! [[ $token =~ ^loamorch_[A-Za-z0-9]{32}$ ]]; }; then orchestrator_token; fi
+  compose up -d orchestrator
+  seen=$(orchestrator_sees) || status=$?
+  if [ "$status" = 3 ]; then
+    if [ "${1:-}" != renew ]; then
+      echo "  loam refuses the orchestrator's token in .env: it was revoked in Settings → Agents → Orchestrator, so no agent run starts. install.sh --agents $(runner_runtimes | tr ' ' ,) issues a new one."
+      return 0
+    fi
+    echo "  loam refuses the orchestrator's token in .env (revoked in Settings → Agents → Orchestrator): a new one replaces it."
+    orchestrator_token
+    compose up -d orchestrator
+    status=0
+    seen=$(orchestrator_sees) || status=$?
+  fi
+  if [ "$status" != 0 ]; then
+    docker logs --tail 20 "$ORCHESTRATOR" 2>&1 || true
+    fail "the orchestrator doesn't reach loam and the socket proxy as it must: ${seen:-no answer} (its log is above). loam runs, but no agent run starts until this works"
+  fi
+  echo "  $seen"
+}
+image_of() { # image_of <compose.yml>: the image its loam service runs, without its tag, e.g. ghcr.io/example/loam
+  # shellcheck disable=SC2016 # compose's ${…}, as it is in the file
+  sed -n 's/^ *image: \${LOAM_IMAGE:-\([^:}]*\):\${LOAM_VERSION.*/\1/p' "$1" | sed -n 1p
+}
+need_repo() { # stops unless REPO is a GitHub repository, OWNER/NAME
+  [[ $REPO =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] ||
+    fail "which GitHub repository does loam come from? Name it with --repo OWNER/NAME (a release's $ME knows)"
+}
+CURL=(curl -fsSL --retry 3 --proto '=https' --connect-timeout 15 --max-time 300) # https only, and never hanging for good
+fetch() { # fetch <version> <asset> <file>: that release's asset, from github.com/$REPO
+  "${CURL[@]}" -o "$3" "https://github.com/$REPO/releases/download/$1/$2" ||
+    fail "couldn't download $2 of loam $1 from https://github.com/$REPO/releases (error above)"
+}
+latest() { # sets LATEST: the newest release's version, where github.com/$REPO/releases/latest leads
+  local url
+  url=$("${CURL[@]}" -I -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
+    fail "couldn't ask https://github.com/$REPO/releases for its newest release (error above)"
+  LATEST=${url##*/}
+  [[ $LATEST =~ $VERSION_RE ]] || fail "github.com/$REPO's newest release is '$LATEST', not a version like 2026.11.0"
+}
+# --- The end of the lines they share ---
+
+RELEASE="" # the release workflow writes its version here: the one this script installs, unless --version names another
+RUNTIMES="claude-code codex opencode" # the agent runtimes, as scripts/lib.sh and runner/Dockerfile name them (tests/test_scripts.py)
+# compose.override.yml as this writes it, for https: Caddy, in loam's container, serves it on these ports (LOAM_HTTPS)
+PORTS='    ports: ["80:80", "443:443"] # Caddy, in loam'"'"'s container, serves https (LOAM_HTTPS)'
+OURS="# loam's wiring on this host, written by install.sh. docker compose reads it by itself.
+services:
+  loam:
+$PORTS"
+
+dir=$HOME/loam address="" https="" backups="" agents="" version=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h | --help) usage ;;
+    --dir | --address | --https | --backups | --agents | --version | --repo)
+      [ -n "${2:-}" ] || fail "$1 needs a value (see $ME --help)"
+      case $1 in
+        --dir) dir=$2 ;;
+        --address) address=$2 ;;
+        --https) https=$2 ;;
+        --backups) backups=$2 ;;
+        --agents) agents=$2 ;;
+        --version) version=$2 ;;
+        --repo) REPO=$2 ;;
+      esac
+      shift
+      ;;
+    *) fail "unknown argument: $1 (see $ME --help)" ;;
+  esac
+  shift
+done
+
+absolute() { # absolute <path>: from where you ran this, or from your home with ~/ (typed at a question, no shell expands
+  # it); without the slashes it may end with
+  local path
+  case $1 in
+    /*) path=$1 ;;
+    \~) path=$HOME ;;
+    \~/*) path=$HOME/${1#\~/} ;;
+    *) path=$PWD/$1 ;;
+  esac
+  while [ "${path%/}" != "$path" ]; do path=${path%/}; done
+  printf '%s' "$path"
+}
+
+at_least() { # at_least <version> <major> <minor>: e.g. 27.3.1 or v2.29.7-desktop.1 is that one or later
+  local major minor
+  IFS=.- read -r major minor _ <<<"${1#v}"
+  [[ $major =~ ^[0-9]+$ && ${minor:-0} =~ ^[0-9]+$ ]] || return 1
+  [ "$major" -gt "$2" ] || { [ "$major" -eq "$2" ] && [ "${minor:-0}" -ge "$3" ]; }
+}
+
+ask() { # ask <variable> <question> <default>: the flag's answer; else, in a terminal, yours (Enter: the default); else the default
+  local answer=""
+  [ -z "${!1}" ] || return 0
+  if [ -t 0 ]; then read -r -p "$2 [$3]: " answer; fi
+  printf -v "$1" '%s' "${answer:-$3}"
+}
+
+where_reached() { # where_reached <address> <port>: sets mode (LOAM_HTTPS) and url (LOAM_PUBLIC_URL), by ADR 0042's rules,
+  # unless --https names the mode
+  local host own
+  host=${1#https://}
+  host=$(printf '%s' "${host%/}" | tr '[:upper:]' '[:lower:]')
+  case $host in
+    localhost | 127.0.0.1)
+      [ -z "$https" ] || fail "--https is for a name or an address: loam on localhost is plain http"
+      mode=off url=http://localhost:$2
+      return 0
+      ;;
+  esac
+  [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
+    fail "'$1' isn't localhost, a name or an address like loam.example.org or 192.168.1.20 (no http://, no port, no path)"
+  # An address, or a name on your own network, which Let's Encrypt can't check (as scripts/https.sh); a tailnet's
+  # names are public, but reach only the tailnet: loam's own CA for both
+  own=""
+  if [[ $host =~ ^[0-9.]+$ || $host != *.* || $host =~ \.(local|localhost|lan|internal|home\.arpa)$ ]]; then own=1; fi
+  case $https in
+    "") if [ -n "$own" ] || [[ $host == *.ts.net ]]; then mode=internal; else mode=auto; fi ;;
+    internal) mode=internal ;;
+    auto) [ -z "$own" ] || fail "$host is an address, or a name on your own network, which Let's Encrypt can't check: --https auto needs a public domain"; mode=auto ;;
+    *) fail "--https takes internal or auto, not '$https'" ;;
+  esac
+  url=https://$host
+}
+
+chosen_runtimes() { # chosen_runtimes <list>: sets chosen to the runtimes a comma-separated list names, in RUNTIMES' order,
+  # space-separated; none names none
+  local r
+  chosen=""
+  [ "$1" != none ] || return 0
+  case $1 in *[!a-z,-]*) fail "--agents takes none, or one or more of ${RUNTIMES// /, } separated by commas (e.g. ${RUNTIMES// /,}), not '$1'" ;; esac
+  for r in ${1//,/ }; do # letters, dashes and commas only, so nothing in it expands
+    case " $RUNTIMES " in *" $r "*) ;; *) fail "--agents: '$r' is no runtime; the runtimes are ${RUNTIMES// /, }" ;; esac
+  done
+  for r in $RUNTIMES; do case ",$1," in *",$r,"*) chosen=${chosen:+$chosen }$r ;; esac; done
+  [ -n "$chosen" ] || fail "--agents names no runtime; give none, or one or more of ${RUNTIMES// /, }"
+}
+
+port_of() { # port_of <compose.yml>: the port on 127.0.0.1 it publishes loam's 8484 on
+  sed -n 's/.*"127\.0\.0\.1:\([0-9][0-9]*\):8484".*/\1/p' "$1" | sed -n 1p
+}
+
+in_use() { # in_use <port>: something on this computer answers on it
+  # staff-engineer: a connect, not a bind, needs no tool beyond bash; it sees a program listening on 127.0.0.1 or on
+  # every address, which is what would take the port from Docker, and misses one bound to another address only.
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+subscribe() { # with agents asked for: connects the subscription they run on, Claude's or ChatGPT's, as scripts/claude-token.sh
+  # and scripts/openai-login.sh do in a checkout. Asked in a terminal only; without one it says how, never waits
+  local answer="" token="" again
+  again="bash install.sh --agents $(runner_runtimes | tr ' ' ,)"
+  if [ "$dir" != "$home/loam" ]; then again="$again --dir $(printf '%q' "$dir")"; fi
+  if [ ! -t 0 ]; then
+    echo "  No terminal to ask in, so no subscription is connected now. In a terminal, $again asks for it."
+    return 0
+  fi
+  read -r -p "Which subscription do your agents run on: claude, chatgpt, or none for now? [none]: " answer || true
+  case $(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]') in
+    "" | none)
+      echo "  None connected now: $again asks again."
+      ;;
+    claude)
+      echo "  On a computer with Claude Code, run: claude setup-token"
+      echo "  It signs in to your Claude account in a browser, then prints a token that starts sk-ant-oat01-."
+      read -r -s -p "Paste the token (it isn't shown): " token || true
+      echo
+      [[ $token =~ ^sk-ant-oat01-[A-Za-z0-9_-]{20,}$ ]] ||
+        fail "that isn't a token from claude setup-token (sk-ant-oat01-…); nothing was stored. loam runs: $again asks again"
+      env_set CLAUDE_CODE_OAUTH_TOKEN "$token"
+      token=""
+      unchanged=""
+      echo "  .env holds it as CLAUDE_CODE_OAUTH_TOKEN; loam restarts to read it, and hands it to each Claude Code run."
+      compose up -d || fail "loam didn't start again (error above). Run this again once that's fixed: the token is kept"
+      wait_healthy || fail "loam isn't healthy; its log is above. Run this again once that's fixed: the token is kept"
+      ;;
+    chatgpt)
+      docker exec -it "$CONTAINER" loam openai-login ||
+        fail "the ChatGPT sign-in didn't complete (the reason is above); nothing was replaced. loam runs: $again asks again"
+      docker exec "$CONTAINER" loam openai-login --check >/dev/null ||
+        fail "loam says it signed in, but holds no ChatGPT login; docker logs loam says why"
+      unchanged=""
+      echo "  loam holds your ChatGPT login, renews it itself, and hands each OpenCode or Codex run an access token."
+      ;;
+    *) fail "answer claude, chatgpt or none. loam runs: $again asks again" ;; # never the answer: a token pasted here
+  esac
+}
+
+trust_root() { # with https internal, in loam's folder: the root of loam's own certificate authority, Caddy's, to
+  # loam-root.crt there, with its name and SHA-256 fingerprint, as scripts/https-trust.sh exports it in a checkout.
+  # Caddy makes the root as it starts, beside loam: up to 30 s for one that's whole (missing, empty or cut short while
+  # Caddy writes it, loam's Python can't read it), then this says so, and loam and the steps after this run on without it.
+  local root="" waited=0 details="" name fingerprint read_root='import sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.x509.oid import NameOID
+cert = x509.load_pem_x509_certificate(sys.stdin.buffer.read())
+print(cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value)
+print(cert.fingerprint(hashes.SHA256()).hex(":").upper())'
+  until root=$(docker exec "$CONTAINER" cat /data/caddy/pki/authorities/local/root.crt 2>/dev/null) && [ -n "$root" ] &&
+    details=$(printf '%s\n' "$root" | docker exec -i "$CONTAINER" python -c "$read_root" 2>/dev/null); do
+    if [ "$waited" -ge 30 ]; then
+      echo "  loam's certificate authority has no root it can read yet, after ${waited}s: Caddy makes it as it starts (docker logs loam says why it didn't). Run this again in a minute to export it."
+      return 0
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  name=$(sed -n 1p <<<"$details") fingerprint=$(sed -n 2p <<<"$details")
+  printf '%s\n' "$root" >.loam-new.loam-root.crt # beside it, then renamed, as put() writes: never half a root to trust
+  chmod 644 .loam-new.loam-root.crt
+  mv -f .loam-new.loam-root.crt loam-root.crt
+  cat <<EOF
+  $PWD/loam-root.crt: "$name"
+  SHA-256 $fingerprint
+  Before a phone or another computer opens loam (the setup link's QR code too), it trusts this root, once: copy
+  loam-root.crt to it, and follow docs/INSTALL.md, "Trust loam's certificate authority", for an iPhone or iPad, Android
+  or a Mac: https://github.com/$REPO/blob/${RELEASE:-$version}/docs/INSTALL.md#trust-loams-certificate-authority
+  Where a device shows the root's SHA-256 fingerprint, it must be the one above.
+  What you trust: this root may sign a certificate for any site, not only loam's. Its key is on loam's volume
+  (/data/caddy), readable by loam's processes, so whoever runs code in loam, or gets a copy of that volume, could pass
+  for any site on every device that trusts it. If your devices are on a tailnet, Tailscale Serve needs no root of your
+  own (docs/INSTALL.md, HTTPS).
+EOF
+}
+
+need_repo
+dir=$(absolute "$dir")
+home=$(absolute "$HOME")
+case $dir in "" | "$home") fail "--dir: loam's files go into a folder of their own, not ${dir:-/}. Nothing was changed" ;; esac
+existing="" # an install is there: its .env, which this never changes
+if [ -f "$dir/.env" ]; then
+  existing=1
+  cd "$dir"
+  project=$(env_get COMPOSE_PROJECT_NAME) || project=$(basename "$dir" | tr '[:upper:]' '[:lower:]')
+else
+  # Compose's project, written to .env, so that loam keeps its data volume (<project>_loam_data) if the folder moves
+  project=$(basename "$dir" | tr '[:upper:]' '[:lower:]')
+  [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] ||
+    fail "--dir: the folder's name, $(basename "$dir"), names loam's Docker project, so it takes letters, digits, - and _ only. Nothing was changed"
+fi
+
+step "1. Docker, Compose, curl and openssl"
+need docker curl openssl tar
+engine=$(docker version -f '{{.Server.Version}}' 2>/dev/null) ||
+  fail "Docker doesn't answer: start it (Docker Desktop, or the docker service), then run this again"
+compose_version=$(docker compose version --short 2>/dev/null) ||
+  fail "Docker Compose isn't there: loam needs Docker's compose plugin, 2.24 or later"
+at_least "$compose_version" 2 24 || fail "Docker Compose is $compose_version; loam needs 2.24 or later"
+echo "  Docker Engine $engine, Compose ${compose_version#v}."
+
+step "2. The release"
+if [ -n "$existing" ]; then
+  installed=$(env_get LOAM_VERSION) || fail "$dir/.env has no LOAM_VERSION: it isn't install.sh's. Nothing was changed"
+  [ -z "$version" ] || [ "$version" = "$installed" ] ||
+    fail "loam $installed is installed in $dir; $dir/update.sh --version $version moves it to $version. Nothing was changed"
+  if [ -n "$RELEASE" ] && [ "$RELEASE" != "$installed" ] && [ -z "$version" ]; then
+    echo "  This is install.sh of loam $RELEASE; $dir/update.sh --version $RELEASE moves the install to it."
+  fi
+  version=$installed
+  echo "  loam $version is installed in $dir; this keeps it as it is."
+else
+  version=${version:-$RELEASE}
+  if [ -z "$version" ]; then
+    latest
+    version=$LATEST
+  fi
+  [[ $version =~ $VERSION_RE ]] || fail "'$version' isn't a release of loam, which are named like 2026.11.0"
+  echo "  loam $version, from github.com/$REPO."
+fi
+stage=$(mktemp -d)
+tmp="" # .env as it's written, beside it
+# shellcheck disable=SC2317 # the EXIT trap calls it
+cleanup() { rm -rf "$stage" ${tmp:+"$tmp"}; }
+fetched=""
+for asset in compose.yml update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh runner.tar.gz; do
+  # A new install gets them all, in place of anything an earlier run left; an install that's there only what it lacks
+  case $asset in runner.tar.gz) have=$dir/runner/Dockerfile ;; *) have=$dir/$asset ;; esac
+  if [ -n "$existing" ] && [ -e "$have" ]; then continue; fi
+  fetch "$version" "$asset" "$stage/$asset"
+  fetched="$fetched $asset"
+done
+if [ -e "$stage/runner.tar.gz" ]; then
+  tar -xzf "$stage/runner.tar.gz" -C "$stage"
+  [ -f "$stage/runner/Dockerfile" ] || fail "runner.tar.gz of loam $version holds no runner/Dockerfile"
+fi
+if [ -n "$fetched" ]; then echo "  Downloaded:$fetched."; fi
+compose_file=$stage/compose.yml
+if [ -n "$existing" ] && [ -e compose.yml ]; then compose_file=$dir/compose.yml; fi
+image=$(image_of "$compose_file")
+port=$(port_of "$compose_file")
+if [ -z "$image" ] || [ -z "$port" ]; then fail "$compose_file names no image of loam's, or no port for it; is it loam's?"; fi
+
+step "3. Your answers"
+build="" # the runtimes to build the runner with now
+chosen="" # the runtimes --agents, or the question, names: agents asked for, whose subscription this connects
+back="" # with moved, the command that moves loam back
+moved="" was_mode=off # set when --address or --https moves an install that's there; the mode it had
+if [ -n "$existing" ]; then
+  kept_backups=$(env_get LOAM_BACKUP_DIR) || kept_backups=""
+  if [ -n "$backups" ] && [ "$(absolute "$backups")" != "$kept_backups" ]; then
+    fail "$dir/.env has LOAM_BACKUP_DIR '$kept_backups', not '$(absolute "$backups")', and install.sh doesn't move an install's backups. Nothing was changed"
+  fi
+  was_url=$(env_get LOAM_PUBLIC_URL) || was_url=http://localhost:$port
+  was_mode=$(env_get LOAM_HTTPS) || was_mode=off
+  url=$was_url mode=$was_mode
+  if [ -n "$https" ] && [ -z "$address" ]; then # the mode alone: for the name loam serves now
+    [ "$was_mode" != off ] ||
+      fail "--https takes --address with it here: loam is reached at $was_url, without https of its own. Nothing was changed"
+    address=$was_url
+  fi
+  if [ -n "$address" ]; then where_reached "$address" "$port"; fi
+  if [ "$url" != "$was_url" ] || [ "$mode" != "$was_mode" ]; then
+    if [ "$mode" != off ] && env_get LOAM_TRUSTED_PROXY >/dev/null; then # as scripts/https.sh
+      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Nothing was changed"
+    fi
+    moved=1
+    # The command that moves it back, should loam not start at the new address: the address and mode it has now.
+    # staff-engineer: a LOAM_PUBLIC_URL with off that isn't localhost's (a proxy's, set by hand) is beyond install.sh,
+    # which goes back to localhost then; that .env line, put back by hand, is the rest of the way.
+    back="bash install.sh"
+    if [ "$dir" != "$home/loam" ]; then back="$back --dir $(printf '%q' "$dir")"; fi
+    if [ "$was_mode" = off ]; then back="$back --address localhost"; else back="$back --address ${was_url#https://} --https $was_mode"; fi
+  fi
+  built=$(runner_runtimes)
+  if [ -n "$agents" ]; then
+    chosen_runtimes "$agents"
+    if [ -z "$chosen" ] && [ -n "$built" ]; then
+      fail "agents are set up here (the runner has ${built// /, }); install.sh doesn't remove them. Nothing was changed"
+    fi
+    [ "$chosen" = "$built" ] || build=$chosen
+  fi
+  if [ -n "$moved" ]; then
+    echo "  loam moves from $was_url (https: $was_mode) to $url (https: $mode); backups go to ${kept_backups:-nowhere}."
+  else
+    echo "  Kept from $dir/.env: loam is reached at $url; backups go to ${kept_backups:-nowhere}."
+  fi
+  echo "  Agents: ${built:-none}${build:+; the runner is built anew with ${build// /, }}."
+else
+  ask address "Where will you reach loam: localhost (this computer only), a name on your network (e.g. loam.local) or a domain of yours (e.g. loam.example.org)?" localhost
+  ask backups "The folder for backups" "$HOME/loam-backups"
+  ask agents "Agents: which runtimes, separated by commas (${RUNTIMES// /, }), or none" none
+  where_reached "$address" "$port"
+  backups=$(absolute "$backups")
+  case $backups in *\'* | *$'\n'* | *:*) fail "the backup folder's name can't hold a ', a : (compose mounts it into loam by it) or a line break" ;; esac
+  chosen_runtimes "$agents"
+  build=$chosen
+  echo "  loam is reached at $url (https: $mode); backups go to $backups; agents: ${chosen:-none}."
+fi
+
+step "4. The folder, Docker and the ports"
+if [ -z "$existing" ]; then
+  if [ -d "$dir" ]; then # a new install writes its files anew: only into a folder of loam's own
+    for f in "$dir"/* "$dir"/.[!.]*; do
+      if [ ! -e "$f" ] || [ "$f" = "$backups" ]; then continue; fi # the backups an earlier install kept there may stay
+      case ${f##*/} in
+        compose.yml | compose.override.yml | update.sh | uninstall.sh | reset-totp.sh | reset-password.sh | unlock.sh | runner | loam-root.crt | .loam-env.* | .loam-update.* | .loam-new.*) ;; # an earlier run's
+        *) fail "$dir holds ${f##*/}, which isn't loam's: install into a folder of its own (--dir). Nothing was changed" ;;
+      esac
+    done
+    if [ -f "$dir/compose.yml" ] && [ -z "$(image_of "$dir/compose.yml")" ]; then
+      fail "$dir/compose.yml isn't loam's: install into a folder of its own (--dir). Nothing was changed"
+    fi
+  fi
+  if [ "$(state)" != missing ]; then # its name is taken: compose would stop at it, half-way
+    fail "there's a container called $CONTAINER already: another loam on this computer, or one left by an install whose folder is gone. The uninstall.sh beside that loam removes it. Nothing was changed"
+  fi
+  if docker volume inspect "${project}_loam_data" >/dev/null 2>&1; then # its data, without the key it was made with
+    fail "the Docker volume ${project}_loam_data holds loam's data from an earlier install here, which needs that install's .env (its LOAM_TOTP_KEY): put that .env back in $dir and run this again. To start anew without that data, delete the volume first (docker volume rm ${project}_loam_data). Nothing was changed"
+  fi
+  echo "  $dir is loam's own, and no other loam is in the way."
+fi
+ports=$port
+if [ "$mode" != off ]; then ports="$ports 80 443"; fi
+if [ "$(state)" = running ]; then # its ports are its own; but 80 and 443 when it moves to https
+  if [ "$mode" != off ] && [ "$was_mode" = off ]; then ports="80 443"; else ports=""; fi
+fi
+publishes() { # publishes <port>: compose.override.yml publishes it as itself, quoted or not, not commented out
+  grep -Eqs "^[^#]*[^0-9#]$1:$1([^0-9]|\$)" compose.override.yml
+}
+if [ -n "$moved" ] && [ "$mode" != off ] && [ -e compose.override.yml ] && { ! publishes 80 || ! publishes 443; }; then
+  fail "$dir/compose.override.yml is yours: add Caddy's ports to it, under services: loam:, the line
+$PORTS
+Then run this again. Nothing was changed"
+fi
+if [ -z "$ports" ]; then
+  echo "  loam runs: its ports are its own."
+else
+  for p in $ports; do
+    ! in_use "$p" || fail "port $p on this computer is in use by another program, and loam needs it. Stop that program, then run this again. Nothing was changed"
+  done
+  echo "  Ports ${ports// /, } are free."
+fi
+if [ -n "$build" ]; then
+  at_least "$engine" 26 0 ||
+    fail "agents need Docker Engine 26 or later, and this is $engine: an older one lets an agent's container resolve outside names on its internal network, so it could leak data through DNS lookups. Update Docker, or install without agents (--agents none). Nothing was changed"
+  echo "  Docker Engine $engine: agents' networks stay shut."
+fi
+
+step "5. loam's image"
+if [ -n "$existing" ] && docker image inspect "$image:$version" >/dev/null 2>&1; then
+  echo "  $image:$version is here."
+else
+  docker pull "$image:$version" || fail "couldn't pull $image:$version (error above). Nothing was changed"
+fi
+
+step "6. The files in $dir"
+mkdir -p "$dir"
+cd "$dir"
+wrote=""
+put() { # put <file> <mode>: the download, in place of what an earlier run left, unless an install is here and has it
+  if [ -n "$existing" ] && [ -e "$1" ]; then
+    echo "  $1: kept"
+    return 0
+  fi
+  cp "$stage/$1" ".loam-new.$1"
+  chmod "$2" ".loam-new.$1"
+  mv -f ".loam-new.$1" "$1"
+  wrote=1
+  echo "  $1: written"
+}
+put compose.yml 644
+put update.sh 755
+put uninstall.sh 755
+put reset-totp.sh 755
+put reset-password.sh 755
+put unlock.sh 755
+if [ -n "$existing" ] && [ -e runner/Dockerfile ]; then
+  echo "  runner/: kept"
+else
+  rm -rf runner
+  mv "$stage/runner" runner
+  wrote=1
+  echo "  runner/: written"
+fi
+if [ "$mode" != off ] && [ ! -e compose.override.yml ]; then
+  printf '%s\n' "$OURS" >compose.override.yml
+  wrote=1
+  echo "  compose.override.yml: written, publishing ports 80 and 443"
+elif [ "$mode" = off ] && [ -n "$moved" ] && [ -e compose.override.yml ]; then
+  if [ "$(cat compose.override.yml)" = "$OURS" ]; then
+    rm compose.override.yml
+    wrote=1
+    echo "  compose.override.yml: removed, as it only published ports 80 and 443"
+  else
+    echo "  compose.override.yml: yours, kept as it is; if it publishes ports 80 and 443, nothing answers there now"
+  fi
+fi
+if [ -n "$moved" ]; then
+  env_set LOAM_HTTPS "$mode" # stopped between the two, the same command again finishes the move
+  env_set LOAM_PUBLIC_URL "$url"
+  wrote=1
+  echo "  .env: LOAM_PUBLIC_URL is $url and LOAM_HTTPS $mode now; the rest is kept as it is"
+elif [ -n "$existing" ]; then
+  echo "  .env: kept as it is"
+else
+  key=$(openssl rand -base64 32 | tr '+/' '-_') # a Fernet key: 32 random bytes, urlsafe base64
+  [ ${#key} = 44 ] || fail "openssl made no key (error above). Nothing was written to .env"
+  tmp=$(mktemp .loam-env.XXXXXX)
+  chmod 600 "$tmp"
+  {
+    echo "# loam's settings and its key, written once by install.sh; update.sh moves LOAM_VERSION. It holds LOAM_TOTP_KEY"
+    echo "# in plain text: readable only by you (mode 600). Back it up somewhere safe, as no backup of loam's data holds it,"
+    echo "# and without it your authenticator codes and the logins loam holds stop working."
+    echo "LOAM_VERSION='$version'"
+    echo "LOAM_TOTP_KEY='$key'"
+    echo "LOAM_PUBLIC_URL='$url'"
+    echo "LOAM_HTTPS='$mode'"
+    echo "LOAM_BACKUP_DIR='$backups'"
+    echo "# Compose's project, and so the name of loam's data volume (${project}_loam_data), whatever this folder is called"
+    echo "COMPOSE_PROJECT_NAME='$project'"
+  } >"$tmp"
+  # A link fails where .env is there: one that appeared while this ran is never replaced
+  if ! ln "$tmp" .env 2>/dev/null; then
+    [ ! -e .env ] || fail "$dir/.env appeared while this ran; it's kept as it is, and loam wasn't started"
+    fail "$dir's file system has no hard links, which install.sh writes .env with (so that it never replaces one): install into a folder on another disk (--dir)"
+  fi
+  rm -f "$tmp"
+  tmp=""
+  wrote=1
+  echo "  .env: written (mode 600), with a new LOAM_TOTP_KEY. Back it up somewhere safe."
+fi
+
+# loam backs itself up into that folder every night: it's there before loam starts, or Docker makes it, as root on
+# Linux. Made here, loam's container can write to it too, whose user (10001) isn't yours on Linux; one there stays as it is
+backups=${backups:-${kept_backups:-}}
+if [ -n "$backups" ] && [ ! -e "$backups" ]; then
+  mkdir -p "$backups"
+  chmod 1777 "$backups"
+  echo "  $backups: made, for loam's backups"
+fi
+
+if [ -n "$build" ]; then
+  step "7. The agent runner, with ${build// /, }"
+  docker build --build-arg "RUNTIMES=$build" -t "$RUNNER_IMAGE" runner ||
+    fail "the agent runner didn't build (error above); loam wasn't started. Run this again with --agents to retry"
+  [ "$(runner_runtimes)" = "$build" ] || fail "$RUNNER_IMAGE says it has '$(runner_runtimes)', not '$build' (its label loam.runtimes)"
+fi
+
+step "8. Start loam"
+if [ -z "$wrote$build" ] && [ "$(state)" = running ] && [ "$(health)" = healthy ]; then
+  unchanged=1
+  echo "  loam runs and is healthy."
+else
+  unchanged=""
+  again="Run this again once that's fixed: what's written is kept"
+  if [ -n "$moved" ]; then again="$again; or go back to $was_url with: $back"; fi
+  compose up -d || fail "loam didn't start (error above). $again"
+  wait_healthy || fail "loam isn't healthy; its log is above. $again"
+fi
+
+echo
+# A fresh link each run (ADR 0050), in place of any before it; with an account, it says to log in instead. A
+# release from before it (--version) has no such command: its one-time setup token is in its log
+if docker exec "$CONTAINER" loam setup-link --help >/dev/null 2>&1; then
+  docker exec "$CONTAINER" loam setup-link || fail "loam runs, but made no setup link (error above). Run this again for one"
+else
+  echo "loam $version prints its one-time setup token to its log: in $dir, run \`docker compose logs loam\`, and paste the"
+  echo "token after \"Setup token:\" at $url (no token there: the account exists, so log in)."
+fi
+if [ "$mode" = internal ]; then # after the link, which it's for: a device that opens it meets loam's certificate first
+  step "9. loam's certificate authority, for your devices"
+  trust_root
+fi
+if [ -n "$(runner_runtimes)" ]; then # after the link, which a failure here mustn't hide: loam runs without it
+  step "10. The orchestrator, which starts the agents' runs"
+  had=$(env_get LOAM_ORCHESTRATOR_TOKEN) || had=""
+  if [ "$(docker inspect -f '{{.State.Running}}' "$ORCHESTRATOR" 2>/dev/null)" != true ]; then unchanged=""; fi
+  if [ -n "$agents" ]; then orchestrator_up renew; else orchestrator_up; fi # --agents: switched on, even if revoked
+  if [ "$(env_get LOAM_ORCHESTRATOR_TOKEN)" != "$had" ]; then unchanged=""; fi # issued, or replaced
+fi
+if [ -n "$chosen" ]; then # agents asked for: their subscription, once the orchestrator runs
+  step "11. Your agents' subscription"
+  subscribe
+fi
+echo "Back up $dir/.env somewhere safe: it holds LOAM_TOTP_KEY, which no backup of loam's data has."
+echo "Update: $dir/update.sh (it backs up first). Remove: $dir/uninstall.sh (your data stays)."
+built=$(runner_runtimes)
+if [ -n "$built" ]; then
+  echo "Agents: the runner has ${built// /, }, and the orchestrator starts their runs. Settings → General → Setup → Agents goes on from there."
+fi
+if [ -n "$unchanged" ]; then
+  ok "nothing changed: loam $version runs at $url, installed in $dir"
+else
+  ok "loam $version runs at $url, installed in $dir"
+fi

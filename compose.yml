@@ -1,0 +1,172 @@
+# loam's services, in profiles (ADR 0038):
+#   docker compose --profile core up -d                 loam alone, at http://127.0.0.1:8484
+#   COMPOSE_PROFILES=core,agents docker compose up -d   and what agent runs need: the orchestrator, the Docker socket
+#                                                       proxy and both egress proxies
+# With neither profile nothing starts. The profiles runners (agents without the orchestrator) and orchestrator are the
+# scripts', not yours: the scripts (scripts/lib.sh) start core; runners too on a host that ran scripts/runner-setup.sh;
+# and orchestrator once scripts/orchestrator-switch.sh switched it on. All from the image they build from this checkout
+# (LOAM_IMAGE=loam:local). The secrets come from Infisical's /loam, or else from .env here: LOAM_TOTP_KEY, at least
+# (scripts/first-start.sh makes it).
+# Your own host's wiring (a reverse proxy's labels and network, another Docker network loam must join) goes in
+# compose.override.yml next to this file: not in git, and docker compose reads it by itself (docs/INSTALL.md).
+# scripts/traefik-override.sh and scripts/keep-networks.sh write one.
+services:
+  loam:
+    build:
+      context: .
+      # The commit the image is built from, for Settings → About's link to its source (AGPL-3.0 §13): the scripts pass
+      # the checkout's (scripts/lib.sh). Without it, the link goes to the repository alone.
+      args:
+        LOAM_REVISION: ${LOAM_REVISION:-}
+    # A release by tag; the scripts build their own from this checkout as loam:local (LOAM_IMAGE, scripts/lib.sh)
+    image: ${LOAM_IMAGE:-ghcr.io/adaptivespace/loam:${LOAM_VERSION:-latest}}
+    profiles: [core]
+    container_name: loam
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8484/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    ports:
+      - "127.0.0.1:8484:8484" # this machine only. Behind a reverse proxy, compose.override.yml may drop it (docs/INSTALL.md)
+    # Without Infisical, loam's integration secrets: all of .env, which compose also reads for the ${…} in this file
+    # (ADR 0026). The scripts make it, empty, if it's missing.
+    env_file: .env
+    environment:
+      LOAM_TIMEZONE: ${LOAM_TIMEZONE:-} # loam's clock when set (Settings can't change it then); unset, Settings → Timezone's (ADR 0059)
+      # Where you reach loam, e.g. https://loam.example.com: links that leave loam, Granola's sign-in, the scripts' URL,
+      # and a new database's event-UID domain. Set it in .env (or Infisical's /loam) before the first start.
+      LOAM_PUBLIC_URL: ${LOAM_PUBLIC_URL:-}
+      # off: loam alone, on the port above. internal or auto: Caddy in the same container serves LOAM_PUBLIC_URL over
+      # https, on ports 80 and 443 that compose.override.yml publishes (scripts/https.sh, docs/INSTALL.md)
+      LOAM_HTTPS: ${LOAM_HTTPS:-off}
+      LOAM_TOTP_KEY: ${LOAM_TOTP_KEY:?LOAM_TOTP_KEY is not set; scripts/first-start.sh makes it (docs/INSTALL.md)}
+      # Behind a reverse proxy: its address on the network it reaches loam on, the one it connects from (docs/INSTALL.md).
+      LOAM_TRUSTED_PROXY: ${LOAM_TRUSTED_PROXY:-}
+      # The runtimes the agent runner image has (its label loam.runtimes, runner/Dockerfile), e.g. "claude-code opencode":
+      # loam refuses to run an agent of another, naming the command that adds it (ADR 0045). The scripts read the
+      # label and pass it (scripts/lib.sh); empty, loam doesn't know, and refuses none.
+      LOAM_RUNNER_RUNTIMES: ${LOAM_RUNNER_RUNTIMES:-}
+      # The folder on this computer loam backs itself up into every night (loam.backups), mounted at /backups
+      # below: install.sh asks for it. Settings names it, so it's handed on as compose reads it.
+      LOAM_BACKUP_DIR: ${LOAM_BACKUP_DIR:-}
+      # loam's own workspace in your Honcho, for agents' memory (docs/OPERATIONS.md L1): loam when unset. A host from before
+      # the rename keeps titan, where its memories are (scripts/rename-to-loam.sh sets it, ADR 0068).
+      LOAM_HONCHO_WORKSPACE: ${LOAM_HONCHO_WORKSPACE:-}
+      # Integration secrets (P5): a read-only machine identity on /loam/integrations (docs/OPERATIONS.md D1). All four
+      # come from `infisical run --path=/loam`; without them loam reads integration secrets from its own
+      # environment only (.env, above). The URL must be reachable from this container (same Docker network as Infisical).
+      INFISICAL_URL: ${INFISICAL_URL:-http://infisical:8080}
+      INFISICAL_CLIENT_ID: ${INFISICAL_CLIENT_ID:-}
+      INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET:-}
+      INFISICAL_PROJECT_ID: ${INFISICAL_PROJECT_ID:-}
+    volumes:
+      - loam_data:/data
+      # LOAM_BACKUP_DIR, where loam backs up. Without it, compose can't leave the mount out: the data volume stands in,
+      # which loam takes for no backup folder, and Settings says so. From a checkout, scripts/backup.sh on a schedule of
+      # yours backs up instead (docs/OPERATIONS.md B4)
+      - ${LOAM_BACKUP_DIR:-loam_data}:/backups
+    networks:
+      - default # its way out, and the port above's. A reverse proxy's network can stand in for it (docs/INSTALL.md):
+      # then every service here without networks: of its own would join that network too. Give a new one its networks.
+      - runners # Claude Code runners reach loam here as http://loam:8484 (ADR 0004)
+      - runners-openai # and OpenCode and Codex runners here (ADR 0004, 0006, 0051). Both whichever runtimes the runner has: a profile
+      # picks services, not a service's networks (ADR 0045)
+      - orchestrator # the orchestrator's long poll reaches it here; loam is never on `docker`
+
+  # The Claude Code runners' only way out (ADR 0004): HTTPS CONNECT to api.anthropic.com, nothing else
+  # (runner/squid.conf with runner/egress-claude.hosts).
+  egress:
+    image: ubuntu/squid:6.6-24.04_beta@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    profiles: [agents, runners]
+    container_name: loam-egress
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./runner/squid.conf:/etc/squid/squid.conf:ro
+      - ./runner/egress-claude.hosts:/etc/squid/hosts:ro
+    networks:
+      - runners
+      - outbound
+
+  # The OpenCode and Codex runners' only way out (ADR 0004, ADR 0006, ADR 0051): HTTPS CONNECT to chatgpt.com, nothing else
+  # (egress-openai.hosts). On their own network it answers as loam-egress, the proxy the runner image names, so the image is
+  # the same for every runtime and a runner can reach only its own runtime's provider: the other proxy isn't on its network.
+  egress-openai:
+    image: ubuntu/squid:6.6-24.04_beta@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    profiles: [agents, runners]
+    container_name: loam-egress-openai
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./runner/squid.conf:/etc/squid/squid.conf:ro
+      - ./runner/egress-openai.hosts:/etc/squid/hosts:ro
+    networks:
+      runners-openai:
+        aliases: [loam-egress]
+      outbound:
+
+  # Starts the runs loam says are due, each in a runner container (ADR 0004): loam's image, another command. It
+  # holds the orchestrator token and nothing else, reaches only loam and the socket proxy, and listens on nothing.
+  # The scripts leave it off until scripts/orchestrator-switch.sh switches it on (its profile orchestrator; the token
+  # comes from /loam/agents). With the profile agents it starts with the rest, so its token must be in .env first.
+  orchestrator:
+    image: ${LOAM_IMAGE:-ghcr.io/adaptivespace/loam:${LOAM_VERSION:-latest}}
+    pull_policy: never # loam's image, built or pulled with it
+    profiles: [agents, orchestrator]
+    container_name: loam-orchestrator
+    command: ["python", "-m", "loam.orchestrator"]
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      LOAM_ORCHESTRATOR_TOKEN: ${LOAM_ORCHESTRATOR_TOKEN:-}
+    networks:
+      - orchestrator
+      - docker
+
+  # The orchestrator starts runner containers through this, never through the raw socket (ADR 0004). It allows the
+  # /containers API (create, start, inspect and remove, but also stop, logs and file copies) and nothing else: no
+  # images, networks, volumes, build or exec. It is NOT a security boundary: it doesn't look at what a container
+  # asks for, so whoever can create one can mount the host's disk into it and take over the host.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+    profiles: [agents, runners]
+    container_name: loam-docker-proxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp, /run]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      CONTAINERS: 1
+      POST: 1
+      EVENTS: 0
+      DISABLE_IPV6: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker
+
+volumes:
+  loam_data:
+
+networks:
+  runners: # loam, the egress proxy and the Claude Code runners; nothing on it reaches the internet directly
+    name: loam-runners
+    internal: true
+  runners-openai: # the same for OpenCode and Codex runners, with their own egress proxy
+    name: loam-runners-openai
+    internal: true
+  outbound: # the egress proxy's way out
+    name: loam-outbound
+  docker: # the socket proxy and the orchestrator; internal, so no route out
+    name: loam-docker
+    internal: true
+  orchestrator: # loam and the orchestrator, nothing else; internal
+    name: loam-orchestrator
+    internal: true

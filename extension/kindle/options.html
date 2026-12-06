@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>loam: Kindle highlights, options</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; }
+    h1 { font-size: 20px; }
+    h2 { font-size: 16px; margin-top: 28px; }
+    label { display: block; margin: 10px 0; }
+    input, select { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; }
+    output { display: block; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>loam: Kindle highlights</h1>
+  <p>It reads Amazon's notebook with this browser's Amazon session and hands each page to your loam server as it is. It never
+    sees your Amazon password, and keeps its token in this browser only.</p>
+
+  <h2>1. Connect</h2>
+  <label>The line <code>scripts/kindle-extension.sh</code> printed: loam's push address and the token
+    <input id="line" type="password" autocomplete="off" spellcheck="false"></label>
+  <label>Your Kindle store's notebook <select id="host"></select></label>
+  <button id="save" type="button">Save</button>
+  <output id="saved"></output>
+
+  <h2>2. Check, once, before the first sync</h2>
+  <p>Reads the library and each book's first page as a sync would, and saves them as <code>loam-kindle-check.json</code>
+    in your downloads, for <code>scripts/kindle-extension.sh --check</code>. It holds your highlights: keep it out of
+    the repository.</p>
+  <button id="check" type="button">Check</button>
+  <output id="checked"></output>
+
+  <h2>3. Sync</h2>
+  <p>Every 3 hours while this browser runs, and when you open the notebook.</p>
+  <button id="syncing" type="button"></button>
+  <output id="sync-state"></output>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
