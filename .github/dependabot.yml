@@ -47,7 +47,7 @@ updates:
         update-types: ["version-update:semver-major"]
       # Held back, as radicale above.
       - dependency-name: "@codemirror/view"
-        versions: ["6.44.x"]  # puts typed text at the end of the note: #19
+        versions: ["6.44.x"]  # sometimes puts typed text at the end of the note: #19
     groups:
       npm:
         patterns: ["*"]
