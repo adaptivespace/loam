@@ -21,7 +21,10 @@ from loam import db, goals
 
 SIZE = {"goals": 5000, "recurring": 300, "comments": 3000, "contacts": 400, "articles": 2500, "highlights": 4000, "events": 3000, "messages": 3000}
 P95_MS = 150  # the bound, asserted with LOAM_SEARCH_BENCH=1
-MEDIAN_MS = 50  # asserted in make test
+# Asserted in make test, beside other workers on whatever machine runs it: GitHub's runners measured a median of
+# 47–56 ms. A lost index or a scan per document costs seconds, so 100 still catches what this is for; the bench
+# (LOAM_SEARCH_BENCH=1) holds the real bound, P95_MS.
+MEDIAN_MS = 100
 
 
 def vocabulary(rng: random.Random, n: int = 4000) -> list[str]:
