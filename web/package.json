@@ -26,7 +26,7 @@
     "@lezer/common": "^1.5.4",
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "marked": "^18.1.1",
     "node-diff3": "3.2.1"
   },
