@@ -6,24 +6,24 @@ license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi>=0.151",
-    "uvicorn>=0.54",
+    "fastapi>=0.165.0",
+    "uvicorn>=0.55.0",
     "argon2-cffi>=25.1",
-    "pyotp>=2.10",
+    "pyotp>=2.12.2",
     "cryptography>=50",
     "segno>=1.6",
-    "httpx>=0.28",
-    "icalendar>=6.3",
+    "httpx>=0.29.0",
+    "icalendar>=7.3.2",
     "recurring-ical-events>=3.8",
-    "tzdata>=2025.2",
-    "python-multipart>=0.0.32",
+    "tzdata>=2026.6",
+    "python-multipart>=0.0.34",
     "dkimpy>=1.1.8",
     "pyspf>=2.0.14",
-    "dnspython>=2.9",
+    "dnspython>=2.9.2",
     "authres>=1.2",
-    "publicsuffixlist>=1.1.2",
-    "nh3>=0.3",
-    "pyyaml>=6.0.2",
+    "publicsuffixlist>=1.1.2.20261128",
+    "nh3>=0.3.8",
+    "pyyaml>=6.0.4",
     "readability-lxml>=0.9",
     "defusedxml>=0.7.1",
 ]
@@ -33,7 +33,7 @@ loam = "loam.cli:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1",
+    "pytest>=9.2.0",
     "pytest-xdist>=3.8",
     "radicale>=3.8.3",
 ]
