@@ -328,7 +328,7 @@ def test_with_no_folder_mounted_loam_takes_no_backup_and_says_so(conn, settings,
 
 def test_with_no_folder_settings_and_setup_say_so(app, owner, monkeypatch, tmp_path):
     unmounted = dataclasses.replace(app.state.settings, backup_dir=tmp_path / "nothing", backup_host=None)
-    monkeypatch.setattr(app.state, "settings", unmounted)
+    app.state.settings = unmounted
     monkeypatch.setattr(app.state.integrations.secrets, "settings", unmounted)
     assert owner.get("/ui/api/backups").json() == {"folder": None, "mounted": False, "at": "03:00", "keep": 14,
                                                    "timezone": "Europe/Berlin", "backups": [], "last": None}

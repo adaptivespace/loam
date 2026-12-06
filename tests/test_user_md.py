@@ -190,8 +190,8 @@ def test_an_operation_takes_its_own_fields(assistant, operation):
     assert assistant.post(URL, json={"operations": [operation]}).status_code == 422
 
 
-def test_over_the_limit_after_all_operations_is_too_long_with_the_entries_and_nothing_is_written(app, owner, assistant, monkeypatch):
-    monkeypatch.setattr(app.state, "settings", dataclasses.replace(app.state.settings, user_md_chars=len(WORK) + 2 + len(TEA)))
+def test_over_the_limit_after_all_operations_is_too_long_with_the_entries_and_nothing_is_written(app, owner, assistant):
+    app.state.settings = dataclasses.replace(app.state.settings, user_md_chars=len(WORK) + 2 + len(TEA))
     assert change(assistant, ("add", WORK), ("add", TEA)).status_code == 200  # exactly at the limit
     r = change(assistant, ("add", FAMILY), etag=user_md.etag(f"{WORK}\n\n{TEA}"))
     assert r.status_code == 422 and r.json()["error"]["code"] == "too_long"
@@ -214,12 +214,12 @@ def test_a_stale_etag_is_412_with_the_file_as_it_is_now(owner, assistant):
     assert "entries" not in answer["note"]  # the body is enough to retry, at half an error's size
 
 
-def test_an_agents_refusal_too_long_for_an_error_comes_without_usermd_and_never_with_its_etag(app, owner, assistant, monkeypatch):
+def test_an_agents_refusal_too_long_for_an_error_comes_without_usermd_and_never_with_its_etag(app, owner, assistant):
     """USER.md's limit is the owner's to set, so its text can be longer than an error may be (ERROR_MAX); the 412 and
     the 422 too_long then leave it out by design, never cut through, and the 412 carries no etag the agent didn't read
     with the text. The owner's own 412 stays whole."""
     long = "\n\n".join(f"Fact {i}: likes 🧠 " + "🧠" * 60 for i in range(60))
-    monkeypatch.setattr(app.state, "settings", dataclasses.replace(app.state.settings, user_md_chars=len(long)))
+    app.state.settings = dataclasses.replace(app.state.settings, user_md_chars=len(long))
     assert save(owner, long, EMPTY).status_code == 200
     result = assistant.rpc("tools/call", {"name": "user_profile", "arguments": {"operations": ops(("add", TEA)), "etag": EMPTY}}).json()["result"]
     stale = result["content"][0]["text"]
@@ -326,8 +326,8 @@ def test_the_limit_is_a_setting_1375_by_default(monkeypatch):
             Settings.from_env()
 
 
-def test_your_save_over_the_limit_is_too_long_and_nothing_is_written(app, owner, monkeypatch):
-    monkeypatch.setattr(app.state, "settings", dataclasses.replace(app.state.settings, user_md_chars=20))
+def test_your_save_over_the_limit_is_too_long_and_nothing_is_written(app, owner):
+    app.state.settings = dataclasses.replace(app.state.settings, user_md_chars=20)
     r = save(owner, "x" * 21, EMPTY)
     assert r.status_code == 422 and r.json()["error"]["code"] == "too_long" and (r.json()["size"], r.json()["limit"]) == (21, 20)
     assert "21 of 20 characters" in r.json()["error"]["message"]
@@ -408,8 +408,8 @@ def test_a_suggestion_that_would_fail_is_refused_now(owner, assistant, operation
     assert waiting(owner) == []
 
 
-def test_a_suggestion_over_the_limit_is_too_long(app, owner, assistant, monkeypatch):
-    monkeypatch.setattr(app.state, "settings", dataclasses.replace(app.state.settings, user_md_chars=len(WORK) + 5))
+def test_a_suggestion_over_the_limit_is_too_long(app, owner, assistant):
+    app.state.settings = dataclasses.replace(app.state.settings, user_md_chars=len(WORK) + 5)
     save(owner, WORK, EMPTY)
     r = suggest(assistant, ("patch", "a teacher", "a teacher at the school by the lake"))
     assert (r.status_code, r.json()["error"]["code"]) == (422, "too_long") and waiting(owner) == []
@@ -520,10 +520,10 @@ def test_a_reason_or_fact_with_invisible_text_is_refused_and_a_link_isnt(owner, 
     assert suggest(assistant, ("remove", "teacher"), reason="See https://example.org.", facts=["Mail: a@example.org."]).status_code == 201
 
 
-def test_approve_turns_it_stale_when_the_result_no_longer_fits(app, owner, assistant, monkeypatch):
+def test_approve_turns_it_stale_when_the_result_no_longer_fits(app, owner, assistant):
     save(owner, WORK, EMPTY)
     made = suggest(assistant, ("patch", "a teacher", "a head teacher")).json()
-    monkeypatch.setattr(app.state, "settings", dataclasses.replace(app.state.settings, user_md_chars=len(WORK)))
+    app.state.settings = dataclasses.replace(app.state.settings, user_md_chars=len(WORK))
     r = approve(owner, made["id"], user_md.etag(WORK))
     assert r.status_code == 409 and r.json()["suggestion"]["why"] == f"USER.md would be {len(WORK) + 5} of {len(WORK)} characters"
     assert len(versions(owner)) == 1
