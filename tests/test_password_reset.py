@@ -113,16 +113,16 @@ def test_what_a_reset_by_email_needs_is_said_in_settings(session, mail, monkeypa
     assert session.get(STATUS).json()["why"] == "assistant@ is switched off: switch it on in Settings → Channels."
     assert session.patch(f"/ui/api/accounts/{account}", json={"enabled": True}).status_code == 200
     for public_url in ("http://loam.example.org", "http://localhost:8484", None):  # only an https address sends a link
-        monkeypatch.setattr(app.state, "settings", dataclasses.replace(settings, public_url=public_url))
+        app.state.settings = dataclasses.replace(settings, public_url=public_url)  # this test's own app: nothing to restore
         assert session.get(STATUS).json() == {"ready": False, "to": None, "sender": None, "why": password_reset.NO_ADDRESS}
         assert "Set LOAM_PUBLIC_URL to loam’s https address" in password_reset.NO_ADDRESS
 
 
-def test_without_an_https_public_address_no_link_goes_and_the_answer_is_the_same(ready, new_client, mail, monkeypatch, settings, app, conn):
+def test_without_an_https_public_address_no_link_goes_and_the_answer_is_the_same(ready, new_client, mail, settings, app, conn):
     """No LOAM_PUBLIC_URL, or one on plain http (localhost too): a link mailed would open wherever the mail is read."""
     anon = new_client("10.0.0.2")
     for public_url in (None, "http://localhost:8484"):
-        monkeypatch.setattr(app.state, "settings", dataclasses.replace(settings, public_url=public_url))
+        app.state.settings = dataclasses.replace(settings, public_url=public_url)  # this test's own app: nothing to restore
         r = ask(anon)
         assert (r.status_code, r.json()) == (202, {"message": password_reset.SENT})
     assert mail == [] and [row["token_hash"] for row in rows(conn)] == [None, None]

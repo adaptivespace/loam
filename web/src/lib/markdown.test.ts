@@ -26,7 +26,7 @@ describe('passageHtml', () => {
     expect(passageHtml('- [ ] a\n- [x] b')).toBe('<ul>\n<li>[ ] a</li>\n<li>[x] b</li>\n</ul>\n'); // a task list's boxes are text
     expect(passageHtml('- said he, and left')).toBe('<p>- said he, and left</p>\n');
     expect(passageHtml('# Not a heading')).toBe('<p># Not a heading</p>\n');
-    expect(passageHtml('Title\n---\nmore')).toBe('<p>Title</p>\n<p>---<br>more</p>\n'); // a rule's line ends a paragraph, but stays
+    expect(passageHtml('Title\n---\nmore')).toBe('<p>Title<br>---<br>more</p>\n'); // a rule's line is one more line of it
     expect(passageHtml('a | b\n--|--\n1 | 2')).toBe('<p>a | b<br>--|--<br>1 | 2</p>\n');
     expect(passageHtml('    four spaces in')).toBe('<p>    four spaces in</p>\n');
     expect(passageHtml('snake_case_name and ~about~ 5')).toBe('<p>snake_case_name and ~about~ 5</p>\n');
