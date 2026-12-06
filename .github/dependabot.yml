@@ -36,7 +36,8 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    # Node's types follow the Node loam runs on (24, the docker block below), not Node's newest major.
+    # Node's types follow the Node loam runs on (24, the docker block below), not Node's newest major: when loam moves
+    # to a new Node, bump @types/node with it by hand.
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
