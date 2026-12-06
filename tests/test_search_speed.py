@@ -1,7 +1,7 @@
 """Systemwide search's speed: p95 under 150 ms on a production-sized seed, through the owner's route: 5,000 goals with notes (300 of them recurring) and comments, contacts with history, 2,500 Reader articles of 4–64 KB with their highlights, a calendar's events (some recurring)
 and a mailbox's 30 days. An agent with goals `assigned` searches the same seed.
 
-`make test` asserts the median only (under 50 ms; about 15 ms on the dev machine): a loaded machine moves the tail, a
+`make test` asserts the median only (MEDIAN_MS; about 20 ms on the dev machine): a loaded machine moves the tail, a
 slow query plan moves the median too. It prints the p95; the bound on it is asserted with LOAM_SEARCH_BENCH=1, on a
 quiet machine: `LOAM_SEARCH_BENCH=1 uv run pytest -q -s tests/test_search_speed.py`.
 """
@@ -21,7 +21,10 @@ from loam import db, goals
 
 SIZE = {"goals": 5000, "recurring": 300, "comments": 3000, "contacts": 400, "articles": 2500, "highlights": 4000, "events": 3000, "messages": 3000}
 P95_MS = 150  # the bound, asserted with LOAM_SEARCH_BENCH=1
-MEDIAN_MS = 50  # asserted in make test
+# Asserted in make test, beside other workers on whatever machine runs it: about 20 ms on the dev machine, 47–56 ms
+# on GitHub's runners. It moves when every query slows (the full-text index bypassed: about 4x); a scan per hit or a
+# lost prefix index moves only the tail, which the bench (LOAM_SEARCH_BENCH=1, P95_MS) asserts.
+MEDIAN_MS = 100
 
 
 def vocabulary(rng: random.Random, n: int = 4000) -> list[str]:
