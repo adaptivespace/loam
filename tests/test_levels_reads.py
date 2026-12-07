@@ -6,7 +6,8 @@ bundle hands it and is raised at every read, before the answer leaves, never low
 - One test per route family: after the answer, the run's level, read from another connection (committed), is the level
   of what it read. GitHub (`repository`) is tests/test_github_read.py's, memory tests/test_memory.py's.
 - What isn't a read: a contact moment loam places or leaves to you, a status change.
-- A #private goal: every goals route raises a run to `private` where its answer holds one, and only there (the owner, 2026-12-07).
+- A #private goal: every goals route raises a run to `private` where its answer holds one, and only there; what another
+  agent led in leaves #private and deleted goals out (the owner, 2026-12-07).
 - End to end: the write and send rule on what was read, and the curator's run.
 Every name, address and note here is made up."""
 
@@ -402,3 +403,29 @@ def test_a_private_task_in_the_bundle_raises_the_run_and_its_answers_alone_do(ap
     run = run_as(app, owner, orchestrator, keeper)
     assert run.get(f"{API}/goals/{plain['id']}").status_code == 200 and level(conn, run) == (1, "all goals")
 
+
+def test_what_another_agent_led_in_leaves_out_private_and_deleted_goals(app, owner, orchestrator, conn):
+    """The owner's case (2026-12-07): a worker at `private` files #private goals for its persona, which is cleared
+    `private` and reads all goals; the assignments, marked `private`, stay its own when done. They lead nothing in, nor
+    does a marked assignment on a goal deleted since, for `read` (every goal) or a reach: the persona's next run reads an
+    ordinary goal at your goals' level. A marked one on a live, unmarked goal still does."""
+    from loam import goals
+    persona = agent(app, owner, "persona", "read", "write", clearance="private")
+    asked = goal(owner, title="Needs the owner: the budget", assignee_id=persona.id, private=True)
+    gone = goal(owner, title="An old plan", assignee_id=persona.id)
+    plain = goal(owner, title="Book the venue", assignee_id=persona.id)
+    assert owner.post(f"{UI}/goals/{asked['id']}/comments", json={"body_md": "@persona see the figures"}).status_code == 201
+    assert owner.delete(f"{UI}/goals/{gone['id']}").status_code == 204
+    with db.write(conn):  # as the worker's `private` run would have marked them
+        n = conn.execute("UPDATE inbox_item SET level = 2 WHERE agent_id = ? AND goal_id IN (?, ?)",
+                         (persona.id, asked["id"], gone["id"])).rowcount
+        conn.execute("UPDATE inbox_item SET done_at = created_at WHERE agent_id = ?", (persona.id,))
+    assert n == 3  # the assignment and the mention on the #private goal, the deleted goal's assignment
+    for scope in (None, goals.reach(conn, persona.id)):
+        assert goals.led_level(conn, persona.id, scope) == 0
+    run = run_as(app, owner, orchestrator, persona)
+    assert run.get(f"{API}/goals/{plain['id']}").status_code == 200 and level(conn, run) == (1, "all goals")
+    with db.write(conn):
+        conn.execute("UPDATE inbox_item SET level = 2 WHERE agent_id = ? AND goal_id = ?", (persona.id, plain["id"]))
+    for scope in (None, goals.reach(conn, persona.id)):
+        assert goals.led_level(conn, persona.id, scope) == 2

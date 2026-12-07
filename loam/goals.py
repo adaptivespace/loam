@@ -442,19 +442,32 @@ def led_level(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None) -
     goal in `scope` (its reach; None: every goal) that a marked mention shares (a goal's title or notes, a comment, an event
     the goal was linked to by then), that a marked `assigned` item or waiting pick-up names, or that any other marked item
     still open names; done or not. That goal's title and notes aren't marked, so the agent acts at least at that level
-    while it's in reach (agents.led); once it's out (unassigned, deleted), it carries nothing in. 0: nothing."""
+    while it's in reach (agents.led); once it's out (unassigned, deleted), it carries nothing in. 0: nothing.
+
+    A `#private` goal carries nothing in either (the owner, 2026-12-07): its own mark covers its text, since every read
+    that answers it raises the run to `private` (`answered`), and a `private` run writes goal text only into `#private`
+    goals (agents.check_goal_write, while your goals are below `private`)."""
+    scope = _unmarked_live(conn) if scope is None else scope - private_rows(conn)
     named = {}
     for g, level in conn.execute(
             "SELECT goal_id, level FROM inbox_item WHERE agent_id = ? AND level > 0 AND goal_id IS NOT NULL AND (kind = 'assigned' OR done_at IS NULL)"
             " UNION SELECT goal_id, level FROM pickup WHERE agent_id = ? AND level > 0", (agent_id, agent_id)):
         named[inbox.thread_of(g)] = max(named.get(inbox.thread_of(g), 0), level)
-    out = max((level for t, level in named.items() if scope is None or t in scope), default=0)
+    out = max((level for t, level in named.items() if t in scope), default=0)
     marked = [(g, level) for _, g, level in _mentions(conn, "agent_id = ? AND level > 0", (agent_id,)) if level > out]
-    shared = mentioned_on(conn, agent_id, restricted_only=True) if marked and scope is not None else set()
+    shared = mentioned_on(conn, agent_id, restricted_only=True) if marked else set()
     for g, level in marked:
-        if level > out and (scope is None or shared & scope & _thread_rows(conn, g)):
+        if level > out and shared & scope & _thread_rows(conn, g):
             out = level
     return out
+
+
+def _unmarked_live(conn: sqlite3.Connection) -> set[str]:
+    """Every goal row that isn't deleted or `#private`: led_level's scope for an agent that reads every goal.
+
+    staff-engineer: a scan of `goal` per call (about 2 ms at 10k rows, as `visible` hiding is), for an agent with `read`.
+    A query of the named goals alone is the upgrade, if it ever matters."""
+    return {r[0] for r in conn.execute("SELECT id FROM goal WHERE deleted_at IS NULL AND private = 0")}
 
 
 def _thread_rows(conn: sqlite3.Connection, goal_id: str) -> set[str]:
