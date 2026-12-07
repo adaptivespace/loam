@@ -55,6 +55,8 @@
   const reach = $derived(thread?.level ?? (thread?.restricted ? 'restricted' : 'standard'));
   const held = $derived(thread?.level_settled ?? reach);
   const pending = $derived(reach !== held ? reach : null);
+  /** What put it at `held`, in plain words, after its level: " (a reply read your contacts)"; '' when the server says none. */
+  const because = $derived(thread?.level_why ? ` (${thread.level_why})` : '');
   const who = $derived(thread ? answering(thread.messages) : undefined);
   let changes = $state<Record<string, Change[]>>({}); // what each reply's run created or changed, by message id
   let root = $state<HTMLElement>();
@@ -562,7 +564,7 @@
               </form>
             {:else}
               <h2>{thread.title}</h2>
-              <span class="with muted">with @{thread.agent}{#if levelWords(thread, who)}{' · '}<span title={[held !== 'standard' && `This chat holds ${held} data: only agents cleared for it can answer here, and they send only to you.`,
+              <span class="with muted">with @{thread.agent}{#if levelWords(thread, who)}{' · '}<span title={[held !== 'standard' && `This chat holds ${held} data${because}: only agents cleared for it can answer here, and they send only to you.`,
                 pending && `${who ?? 'An agent'} is cleared for ${pending} and is still answering: until that reply ends, only agents cleared for ${pending} can be addressed here.`].filter(Boolean).join(' ')}>{levelWords(thread, who)}</span>{/if}</span>
               <span class="actions">
                 <!-- One button that turns into the other, so the focus stays on it. -->
@@ -662,7 +664,7 @@
         {/if}
         <form class="composer" bind:offsetHeight={composerH} onsubmit={(e) => { e.preventDefault(); void send(); }}>
           {#if pending}<p class="restricted muted">Until {who ? `${who} answers` : 'the reply on its way ends'}, only agents cleared for {pending} can be addressed here. To talk to another, wait, stop that reply, or start a <a href="#/chat/new">new chat</a>.</p>
-          {:else if thread?.restricted}<p class="restricted muted">Only agents cleared for {held} can be addressed here: this chat has {held} data in it. To talk to another, start a <a href="#/chat/new">new chat</a>.</p>{/if}
+          {:else if thread?.restricted}<p class="restricted muted">Only agents cleared for {held} can be addressed here: this chat has {held} data in it{because}. To talk to another, start a <a href="#/chat/new">new chat</a>.</p>{/if}
           {#if thread?.archived_at}<p class="archived muted">Archived. Sending a message brings it back to the list.
             <button type="button" class="btn quiet" onclick={() => void setArchived(false).then(() => box?.focus())}>Unarchive</button></p>{/if}
           {#if problem}<p class="problem" role="alert">{problem}</p>{/if}

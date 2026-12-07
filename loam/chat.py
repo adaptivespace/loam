@@ -19,12 +19,16 @@ next message to it moves that turn after the message, and leaves another agent's
 conversation so far (`context`), another agent's replies in it marked as data.
 
 A conversation is at the highest level (ADR 0066, a rank) any turn in it ran at or any note or item added to it is
-(`level_of`, conversation.level), however that run ended. From then on only an agent cleared for that level
-(`reads_up_to`: its clearance, not what its definition happens to read) can be addressed in it, the conversation's own
-included (`_addressable`, `409 conversation_restricted`, for a message, a hand-off and Retry alike), and that holds while
-a turn on its way may raise it (counted at its run's level or its agent's clearance, `level_of`, `in_flight`). A run
-handed it is at least at its level from its start (`take`). A run of an agent cleared below it never gets the text: a
-turn that was waiting when the conversation rose fails at the bundle fetch (`refuse`).
+(`level_of`, conversation.level), however that run ended, and keeps why: the first thing that put it there, in words
+(`level_and_why`, conversation.level_why: "a reply read your contacts", "you added “Plans”"), which the page shows with
+its level. From then on only an agent cleared for that level (`reads_up_to`: its clearance, not what its definition
+happens to read) can be addressed in it, the conversation's own included (`_addressable`, `409
+conversation_restricted`, for a message, a hand-off and Retry alike), and that holds while a turn on its way may raise
+it (counted at its run's level or its agent's clearance, `level_of`, `in_flight`). A run handed it is at least at its
+level from its start (`take`), and says why with the chat's reason inside (`level_handed`: "the chat it answers
+(private since a reply read your contacts)"), so a 403 level refusal of what it writes names the read that put the chat
+there. A run of an agent cleared below it never gets the text: a turn that was waiting when the conversation rose fails
+at the bundle fetch (`refuse`).
 
 Your messages become memories of the agent you addressed, of it alone (source `chat`, `_turn`, memory.keep),
 at the conversation's level as it is (`so_far`: never a turn's clearance); deleting the chat drops those still
@@ -90,6 +94,7 @@ own token reaches its progress and the files its bundle handed it.
 
 import io
 import json
+import re
 import sqlite3
 import unicodedata
 from collections import Counter
@@ -221,12 +226,12 @@ def waiting(conn: sqlite3.Connection, agent_id: int) -> bool:
     return conn.execute("SELECT 1 FROM chat_message WHERE author_id = ? AND state = 'waiting' LIMIT 1", (agent_id,)).fetchone() is not None
 
 
-def take(conn: sqlite3.Connection, agent_id: int, run_id: int) -> int:
-    """The run takes the agent's oldest waiting turn; its conversation's level (`level_of`, a rank). Inside the run's start
-    (a write transaction)."""
+def take(conn: sqlite3.Connection, agent_id: int, run_id: int) -> tuple[int, str]:
+    """The run takes the agent's oldest waiting turn; its conversation's level and why, as the run says it
+    (`level_handed`). Inside the run's start (a write transaction)."""
     turn = conn.execute("SELECT id, conversation_id FROM chat_message WHERE author_id = ? AND state = 'waiting' ORDER BY id LIMIT 1", (agent_id,)).fetchone()
     conn.execute("UPDATE chat_message SET state = 'starting', run_id = ? WHERE id = ?", (run_id, turn["id"]))
-    return level_of(conn, turn["conversation_id"])
+    return level_handed(conn, turn["conversation_id"])
 
 
 def turn_of(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row | None:
@@ -242,18 +247,51 @@ def level_of(conn: sqlite3.Connection, conversation_id: str, *, in_flight: bool 
     so a hand-off now would only fail then. `so_far`: also a turn on its way at what its run has read so far (its own
     level), which its partial reply you may be reading can hold: what the chat holds now, for your words' memory and the
     badge. The text a run is handed holds no turn on its way, so that asks with neither."""
-    level = conn.execute("SELECT level FROM conversation WHERE id = ?", (conversation_id,)).fetchone()["level"]
+    return level_and_why(conn, conversation_id, in_flight=in_flight, so_far=so_far)[0]
+
+
+def level_and_why(conn: sqlite3.Connection, conversation_id: str, *, in_flight: bool = False, so_far: bool = False) -> tuple[int, str | None]:
+    """`level_of`, and what put the conversation there, in words (`conversation.level_why`, or a run's as `_cause` says
+    it): the first of them at that level. None at `standard`, for a chat raised before reasons were kept, and for a level
+    only a turn's clearance brings (`in_flight`)."""
+    row = conn.execute("SELECT level, level_why FROM conversation WHERE id = ?", (conversation_id,)).fetchone()
+    level, why = row["level"], row["level_why"]
     now = _iso(_now())
-    for t in conn.execute("SELECT m.author_id, r.level, r.status, r.expires_at FROM chat_message m LEFT JOIN agent_run r ON r.id = m.run_id"
-                          " WHERE m.conversation_id = ? AND (m.state IN ('waiting', 'starting', 'working') OR r.level > 0)", (conversation_id,)):
+    for t in conn.execute("SELECT m.author_id, r.level, r.level_why, r.status, r.expires_at FROM chat_message m LEFT JOIN agent_run r ON r.id = m.run_id"
+                          " WHERE m.conversation_id = ? AND (m.state IN ('waiting', 'starting', 'working') OR r.level > 0) ORDER BY m.id", (conversation_id,)):
         going = t["status"] is None or (t["status"] == "running" and t["expires_at"] > now)
-        if not going:
-            level = max(level, t["level"] or 0)
-        elif in_flight:
-            level = max(level, t["level"] or 0, reads_up_to(conn, t["author_id"]))
-        elif so_far:
-            level = max(level, t["level"] or 0)
-    return level
+        if (not going or in_flight or so_far) and (t["level"] or 0) > level:
+            level, why = t["level"], _cause(t["level_why"])
+        if going and in_flight and (cap := reads_up_to(conn, t["author_id"])) > level:
+            level, why = cap, None
+    return level, why
+
+
+ANSWERS = "the chat it answers"  # what raised a run handed its chat (`level_handed`), for agents.taint
+_ANSWERS = re.compile(rf"{re.escape(ANSWERS)} \((?:{'|'.join(levels.LEVELS)}) since (.+)\)", re.S)
+
+
+def level_handed(conn: sqlite3.Connection, conversation_id: str) -> tuple[int, str]:
+    """The level a run handed the conversation is at (`level_of`, asked with neither flag), and why, as the run says it
+    (agent_run.level_why, which a 403 level refusal names): "the chat it answers (private since a reply read your
+    contacts)", the chat's own reason inside; "the chat it answers" alone for a chat raised before reasons were kept."""
+    level, why = level_and_why(conn, conversation_id)
+    return level, f"{ANSWERS} ({levels.LEVELS[level]} since {why})" if why else ANSWERS
+
+
+def _cause(run_why: str | None) -> str | None:
+    """A run's `level_why` as the reason of the chat it raises: "a reply read your contacts". A run whose level came
+    from the chat itself (`level_handed`) gives the chat's reason it carried, never "the chat it answers" again; none
+    for a chat raised before reasons were kept."""
+    if not run_why or run_why == ANSWERS:
+        return None
+    return m[1] if (m := _ANSWERS.fullmatch(run_why)) else f"a reply read {run_why}"
+
+
+def _raise(conn: sqlite3.Connection, conversation_id: str, level: int, why: str | None) -> None:
+    """The conversation is at least at `level` (a rank) from now on, `why` the first thing that put it there, as
+    agents.taint raises a run. Inside a write."""
+    conn.execute("UPDATE conversation SET level = ?, level_why = ? WHERE id = ? AND level < ?", (level, why, conversation_id, level))
 
 
 def fetched(conn: sqlite3.Connection, run_id: int) -> None:
@@ -264,7 +302,8 @@ def fetched(conn: sqlite3.Connection, run_id: int) -> None:
 
 def ended(conn: sqlite3.Connection, run: sqlite3.Row, result: dict) -> None:
     """The run ended: its turn is done with the reply (the summary, from a runner that sends none), or failed with why.
-    The conversation is raised to the run's level. Inside the run's end (a write transaction)."""
+    The conversation is raised to the run's level, saying what the run read (`_cause`). Inside the run's end (a write
+    transaction)."""
     turn = turn_of(conn, run["id"])
     if turn is None:
         return
@@ -274,8 +313,8 @@ def ended(conn: sqlite3.Connection, run: sqlite3.Row, result: dict) -> None:
     else:
         why = result.get("summary") or ("The agent gave no answer" if result["status"] == "ok" else "The run failed")
         conn.execute("UPDATE chat_message SET state = 'failed', error = ? WHERE id = ?", (why, turn["id"]))
-    level = run["level"]  # what the run read (ADR 0066 section 4), never its agent's whole reach
-    conn.execute("UPDATE conversation SET updated_at = ?, level = max(level, ?) WHERE id = ?", (_iso(_now()), level, turn["conversation_id"]))
+    conn.execute("UPDATE conversation SET updated_at = ? WHERE id = ?", (_iso(_now()), turn["conversation_id"]))
+    _raise(conn, turn["conversation_id"], run["level"], _cause(run["level_why"]))  # what the run read, never its agent's whole reach
 
 
 def progress(conn: sqlite3.Connection, run_id: int, partial: str) -> str | None:
@@ -546,7 +585,8 @@ def to_json(conn: sqlite3.Connection, row: sqlite3.Row, names: dict[int, str]) -
     """A conversation as the list shows it: the state of a turn still on its way, an older one too (a hand-off can
     answer before the turn it overtook), else of its newest turn if that failed. `level` is whom it may be addressed to
     (a turn on its way counted at its agent's clearance, `in_flight`); `level_settled` what it holds now (`so_far`), so
-    the page can say a higher `level` is only a reply on its way."""
+    the page can say a higher `level` is only a reply on its way, and `level_why` what put it at `level_settled`
+    ("a reply read your contacts"), null at `standard` or for a chat raised before reasons were kept."""
     turns = conn.execute("SELECT m.state, m.error, r.status AS run_status, r.expires_at AS run_expires, r.summary AS run_summary"
                          " FROM chat_message m LEFT JOIN agent_run r ON r.id = m.run_id WHERE m.conversation_id = ?"
                          " AND (m.state IN ('waiting', 'starting', 'working')"
@@ -557,7 +597,8 @@ def to_json(conn: sqlite3.Connection, row: sqlite3.Row, names: dict[int, str]) -
     turn = next((s for s in states if s in ON_ITS_WAY), states[0] if states else None)
     return {"id": row["id"], "agent_id": row["agent_id"], "agent": names[row["agent_id"]], "title": row["title"],
             "restricted": (level := level_of(conn, row["id"], in_flight=True)) > 0, "level": levels.LEVELS[level],
-            "level_settled": levels.LEVELS[level_of(conn, row["id"], so_far=True)], "turn": None if turn == "done" else turn,
+            "level_settled": levels.LEVELS[(settled := level_and_why(conn, row["id"], so_far=True))[0]], "level_why": settled[1],
+            "turn": None if turn == "done" else turn,
             "anchor": anchor_json(conn, row["id"]), "archived_at": row["archived_at"], "group_id": row["group_id"],
             "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
@@ -611,17 +652,19 @@ def _addressable(conn: sqlite3.Connection, agent_id: int, tz: ZoneInfo, conversa
     return agent
 
 
-def _readable(conn: sqlite3.Connection, agent_id: int, added: Iterable[NoteCopy | ItemCopy | Anchor]) -> int:
+def _readable(conn: sqlite3.Connection, agent_id: int, added: Iterable[NoteCopy | ItemCopy | Anchor]) -> tuple[int, str | None]:
     """Each note you added, and the note a chat's passage is of, must be one the agent the message is for may read
     (notes.readable), or the message is refused: `409 note_not_readable`, nothing sent; and each other item one it
     reads by its read routes' rule (chat_items.reaches), or `409 item_not_readable`. The highest level among them
-    (a rank, ADR 0066): a note's vault's (`private` for a #private one), or what chat_items.level says of an item."""
-    private = 0
+    (a rank, ADR 0066): a note's vault's (`private` for a #private one), or what chat_items.level says of an item; and
+    the first at it, in words, for the conversation's `level_why` ("you added “Plans”"), None at `standard`."""
+    level, cause = 0, None
     for n in added:
         if isinstance(n, ItemCopy):
             if not chat_items.reaches(conn, agent_id, n.kind, n.ref):
                 raise ApiError(409, "item_not_readable", chat_items.refusal(conn, agent_id, n.kind, n.title))
-            private = max(private, chat_items.level(conn, agent_id, n.kind, n.ref))
+            if (at := chat_items.level(conn, agent_id, n.kind, n.ref)) > level:
+                level, cause = at, f"you added “{n.title}”"
             continue
         found = agents.vault(conn, n.vault_id)
         if (item := notes.readable(conn, agent_id, n.vault_id, n.path)) is None:
@@ -637,8 +680,9 @@ def _readable(conn: sqlite3.Connection, agent_id: int, added: Iterable[NoteCopy 
             else:
                 why = f"{name} can't read “{n.title}”: it's in a folder no agent may read, or no longer in the vault"
             raise ApiError(409, "note_not_readable", why)
-        private = max(private, levels.rank("private" if item["private"] else agents.vault_level_of(found)))
-    return private
+        if (at := levels.rank("private" if item["private"] else agents.vault_level_of(found))) > level:
+            level, cause = at, f"you asked about “{n.title}”" if isinstance(n, Anchor) else f"you added “{n.title}”"
+    return level, cause
 
 
 def _used(conn: sqlite3.Connection, conversation_id: str) -> int:
@@ -657,8 +701,7 @@ def _turn(conn: sqlite3.Connection, conversation: sqlite3.Row, agent_id: int, te
     conversation as the text is, so whatever restricts one restricts the other: they're judged together where a run is
     handed them (loam.runs.render). `copies` are the notes and other items you added, each staged with
     what it's a copy of; a private one restricts the conversation here, before your words' memory is kept."""
-    if added := _readable(conn, agent_id, [n for _, n in copies]):
-        conn.execute("UPDATE conversation SET level = max(level, ?) WHERE id = ?", (added, conversation["id"]))
+    _raise(conn, conversation["id"], *_readable(conn, agent_id, [n for _, n in copies]))
     level = level_of(conn, conversation["id"], so_far=True)  # before the delete: that turn's level counts
     # The id first, while the turn deleted below still counts: above it even with the clock set back, so it's never reused.
     mine = _next_id(conn, conversation["id"])
@@ -698,10 +741,10 @@ def create(conn: sqlite3.Connection, agent_id: int, text: str, tz: ZoneInfo, fil
         if group_id is not None:
             _group(conn, group_id)
         _addressable(conn, agent_id, tz, None, built=built)
-        private = _readable(conn, agent_id, [anchor]) if anchor is not None else 0  # 409 before anything is stored
+        level, why = _readable(conn, agent_id, [anchor]) if anchor is not None else (0, None)  # 409 before anything is stored
         conversation_id = goals.new_ulid()
-        conn.execute("INSERT INTO conversation (id, agent_id, title, level, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (conversation_id, agent_id, title_of(text), private, group_id, now, now))
+        conn.execute("INSERT INTO conversation (id, agent_id, title, level, level_why, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (conversation_id, agent_id, title_of(text), level, why, group_id, now, now))
         if anchor is not None:
             conn.execute("INSERT INTO chat_anchor (conversation_id, vault_id, path, range_from, range_to, passage, etag) VALUES (?, ?, ?, ?, ?, ?, ?)",
                          (conversation_id, anchor.vault_id, anchor.path, anchor.range_from, anchor.range_to, anchor.passage, anchor.etag))
@@ -746,8 +789,8 @@ def retry(conn: sqlite3.Connection, message_id: str, tz: ZoneInfo, *, built: fro
         if _effective(row, _iso(_now()))[0] != "failed" or newest != row["id"]:
             raise ApiError(409, "not_retryable", "Only the newest reply, once it has failed, can be tried again")
         _addressable(conn, row["author_id"], tz, _get(conn, row["conversation_id"]), built=built)
-        if level := level_of(conn, row["conversation_id"]):  # the failed turn goes, and with it perhaps the only row that says so
-            conn.execute("UPDATE conversation SET level = max(level, ?) WHERE id = ?", (level, row["conversation_id"]))
+        # the failed turn goes, and with it perhaps the only row that says so, and why
+        _raise(conn, row["conversation_id"], *level_and_why(conn, row["conversation_id"]))
         again = goals.ulid_after(newest)  # before the delete, as in _turn: above the id it replaces, which is never reused
         now = _iso(_now())
         conn.execute("DELETE FROM chat_message WHERE id = ?", (row["id"],))

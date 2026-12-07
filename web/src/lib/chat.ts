@@ -38,6 +38,8 @@ export type Conversation = {
   level?: SourceLevel;
   /** What it holds now (`so_far`): a turn on its way counts at what its run has read so far. */
   level_settled?: SourceLevel;
+  /** What put it at `level_settled`, in plain words ("a reply read your contacts"); null at standard or unknown. */
+  level_why?: string | null;
   /** The passage of a note it's about, or null. */
   anchor?: Anchor | null;
   /** When you archived it, or null: in the list. */
