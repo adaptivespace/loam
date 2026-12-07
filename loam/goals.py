@@ -1677,7 +1677,9 @@ def list_goals(
     if parent_id is not None:
         if inbox.thread_of(parent_id) in hidden(conn, getattr(request.state, "principal", agents.OWNER_ID)):
             raise NotFound(f"Goal {parent_id} not found")  # #private, below what it reads: as an unknown one
-        return page([r for r in children(conn, parent_id, today) if within(scope, r)])
+        kids = [r for r in children(conn, parent_id, today) if within(scope, r)]
+        answered(request, conn, [parent_id])  # found: even with no children, it says the goal is there
+        return page(kids)
     who = _assigned_to(conn, assignee, assignee_id)
     if not (horizon or from_ or to):
         if not (q or open_ or tag or who is not None):
@@ -1788,6 +1790,7 @@ def goal_history(conn: Conn, request: Request, today: Today, scope: Scope, goal_
     """The goal's family: what it was planned again from and every copy planned from any of them, newest first; only
     those the caller reads (a `#private` copy is hidden as the goal is)."""
     readable(conn, scope, goal_id)
+    answered(request, conn, [goal_id])  # found: even with no live copies (a series has none), it says the goal is there
     return {"goals": answered_goals(request, conn, serialize(conn, [g for g in history(conn, goal_id) if within(scope, g)], today, scope))}
 
 
@@ -1817,6 +1820,7 @@ def _marker_and_ceiling(request: Request, conn: sqlite3.Connection, principal: i
 
     thread, current = inbox.thread_of(goal_id), find(conn, goal_id)
     if marker is False and current.get("private", 1):
+        answered(request, conn, [goal_id])  # either refusal below says it's #private
         if principal != agents.OWNER_ID:
             raise ApiError(403, "level", "This goal is #private: only your owner removes that. Nothing was written")
         parent = current["parent_id"] and conn.execute("SELECT private FROM goal WHERE id = ?", (current["parent_id"],)).fetchone()
@@ -1878,10 +1882,10 @@ def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goa
             agents.check_goal_write(conn, principal, changes["parent_id"], getattr(request.state, "in_run", None))
     current = find(conn, goal_id)  # the assignee before this write decides who may close or reassign it
     if "done_date" in changes and _iso(changes["done_date"]) != current["done_date"]:
-        agents.check_assignee(conn, principal, current["assignee_id"], "mark it done or reopen it")
+        _check_assignee(request, conn, principal, goal_id, current["assignee_id"], "mark it done or reopen it")
     changes |= _assignment(conn, principal, changes)  # takes out assignee / assignee_id
     if changes.get("assignee_id", current["assignee_id"]) != current["assignee_id"]:
-        agents.check_assignee(conn, principal, current["assignee_id"], "hand it back or reassign it")
+        _check_assignee(request, conn, principal, goal_id, current["assignee_id"], "hand it back or reassign it")
         _check_assignee_clearance(conn, goal_id, changes["assignee_id"], marker or under or None)
     for hook in BEFORE_CHANGE:
         hook(request, conn, principal, goal_id, changes)
@@ -1902,6 +1906,14 @@ def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goa
         _picked_up(request, conn, principal, depth, goal_id, goal, reopened=bool(before["done_date"]) and not goal["done_date"])
         run_changes.record(conn, request, "goal", inbox.thread_of(goal["id"]))
     return _written(request, conn, to_json(conn, goal, today))
+
+
+def _check_assignee(request: Request, conn: sqlite3.Connection, principal: int, goal_id: str, assignee_id: int | None,
+                    doing: str) -> None:
+    """agents.check_assignee, its refusal (which names the assignee) `answered` first."""
+    if not agents.assignees(principal, assignee_id):
+        answered(request, conn, [goal_id])
+    agents.check_assignee(conn, principal, assignee_id, doing)
 
 
 def _picked_up(request: Request, conn: sqlite3.Connection, principal: int, depth: int, goal_id: str, goal: dict, *,

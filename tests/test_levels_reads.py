@@ -344,31 +344,36 @@ def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private
     """Every route the table classifies `goals`, `search` or `bundle`, called for a run of an agent cleared `private`,
     once on the #private goal (its ids, its comment's and file's, a search that finds it) and once on an ordinary goal,
     the run put back at `standard` before each call: an answer that names any of the #private goal raises it to
-    `private`, and one that names none of it doesn't, though the #private goal is there. A goals route that hands one
-    out without raising its run fails here, and so does one this walk doesn't call. The time-block calendar is
-    `private`, so a block of the #private goal is written and answered."""
+    `private`, and one that names none of it doesn't, though the #private goal is there. An empty answer, or a refusal
+    other than the `404` an unknown id gets, says the goal is there: it answers the goal too (a #private leaf's
+    children, a #private series' history, `403 not_assignee` naming its assignee). A goals route that hands one out
+    without raising its run fails here, and so does one this walk doesn't call. The time-block calendar is `private`,
+    so a block of the #private goal is written and answered."""
     s = cal["source"]
     assert owner.patch(f"{INT}/{cal['id']}/sources/{s['id']}", json={"time_block": True, "level": "private", "code": owner.code()}).status_code == 200
     keeper = agent(app, owner, "keeper", "read", "write", "calendar", clearance="private")
+    helper = agent(app, owner, "helper", "assigned", "write", clearance="private")
     plain = goal(owner, title="Book the venue", tags=["offsite"])
     plain |= {"comment": owner.post(f"{UI}/goals/{plain['id']}/comments", json={"body_md": "The venue holds the date"}).json()["id"],
               "attachment": owner.post(f"{UI}/goals/{plain['id']}/attachments", files={"file": ("venue.txt", b"Venue", "text/plain")}).json()["id"]}
     run = run_as(app, owner, orchestrator, keeper)
     named_ids = (secret["id"], secret["sub"], secret["comment"], secret["attachment"])
-    called, wrong = set(), []
+    called, wrong, on_secret = set(), [], False
 
-    def call(method: str, template: str, ids: dict, **kw):
+    def call(method: str, template: str, ids: dict, held: bool = False, **kw):
         with db.write(conn):
             conn.execute("UPDATE agent_run SET level = 0, level_why = NULL WHERE id = ?", (run.run_id,))
         r = run.request(method, API + re.sub(r"\{(\w+)\}", lambda m: ids[m[1]], template), **kw)
         text = r.text + r.headers.get("content-disposition", "")
-        named = any(leak in text for leak in LEAKS) or (r.status_code < 300 and any(i in text for i in named_ids))
+        named = held or any(leak in text for leak in LEAKS) or (r.status_code < 300 and any(i in text for i in named_ids)) \
+            or (on_secret and r.status_code >= 400 and r.status_code != 404)  # a refusal an unknown id wouldn't get
         if named != (level(conn, run)[0] == 2):
             wrong.append(f"{method} {template} {ids['goal_id'][-4:]}: {r.status_code}, named {named}, at {level(conn, run)} {r.text[:120]}")
         called.add((method, template))
         return r
 
     for g, q in ((plain, "venue"), (secret, "Zebra")):
+        on_secret = g is secret
         ids = {"goal_id": g["id"], "attachment_id": g["attachment"], "comment_id": g["comment"], "run_id": str(run.run_id)}
         for method, template in sorted(GOAL_READS):
             if method == "GET":
@@ -386,6 +391,14 @@ def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private
         call("DELETE", "/attachments/{attachment_id}", ids)
         call("DELETE", "/goals/{goal_id}", ids)
         call("POST", "/goals/{goal_id}/restore", ids)
+    leaf = goal(owner, title="Zebra: the follow-up", private=True)
+    call("GET", "/goals", {"goal_id": leaf["id"]}, held=True, params={"parent_id": leaf["id"]})  # no children: still there
+    series = goal(owner, title="Zebra: the weekly check", private=True, recur={"freq": "weekly"})
+    call("GET", "/goals/{goal_id}/history", {"goal_id": series["id"]}, held=True)
+    theirs = {"goal_id": goal(owner, title="Zebra: the helper's call", private=True, assignee_id=helper.id)["id"]}
+    for change in ({"done_date": "2026-10-20"}, {"assignee_id": None}):
+        assert error(call("PATCH", "/goals/{goal_id}", theirs, json=change)) == (403, "not_assignee"), change
+    assert error(call("PATCH", "/goals/{goal_id}", theirs, json={"private": False})) == (403, "level")  # "This goal is #private"
     assert wrong == []
     assert GOAL_READS - called == set(), "a goals route this walk doesn't call"
 
