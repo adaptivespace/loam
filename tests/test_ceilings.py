@@ -216,6 +216,21 @@ def test_no_agent_route_names_a_private_goal_to_a_run_whose_ceiling_is_restricte
     assert len(walk(run, secret, run.run_id)) > 5  # the walk finds it where it may be read
 
 
+def test_a_body_refused_before_its_goal_is_looked_up_says_nothing_of_a_private_goal_it_cant_see(app, owner, orchestrator, conn, secret):
+    """A blank or null title and a file not sent as a form are refused before the route looks its goal up: `422` for the
+    #private goal's id as for any other, for a run cleared `restricted` and a run under a `restricted` ceiling, and
+    neither run raised for it (goals.REFUSALS raises only for a goal the caller sees)."""
+    walker = agent(app, owner, "walker", "read", "write")  # restricted
+    keeper = agent(app, owner, "keeper", "read", "write", "contacts")  # private, under the task's ceiling
+    task_with_ceiling(owner, keeper, "restricted")
+    for who in (walker, keeper):
+        run = run_as(app, owner, orchestrator, who)
+        for r in (run.patch(f"{API}/goals/{secret['id']}", json={"title": " "}), run.patch(f"{API}/goals/{secret['id']}", json={"title": None}),
+                  run.post(f"{API}/goals/{secret['id']}/attachments", json={"name": "x.txt"})):
+            assert error(r) == (422, "invalid") and SECRET not in r.text, r.text
+        assert level(conn, run) == 1, who.id  # all goals, nothing more
+
+
 # --- #private notes --------------------------------------------------------------------------------------------------
 
 

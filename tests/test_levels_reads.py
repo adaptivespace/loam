@@ -25,7 +25,7 @@ from test_gateway import ME, account, allow, fake, grant, send  # noqa: F401  (f
 from test_mcp import API, bearer, goal, orchestrator, run_as, setup  # noqa: F401  (fixtures)
 from test_notes import RESULTING, connect
 from test_runs import conn  # noqa: F401  (fixture)
-from loam import db, levels, mcp, tokens
+from loam import db, inbox, levels, mcp, tokens
 
 UI, INT, AGENTS = "/ui/api", "/ui/api/integrations", "/ui/api/agents"
 
@@ -354,6 +354,7 @@ def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private
     assert owner.patch(f"{INT}/{cal['id']}/sources/{s['id']}", json={"time_block": True, "level": "private", "code": owner.code()}).status_code == 200
     keeper = agent(app, owner, "keeper", "read", "write", "calendar", clearance="private")
     helper = agent(app, owner, "helper", "assigned", "write", clearance="private")
+    low = agent(app, owner, "low", "assigned", "write", clearance="restricted")
     plain = goal(owner, title="Book the venue", tags=["offsite"])
     plain |= {"comment": owner.post(f"{UI}/goals/{plain['id']}/comments", json={"body_md": "The venue holds the date"}).json()["id"],
               "attachment": owner.post(f"{UI}/goals/{plain['id']}/attachments", files={"file": ("venue.txt", b"Venue", "text/plain")}).json()["id"]}
@@ -411,6 +412,17 @@ def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private
     assert call("PATCH", "/comments/{comment_id}", ids, json={"body_md": "x"}).status_code == 403
     taken = call("POST", "/goals/{goal_id}/attachments", ids, files={"file": ("x.txt", b"x", "text/plain")}, data={"id": plain["attachment"]})
     assert error(taken) == (409, "id_taken"), taken.text
+    deepest = secret["id"]  # a #private parent named in a body: a refusal past its 404 says what it can't take
+    for depth in range(3):
+        deepest = owner.post(f"{UI}/goals", json={"title": f"Zebra: step {depth + 1}", "parent_id": deepest}).json()["id"]
+    plain_ids, root = {"goal_id": plain["id"]}, inbox.thread_of(series["id"])  # the series by its first row's id
+    for method, template, ids, body in (
+            ("POST", "/goals", {"goal_id": root}, {"title": "x", "parent_id": root}),  # a repeating goal's subgoal
+            ("POST", "/goals", {"goal_id": deepest}, {"title": "x", "parent_id": deepest}),  # too deep
+            ("POST", "/goals", {"goal_id": secret["id"]}, {"title": "x", "parent_id": secret["id"], "assignee_id": low.id}),  # low's clearance
+            ("PATCH", "/goals/{goal_id}", plain_ids, {"parent_id": root}),
+            ("POST", "/goals/{goal_id}/move", plain_ids, {"parent_id": root})):
+        assert call(method, template, ids, json=body).status_code == 422, (method, body)
     # an unknown id's 404 raises nothing
     assert error(call("PATCH", "/goals/{goal_id}", {"goal_id": "01JQZ0V3K6Y8J2M4N5P6Q7R8S9"}, json={"title": "x"})) == (404, "not_found")
     assert wrong == []
