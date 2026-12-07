@@ -108,7 +108,11 @@ class CommentPatch(BaseModel):
 
 
 def _written(request: Request, conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
-    return written(request, to_json(row, agents.names(conn)), modified_at=row["edited_at"] or row["created_at"])
+    """What a comment write answers (http.written); the comment in full is its goal's (goals.answered)."""
+    out = written(request, full := to_json(row, agents.names(conn)), modified_at=row["edited_at"] or row["created_at"])
+    if out is full:
+        goals.answered(request, conn, [row["goal_id"]])
+    return out
 
 
 def _text(body: str) -> str:
@@ -192,6 +196,7 @@ def get_comments(request: Request, conn: Conn, principal: Principal, scope: goal
         goals.readable(conn, scope, goal_id)
     names = agents.names(conn)
     rows = given(conn, principal, getattr(request.state, "in_run", None), list_for(conn, goal_id))
+    goals.answered(request, conn, [goal_id])  # its comments, and how many: a #private goal's
     return fill(rows, offset, len(rows), lambda page, after: {"comments": [to_json(r, names) for r in page], "total": len(rows),
                                                               "next_offset": after}, budget(request))
 

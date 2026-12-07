@@ -6,6 +6,7 @@ bundle hands it and is raised at every read, before the answer leaves, never low
 - One test per route family: after the answer, the run's level, read from another connection (committed), is the level
   of what it read. GitHub (`repository`) is tests/test_github_read.py's, memory tests/test_memory.py's.
 - What isn't a read: a contact moment loam places or leaves to you, a status change.
+- A #private goal: every goals route raises a run to `private` where its answer holds one, and only there (the owner, 2026-12-07).
 - End to end: the write and send rule on what was read, and the curator's run.
 Every name, address and note here is made up."""
 
@@ -17,6 +18,7 @@ import pytest
 from conftest import cleared
 from fake_vault import VaultRemote
 from test_caldav import cal, remote  # noqa: F401  (fixtures: a CalDAV calendar, restricted as every new one starts)
+from test_ceilings import LEAKS, secret  # noqa: F401  (fixture: a #private goal with a subgoal, a comment, a file and a tag)
 from test_event_mentions import new_event
 from test_gateway import ME, account, allow, fake, grant, send  # noqa: F401  (fake: the in-memory channel, a fixture)
 from test_mcp import API, bearer, goal, orchestrator, run_as, setup  # noqa: F401  (fixtures)
@@ -328,3 +330,75 @@ def test_the_curator_reads_restricted_notes_logs_moments_writes_marks_done_and_s
     [item] = run.get(f"{API}/inbox").json()["items"]
     assert run.post(f"{API}/inbox/{item['id']}/done").status_code == 200
     assert level(conn, run) == (1, "Work, a restricted vault")
+
+
+# --- a #private goal: the run raised where an answer holds one, and only there (the owner, 2026-12-07) ----------------------
+
+
+GOAL_READS = {k for k, read in tokens.READS.items() if read in ("goals", "search", "bundle")}
+
+
+def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private_goal_and_only_there(app, owner, orchestrator, conn, cal,
+                                                                                                     secret):
+    """Every route the table classifies `goals`, `search` or `bundle`, called for a run of an agent cleared `private`,
+    once on the #private goal (its ids, its comment's and file's, a search that finds it) and once on an ordinary goal,
+    the run put back at `standard` before each call: an answer that names any of the #private goal raises it to
+    `private`, and one that names none of it doesn't, though the #private goal is there. A goals route that hands one
+    out without raising its run fails here, and so does one this walk doesn't call. The time-block calendar is
+    `private`, so a block of the #private goal is written and answered."""
+    s = cal["source"]
+    assert owner.patch(f"{INT}/{cal['id']}/sources/{s['id']}", json={"time_block": True, "level": "private", "code": owner.code()}).status_code == 200
+    keeper = agent(app, owner, "keeper", "read", "write", "calendar", clearance="private")
+    plain = goal(owner, title="Book the venue", tags=["offsite"])
+    plain |= {"comment": owner.post(f"{UI}/goals/{plain['id']}/comments", json={"body_md": "The venue holds the date"}).json()["id"],
+              "attachment": owner.post(f"{UI}/goals/{plain['id']}/attachments", files={"file": ("venue.txt", b"Venue", "text/plain")}).json()["id"]}
+    run = run_as(app, owner, orchestrator, keeper)
+    named_ids = (secret["id"], secret["sub"], secret["comment"], secret["attachment"])
+    called, wrong = set(), []
+
+    def call(method: str, template: str, ids: dict, **kw):
+        with db.write(conn):
+            conn.execute("UPDATE agent_run SET level = 0, level_why = NULL WHERE id = ?", (run.run_id,))
+        r = run.request(method, API + re.sub(r"\{(\w+)\}", lambda m: ids[m[1]], template), **kw)
+        text = r.text + r.headers.get("content-disposition", "")
+        named = any(leak in text for leak in LEAKS) or (r.status_code < 300 and any(i in text for i in named_ids))
+        if named != (level(conn, run)[0] == 2):
+            wrong.append(f"{method} {template} {ids['goal_id'][-4:]}: {r.status_code}, named {named}, at {level(conn, run)} {r.text[:120]}")
+        called.add((method, template))
+        return r
+
+    for g, q in ((plain, "venue"), (secret, "Zebra")):
+        ids = {"goal_id": g["id"], "attachment_id": g["attachment"], "comment_id": g["comment"], "run_id": str(run.run_id)}
+        for method, template in sorted(GOAL_READS):
+            if method == "GET":
+                call(method, template, ids, params={"q": q})
+        call("POST", "/goals", ids, json={"title": f"{q}: call ahead", "parent_id": g["id"]})
+        call("PATCH", "/goals/{goal_id}", ids, json={"notes_md": f"{q}: confirmed"})
+        call("POST", "/goals/{goal_id}/move", ids, json={"horizon": "day", "date": "2026-10-21"})
+        call("POST", "/goals/{goal_id}/plan-again", ids, json={"horizon": "day", "date": "2026-10-22"})
+        call("POST", "/goals/{goal_id}/block", ids)
+        file = call("POST", "/goals/{goal_id}/attachments", ids, files={"file": (f"{q}.txt", b"x", "text/plain")}).json()
+        comment = call("POST", "/goals/{goal_id}/comments", ids, json={"body_md": f"{q}: noted"}).json()
+        ids |= {"comment_id": comment["id"], "attachment_id": file["id"]}
+        call("PATCH", "/comments/{comment_id}", ids, json={"body_md": f"{q}: noted again"})
+        call("DELETE", "/comments/{comment_id}", ids)
+        call("DELETE", "/attachments/{attachment_id}", ids)
+        call("DELETE", "/goals/{goal_id}", ids)
+        call("POST", "/goals/{goal_id}/restore", ids)
+    assert wrong == []
+    assert GOAL_READS - called == set(), "a goals route this walk doesn't call"
+
+
+def test_a_private_task_in_the_bundle_raises_the_run_and_its_answers_alone_do(app, owner, orchestrator, conn):
+    """The bundle hands a #private task: `private` ("a #private goal"). The agent's next run reads an ordinary goal at
+    your goals' level, though the #private task is still its own."""
+    keeper = agent(app, owner, "keeper", "read", "write", clearance="private")
+    goal(owner, title="Zebra clinic appointment", assignee_id=keeper.id, private=True)
+    plain = goal(owner, title="Book the venue")
+    run = run_as(app, owner, orchestrator, keeper)
+    assert "Zebra clinic" in run.get(f"{API}/runs/{run.run_id}/bundle").text and level(conn, run) == (2, "a #private goal")
+    run.post(f"{API}/runs/{run.run_id}/end", json={"status": "ok"})
+    owner.post(f"{AGENTS}/{keeper.id}/run-now")
+    run = run_as(app, owner, orchestrator, keeper)
+    assert run.get(f"{API}/goals/{plain['id']}").status_code == 200 and level(conn, run) == (1, "all goals")
+

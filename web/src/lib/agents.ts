@@ -46,13 +46,13 @@ export function ceilingNote(agent: string, clearance: SourceLevel, ceiling: Sour
   return `Its runs read up to ${reads}${ceiling !== null && reads === clearance ? ` (${agent}'s clearance is ${clearance}, at or below the ceiling)` : ''}${hidden}.`;
 }
 /** What the agent page says, beside its clearance, of an agent cleared `private` that reads all goals
- *  (loam.goals.visible): while any goal is #private, a run of it that reads goals reads that one too, and is private.
+ *  (loam.goals.visible): a run of it whose answer holds a #private goal is private (loam.goals.answered).
  *  With `vaults` (its vault grants, loam.notes.saw): a run that's handed a #private note (read, listed,
  *  found, or a link that reaches it) is private too. "" for any other. */
 export function privateGoalsNote(clearance: SourceLevel, reads: AgentForm['reads'], vaults = 0): string {
   if (clearance !== 'private') return '';
   if (reads === 'read')
-    return `Once a goal is marked #private, this agent's runs that touch goals${vaults ? ', or are handed a #private note,' : ''} are private: give its report tasks a restricted ceiling.`;
+    return `This agent's runs that read a #private goal${vaults ? ', or are handed a #private note,' : ''} are private: give its report tasks a restricted ceiling.`;
   return vaults ? "This agent's runs that are handed a #private note (read, listed, found or linked to) are private: give its report tasks a restricted ceiling." : '';
 }
 /** A vault as a grant is judged against (GET /vaults, your session: every vault, `level` the most a grant may be,

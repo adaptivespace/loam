@@ -216,7 +216,9 @@ def authenticate(conn: sqlite3.Connection, token: str) -> tuple[Kind, sqlite3.Ro
 # reads. tests/test_levels_reads.py walks the app and fails on a route missing here, or one here the app hasn't.
 # - OWN_READS: the answer is one of loam's own sources, so the gate raises the run to it before the route runs
 #   (`_level_the_read`): `goals` (all goals with `read`, else your share at standard; either way the highest mark another
-#   agent led into its reach, agents.taint_reading), `contacts`, `reading` (your library and its Desk), `profile`.
+#   agent led into its reach, agents.taint_reading), `contacts`, `reading` (your library and its Desk), `profile`. A
+#   #private goal is no source of its own: each goals route raises the run to `private` where its answer holds one
+#   (loam.goals.answered), as search and the bundle do.
 # - `clearance`: it reads across sources: the run goes to its agent's clearance, as a route missing here does.
 # - ITEM_READS: the route raises the run where it resolves what it reads, to that item's level, before it answers.
 # - `nothing`: it reads nothing levelled (who it is, its own run's progress and end, a send or a GitHub action, whose
@@ -228,7 +230,8 @@ ITEM_READS = {"vault": "loam.notes.access: the vault's level", "account": "loam.
               "repository": "loam.github_read._raise: GitHub's answer now", "calendar": "loam.integrations.api: each event's calendar",
               "marks": "loam.inbox, loam.comments.given: each item's mark, and a message's account",
               "memory": "loam.memory._given, _hand_over: each memory's mark, the profile's for the shared view",
-              "search": "loam.search: each hit's source, and goals as the gate does", "bundle": "loam.runs.render: its tasks' goal text (the gate), its chat",
+              "search": "loam.search: each hit's source, a #private goal's, and goals as the gate does",
+              "bundle": "loam.runs.render: its tasks' goal text (the gate), a #private task, its chat",
               "moment": "loam.contacts.post_moment: only the 409 that hands the agent the candidates to pick from"}
 READS: dict[tuple[str, str], Read] = {
     ("GET", "/me"): "nothing", ("GET", "/openapi.json"): "nothing", ("GET", "/tags"): "goals",
@@ -330,12 +333,6 @@ def _level_the_read(request: Request, row: sqlite3.Row, path: str) -> None:
         if read in ("goals", "search", "bundle"):
             agents.taint_reading(conn, agent_id, run_id)  # the highest mark led into its reach
         own = request.state.own_levels
-        if read == "goals" and row["clearance"] == "private":  # it sees #private goals: one among those it reads raises it
-            from loam import goals  # loam.goals imports what this module does
-
-            marked, seen = goals.private_rows(conn), goals.visible(conn, agent_id, scopes)
-            if marked and (seen is None or seen & marked):
-                agents.taint(conn, run_id, levels.rank("private"), "a #private goal")
         if read == "goals" and "read" in scopes:
             agents.taint(conn, run_id, levels.rank(own["goals"]), "all goals")
         elif read == "contacts" and "contacts" in scopes:

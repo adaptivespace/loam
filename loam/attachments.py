@@ -308,6 +308,7 @@ def get_attachments(conn: Conn, request: Request, scope: goals.Scope, goal_id: s
     if scope is not None:  # an agent with goals `assigned`: only on a goal in its reach
         goals.readable(conn, scope, goal_id)
     names, rows = agents.names(conn), list_for(conn, goal_id)
+    goals.answered(request, conn, [goal_id])  # its files' names, and how many: a #private goal's
     return fill(rows, offset, len(rows), lambda page, after: {"attachments": [to_json(r, names) for r in page], "total": len(rows),
                                                               "next_offset": after}, budget(request))
 
@@ -346,17 +347,21 @@ async def post_attachment(conn: Conn, principal: Principal, goal_id: str, reques
     finally:
         await form.close()
     response.status_code = 201 if created else 200
-    return written(request, to_json(row, agents.names(conn)), modified_at=row["created_at"])
+    out = written(request, full := to_json(row, agents.names(conn)), modified_at=row["created_at"])
+    if out is full:
+        await run_in_threadpool(goals.answered, request, conn, [goal_id])
+    return out
 
 
 @router.get("/attachments/{attachment_id}")
-def download(conn: Conn, scope: goals.Scope, attachment_id: str) -> FileResponse:
+def download(conn: Conn, request: Request, scope: goals.Scope, attachment_id: str) -> FileResponse:
     row = get(conn, attachment_id)
     if scope is not None:
         try:
             goals.readable(conn, scope, row["goal_id"])
         except NotFound:
             raise NotFound("No such attachment") from None  # as one that doesn't exist
+    goals.answered(request, conn, [row["goal_id"]])
     return send(conn, row)
 
 
