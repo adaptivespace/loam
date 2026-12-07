@@ -28,7 +28,7 @@
     "@lezer/markdown": "^1.8.2",
     "dompurify": "^3.5.0",
     "marked": "^18.3.0",
-    "node-diff3": "3.2.1"
+    "node-diff3": "4.0.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
