@@ -8,7 +8,8 @@ import { createGoal, ends, writeHeaders } from './helpers';
 // - reader-add: its highlights at the article's end, and Add to knowledge with why it matters;
 // - notes-select: a note, a passage of it selected, and its menu's Ask an agent;
 // - notes-agent: the panel beside the note, a question about the passage and the agent's proposed change.
-// Only with README_SHOTS=<folder>, and only this file, as the folder's path may match every spec's:
+// Only with README_SHOTS=<folder>. Name the file in full: a bare "readme-shots" also matches every spec under a
+// worktree whose path holds it.
 //   cd web && README_SHOTS=../docs/readme npx playwright test e2e/readme-shots.spec.ts --workers=1
 // The clock is pinned to a Wednesday in March, so the board's titles and dates stay the same from one run to the next.
 // The notes and the Reader's curator use server.py's Passages.git, as passage.spec.ts does; the agent's run is stubbed
@@ -44,11 +45,11 @@ async function notes(page: Page, playwright: { request: { newContext: (o: object
 
 async function connect(page: Page, playwright: { request: { newContext: (o: object) => Promise<APIRequestContext> } }, baseURL: string | undefined): Promise<Setup> {
   const headers = await writeHeaders(page);
-  const made = await page.request.post('/ui/api/integrations', { headers, data: { code: await freshCode(), kind: 'vault', name: 'Notes',
+  const added = await page.request.post('/ui/api/integrations', { headers, data: { code: await freshCode(), kind: 'vault', name: 'Notes',
     permission: 'read_write', default_tags: [], interval_s: 3600,
     config: { url: 'https://github.test/work-account/Passages.git', level: 'standard' }, secret_refs: { token: 'TEST_PASSAGES_VAULT_TOKEN' } } });
-  expect(made.status()).toBe(201);
-  const vault = (await made.json()).id as number;
+  expect(added.status()).toBe(201);
+  const vault = (await added.json()).id as number;
   expect((await page.request.post(`/ui/api/integrations/${vault}/discover`, { headers })).status()).toBe(200);
   expect((await page.request.patch(`/ui/api/integrations/${vault}`, { headers, data: { enabled: true } })).status()).toBe(200);
   await expect.poll(async () => (await (await page.request.get('/ui/api/vaults')).json()).vaults.find((v: { id: number }) => v.id === vault)?.note_count,
@@ -200,7 +201,9 @@ test('notes', async ({ page, playwright, baseURL }) => {
       getSelection()!.addRange(r);
       return;
     }
+    throw new Error(`Not in the editor: ${wanted}`);
   }, SELECTED);
+  await page.waitForFunction((wanted) => getSelection()?.toString() === wanted, SELECTED);
   await expect(page.getByRole('menuitem', { name: /Ask an agent/ })).toBeVisible();
   await shoot(page, 'notes-select');
 

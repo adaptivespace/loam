@@ -6,7 +6,7 @@ It runs on a computer of yours: one container, one SQLite file. Calendars, mailb
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/horizons-dark.png"><img alt="loam's Horizons page: today's tasks beside the week, the month, the quarter and the year, with made-up example goals" src="docs/readme/horizons.png"></picture>
 
-In the Reader, select a passage and it's highlighted. At the article's end, Add to knowledge, with a line on why it matters, has an agent file it in your notes that evening, your highlights leading.
+In the Reader, select a passage and it's highlighted. At the article's end, Add to knowledge queues it for an agent, which files it in your notes that evening, starting from your highlights. You can add a line on why it matters.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/reader-highlight-dark.png"><img alt="An article in the Reader, a passage just highlighted with the mouse, and a toast saying Highlighted, with Undo" src="docs/readme/reader-highlight.png" width="49%"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/reader-add-dark.png"><img alt="The article's highlights at its end, and Add to knowledge with why it matters: For chapter 3 of the book" src="docs/readme/reader-add.png" width="49%"></picture>
 
