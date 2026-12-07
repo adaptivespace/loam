@@ -1,8 +1,8 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/loam-lockup-dark.svg"><img alt="loam" src="docs/brand/loam-lockup-light.svg" width="200"></picture></h1>
 
-loam is a self-hosted horizon planner for one person. You keep goals for the day, the week, the month, the quarter, the year and your life, side by side, and see how today's work adds up to the rest.
+**A simple & self-hosted, agent-native personal operating system.**
 
-It runs on a computer of yours: one container, one SQLite file. Calendars, mailboxes, a reader for newsletters and saved pages, notes in a git repository, and AI agents that take on tasks are all optional. loam works without any of them.
+loam keeps your goals, calendar, mail, reading and notes in one place, on your own machine, with AI agents working alongside you. They brief you on your day, prepare your meetings, execute tasks, help you maintain your notes and keep your contacts up to date. With configurable, built-in guardrails that always keep you in control.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png"><img alt="loam's Horizons page: today's tasks beside the week, the month, the quarter and the year, with made-up example goals" src="docs/screenshot.png"></picture>
 
