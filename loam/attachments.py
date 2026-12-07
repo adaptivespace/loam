@@ -308,6 +308,7 @@ def get_attachments(conn: Conn, request: Request, scope: goals.Scope, goal_id: s
     if scope is not None:  # an agent with goals `assigned`: only on a goal in its reach
         goals.readable(conn, scope, goal_id)
     names, rows = agents.names(conn), list_for(conn, goal_id)
+    goals.answered(request, conn, [goal_id])  # its files' names, and how many: a #private goal's
     return fill(rows, offset, len(rows), lambda page, after: {"attachments": [to_json(r, names) for r in page], "total": len(rows),
                                                               "next_offset": after}, budget(request))
 
@@ -318,7 +319,7 @@ UPLOAD = {"requestBody": {"required": True, "content": {"multipart/form-data": {
     "properties": {"file": {"type": "string", "format": "binary"}, "id": {"type": "string", "description": "your own ULID"}}}}}}}
 
 
-@router.post("/goals/{goal_id}/attachments", status_code=201, openapi_extra=UPLOAD)
+@router.post("/goals/{goal_id}/attachments", status_code=201, openapi_extra=UPLOAD, dependencies=[goals.REFUSALS])
 async def post_attachment(conn: Conn, principal: Principal, goal_id: str, request: Request, response: Response) -> dict:
     """multipart/form-data: the file in `file`, and optionally your own ULID as `id` to make a retry harmless."""
     if int(request.headers.get("content-length") or 0) > MAX_FILE + FORM_SLACK:
@@ -346,21 +347,25 @@ async def post_attachment(conn: Conn, principal: Principal, goal_id: str, reques
     finally:
         await form.close()
     response.status_code = 201 if created else 200
-    return written(request, to_json(row, agents.names(conn)), modified_at=row["created_at"])
+    out = written(request, full := to_json(row, agents.names(conn)), modified_at=row["created_at"])
+    if out is full:
+        await run_in_threadpool(goals.answered, request, conn, [goal_id])
+    return out
 
 
 @router.get("/attachments/{attachment_id}")
-def download(conn: Conn, scope: goals.Scope, attachment_id: str) -> FileResponse:
+def download(conn: Conn, request: Request, scope: goals.Scope, attachment_id: str) -> FileResponse:
     row = get(conn, attachment_id)
     if scope is not None:
         try:
             goals.readable(conn, scope, row["goal_id"])
         except NotFound:
             raise NotFound("No such attachment") from None  # as one that doesn't exist
+    goals.answered(request, conn, [row["goal_id"]])
     return send(conn, row)
 
 
-@router.delete("/attachments/{attachment_id}", status_code=204)
+@router.delete("/attachments/{attachment_id}", status_code=204, dependencies=[goals.REFUSALS])
 def delete_attachment(conn: Conn, principal: Principal, attachment_id: str, request: Request) -> None:
     row = conn.execute("SELECT goal_id FROM attachment WHERE id = ? AND goal_id IS NOT NULL", (attachment_id,)).fetchone()
     try:  # an agent with goals `assigned`: only in its reach; gone already: a retry, harmless as before

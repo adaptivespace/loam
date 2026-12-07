@@ -590,14 +590,14 @@ describe('clearance (ADR 0066)', () => {
 });
 
 describe('#private goals on the agent page (loam.goals.visible)', () => {
-  it('warns only an agent cleared private that reads all goals: its runs that touch goals are private', () => {
+  it('warns only an agent cleared private that reads all goals: its runs that read a #private goal are private', () => {
     expect(privateGoalsNote('private', 'read')).toBe(
-      "Once a goal is marked #private, this agent's runs that touch goals are private: give its report tasks a restricted ceiling.");
+      "This agent's runs that read a #private goal are private: give its report tasks a restricted ceiling.");
     expect([privateGoalsNote('private', 'assigned'), privateGoalsNote('private', ''), privateGoalsNote('restricted', 'read')]).toEqual(['', '', '']);
   });
   it('names #private notes for an agent cleared private with a vault grant (loam.notes.saw)', () => {
     expect(privateGoalsNote('private', 'read', 1)).toBe(
-      "Once a goal is marked #private, this agent's runs that touch goals, or are handed a #private note, are private: give its report tasks a restricted ceiling.");
+      "This agent's runs that read a #private goal, or are handed a #private note, are private: give its report tasks a restricted ceiling.");
     expect(privateGoalsNote('private', 'assigned', 2)).toBe(
       "This agent's runs that are handed a #private note (read, listed, found or linked to) are private: give its report tasks a restricted ceiling.");
     expect(privateGoalsNote('restricted', 'assigned', 2)).toBe('');

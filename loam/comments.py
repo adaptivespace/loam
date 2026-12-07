@@ -108,7 +108,11 @@ class CommentPatch(BaseModel):
 
 
 def _written(request: Request, conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
-    return written(request, to_json(row, agents.names(conn)), modified_at=row["edited_at"] or row["created_at"])
+    """What a comment write answers (http.written); the comment in full is its goal's (goals.answered)."""
+    out = written(request, full := to_json(row, agents.names(conn)), modified_at=row["edited_at"] or row["created_at"])
+    if out is full:
+        goals.answered(request, conn, [row["goal_id"]])
+    return out
 
 
 def _text(body: str) -> str:
@@ -192,11 +196,12 @@ def get_comments(request: Request, conn: Conn, principal: Principal, scope: goal
         goals.readable(conn, scope, goal_id)
     names = agents.names(conn)
     rows = given(conn, principal, getattr(request.state, "in_run", None), list_for(conn, goal_id))
+    goals.answered(request, conn, [goal_id])  # its comments, and how many: a #private goal's
     return fill(rows, offset, len(rows), lambda page, after: {"comments": [to_json(r, names) for r in page], "total": len(rows),
                                                               "next_offset": after}, budget(request))
 
 
-@router.post("/goals/{goal_id}/comments", status_code=201)
+@router.post("/goals/{goal_id}/comments", status_code=201, dependencies=[goals.REFUSALS])
 def post_comment(conn: Conn, principal: Principal, depth: Depth, goal_id: str, body: CommentIn, request: Request, response: Response):
     goals.check_write(request, conn, goal_id, comment=True)  # an agent with goals `assigned`: only in its reach
     with db.write(conn):  # the comment, the inbox items it makes and the memories of yours land together
@@ -210,7 +215,7 @@ def post_comment(conn: Conn, principal: Principal, depth: Depth, goal_id: str, b
     return _written(request, conn, row)
 
 
-@router.patch("/comments/{comment_id}")
+@router.patch("/comments/{comment_id}", dependencies=[goals.REFUSALS])
 def patch_comment(conn: Conn, principal: Principal, depth: Depth, comment_id: str, body: CommentPatch, request: Request):
     _in_reach(request, conn, comment_id)
     with db.write(conn):
@@ -220,7 +225,7 @@ def patch_comment(conn: Conn, principal: Principal, depth: Depth, comment_id: st
     return _written(request, conn, row)
 
 
-@router.delete("/comments/{comment_id}", status_code=204)
+@router.delete("/comments/{comment_id}", status_code=204, dependencies=[goals.REFUSALS])
 def delete_comment(conn: Conn, principal: Principal, comment_id: str, request: Request):
     _in_reach(request, conn, comment_id)
     remove(conn, comment_id, principal)

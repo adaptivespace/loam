@@ -216,28 +216,52 @@ def test_no_agent_route_names_a_private_goal_to_a_run_whose_ceiling_is_restricte
     assert len(walk(run, secret, run.run_id)) > 5  # the walk finds it where it may be read
 
 
-def test_a_run_under_a_restricted_ceiling_is_never_told_which_private_goal_led_it(app, owner, orchestrator, conn):
-    """A private item on a #private goal leads into the reach of an agent cleared private (goals.led_by). Under a
-    restricted ceiling its run is raised only to restricted, and its reason, which a 403 level repeats, names neither
-    the goal nor the item: the item is withheld from it."""
+def test_a_body_refused_before_its_goal_is_looked_up_says_nothing_of_a_private_goal_it_cant_see(app, owner, orchestrator, conn, secret):
+    """A blank or null title and a file not sent as a form are refused before the route looks its goal up: `422` for the
+    #private goal's id as for any other, for a run cleared `restricted`, a run under a `restricted` ceiling and a run of an
+    agent with `assigned`, cleared `private`, whose reach doesn't hold it; none of them raised for it (goals.REFUSALS
+    raises only for a goal `check_write` let through)."""
+    walker = agent(app, owner, "walker", "read", "write")  # restricted
+    keeper = agent(app, owner, "keeper", "read", "write", "contacts")  # private, under the task's ceiling
+    task_with_ceiling(owner, keeper, "restricted")
+    worker = agent(app, owner, "worker", "assigned", "write", clearance="private")  # the goal is not in its reach
+    goal(owner, title="File the receipts", assignee_id=worker.id)  # its own task, so it has a run
+    for who, at in ((walker, 1), (keeper, 1), (worker, 0)):  # all goals, or its share: nothing more
+        run = run_as(app, owner, orchestrator, who)
+        assert run.get(f"{API}/goals/{secret['id']}").status_code == 404
+        for r in (run.patch(f"{API}/goals/{secret['id']}", json={"title": " "}), run.patch(f"{API}/goals/{secret['id']}", json={"title": None}),
+                  run.post(f"{API}/goals/{secret['id']}/attachments", json={"name": "x.txt"})):
+            assert error(r) == (422, "invalid") and SECRET not in r.text, r.text
+        assert level(conn, run) == at, who.id
+
+
+def test_a_run_under_a_restricted_ceiling_is_never_told_which_goal_led_it(app, owner, orchestrator, conn):
+    """A private item on a goal leads into the reach of an agent cleared private (goals.led_by); one on a #private goal
+    leads nothing in, as the goal's own mark covers it. Under a restricted ceiling the run is raised only to restricted,
+    and its reason, which a 403 level repeats, names neither the goal nor the item: the item is withheld from it."""
     keeper, other = agent(app, owner, "keeper", "read", "write", clearance="private"), agent(app, owner, "other", "write")
-    g = private_goal(owner)
-    with db.write(conn):
-        conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 2)",
-                     (keeper.id, g["id"], other.id, "2026-10-20T09:00:00.000Z"))
+    marked, g = private_goal(owner), goal(owner, title="Plan the review")
+
+    def item(goal_id: str) -> None:
+        with db.write(conn):
+            conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 2)",
+                         (keeper.id, goal_id, other.id, "2026-10-20T09:00:00.000Z"))
+    item(marked["id"])
+    assert goals.led_by(conn, keeper.id, None) == (0, "")
+    item(g["id"])
     task_with_ceiling(owner, keeper, "restricted")
     run = run_as(app, owner, orchestrator, keeper)
     assert run.get(f"{API}/runs/{run.run_id}/bundle").status_code == 200 and level(conn, run) == 1
     assert run.get(f"{API}/tags").status_code == 200  # a goal read too
     why = conn.execute("SELECT level_why FROM agent_run WHERE id = ?", (run.run_id,)).fetchone()[0]
-    assert SECRET not in why and "#private" not in why, why
+    assert "Plan the review" not in why and SECRET not in why and "#private" not in why, why
     acting = agents.ACTING_RUN.set(run.run_id)  # the run's own request, as the gate binds it
     try:
         refused = agents.level_refused(conn, keeper.id, "a standard calendar", "standard")
     finally:
         agents.ACTING_RUN.reset(acting)
-    assert refused is not None and refused.code == "level" and SECRET not in refused.message
-    assert goals.led_by(conn, keeper.id, None) == (2, f"an assigned task on the #private goal “{SECRET}”, marked private when other wrote it")  # without the ceiling
+    assert refused is not None and refused.code == "level" and "Plan the review" not in refused.message
+    assert goals.led_by(conn, keeper.id, None) == (2, "an assigned task on “Plan the review”, marked private when other wrote it")  # without the ceiling
 
 
 # --- #private notes --------------------------------------------------------------------------------------------------

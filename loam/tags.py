@@ -296,7 +296,11 @@ class TagCreate(BaseModel):
 def get_tags(conn: Conn, request: Request):
     from loam import goals  # loam.goals imports this module
 
-    return {"tags": list_tags(conn, bool(goals.hidden(conn, getattr(request.state, "principal", 0))))}
+    hide = bool(goals.hidden(conn, getattr(request.state, "principal", 0)))
+    if not hide:  # a #private goal's tags, counted and named, only where one carries any
+        goals.answered(request, conn, [r[0] for r in conn.execute(
+            "SELECT gt.goal_id FROM goal_tag gt JOIN goal g ON g.id = gt.goal_id WHERE g.private = 1 LIMIT 1")])
+    return {"tags": list_tags(conn, hide)}
 
 
 @owner_router.patch("/tags/{tag_id}")

@@ -821,6 +821,7 @@ def block_goal(conn: Conn, request: Request, principal: Principal, today: Today,
     goal = goals.find(conn, goal_id)
     goals.check_write(request, conn, goal_id)
     agents.check_goal_write(conn, principal, goal_id, getattr(request.state, "in_run", None))
+    goals.answered(request, conn, [goal_id])  # its time goes into the event, and the event into the answer: read first
     if recurrence.parse_id(goal_id) or goal["recur_freq"]:
         raise ApiError(422, "recurring", "A repeating goal can't be blocked in your calendar")
     if goal["horizon"] != "day" or not goal["start_time"]:

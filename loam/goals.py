@@ -11,8 +11,9 @@ made or moved under a marked one (`_inherit`), so moving it never unmarks it, an
 it. Only you unmark; an agent's write that would is `403 level`. Every agent-facing read of goals asks `visible`, the one
 choke point: a `#private` goal is hidden from an agent that reads below `private` (agents.cleared: its clearance, in a
 run under its ceiling), wherever it would show: lists, by id, search, its comments and files, its run's tasks, its inbox,
-the briefing, links and tags. A task's ceiling (`ceiling`) is yours to set: lowering is free, raising or removing takes
-a fresh code (ADR 0061).
+the briefing, links and tags. A run that may see one is raised to `private` by an answer that holds one, and only by
+that (`answered`, where each goals route builds its answer). A task's ceiling (`ceiling`) is yours to set: lowering is
+free, raising or removing takes a fresh code (ADR 0061).
 """
 
 import hashlib
@@ -21,7 +22,7 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -441,17 +442,22 @@ def led_level(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None) -
     goal in `scope` (its reach; None: every goal) that a marked mention shares (a goal's title or notes, a comment, an event
     the goal was linked to by then), that a marked `assigned` item or waiting pick-up names, or that any other marked item
     still open names; done or not. That goal's title and notes aren't marked, so the agent acts at least at that level
-    while it's in reach (agents.led); once it's out (unassigned, deleted), it carries nothing in. 0: nothing."""
+    while it's in reach (agents.led); once it's out (unassigned, deleted), it carries nothing in. 0: nothing.
+
+    A `#private` goal carries nothing in either (the owner, 2026-12-07): its own mark covers its text, since every read
+    that answers it raises the run to `private` (`answered`), and a `private` run writes goal text only into `#private`
+    goals (agents.check_goal_write, while your goals are below `private`)."""
     return led_by(conn, agent_id, scope)[0]
 
 
 def led_by(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None, run_id: int | None = None) -> tuple[int, str]:
     """`led_level`, and the first item at it (by level, then goal), in words, for the run it raises (`run_id`,
-    agents.taint_reading): "an assigned task on the #private goal “Plan the review”, marked private when assistant
-    wrote it", "a pick-up of …", "a mention on …". A reason holds nothing above the level it raises the run to, since
-    the run may write it there and a chat hands it on (loam.chat): never the item's text, a goal's title only at or
-    below the item's level (`_led_goal`), and an item above what the run reads, withheld from it, not at all
-    (LED_ABOVE). (0, "") for nothing."""
+    agents.taint_reading): "an assigned task on “Plan the review”, marked restricted when assistant wrote it", "a
+    pick-up of …", "a mention on …". A reason holds nothing above the level it raises the run to, since the run may
+    write it there and a chat hands it on (loam.chat): never the item's text, a goal's title only at or below the item's
+    level (`_led_goal`), and an item above what the run reads, withheld from it, not at all (LED_ABOVE). (0, "") for
+    nothing."""
+    scope = _unmarked_live(conn) if scope is None else scope - private_rows(conn)  # led_level's rows: never a #private or deleted goal
     cap = levels.rank(agents.cleared(conn, agent_id, run_id))
     out, why = 0, ""
     for g, level, kind, author in conn.execute(
@@ -459,15 +465,15 @@ def led_by(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None, run_
             " AND (kind = 'assigned' OR done_at IS NULL)"
             " UNION SELECT goal_id, level, 'pickup', author_id FROM pickup WHERE agent_id = ? AND level > 0 ORDER BY 2 DESC, 1, 3",
             (agent_id, agent_id)):
-        if level > out and (scope is None or inbox.thread_of(g) in scope):
+        if level > out and inbox.thread_of(g) in scope:
             what = {"assigned": "an assigned task on", "pickup": "a pick-up of", "mention": "a mention on"}.get(kind, "a reply on")
             out, why = level, LED_ABOVE if level > cap else (
                 f"{what} {_led_goal(conn, agent_id, g, run_id, level)}, marked {levels.LEVELS[level]} when {agents.names(conn)[author]} wrote it")
     marked = sorted(((g, level) for _, g, level in _mentions(conn, "agent_id = ? AND level > 0", (agent_id,)) if level > out),
                     key=lambda m: (-m[1], m[0]))
-    shared = mentioned_on(conn, agent_id, restricted_only=True) if marked and scope is not None else set()
+    shared = mentioned_on(conn, agent_id, restricted_only=True) if marked else set()
     for g, level in marked:
-        if level > out and (scope is None or shared & scope & _thread_rows(conn, g)):
+        if level > out and shared & scope & _thread_rows(conn, g):
             out, why = level, LED_ABOVE if level > cap else f"a mention on {_led_goal(conn, agent_id, g, run_id, level)}, marked {levels.LEVELS[level]}"
     return out, why
 
@@ -476,18 +482,25 @@ LED_ABOVE = "something another agent marked on a goal it reads"  # led_by's reas
 
 
 def _led_goal(conn: sqlite3.Connection, agent_id: int, goal_id: str, run_id: int | None, level: int) -> str:
-    """The goal an item at `level` (a rank) that led a run names, in its reason: by its title only where the title's own
-    level (`private` for a #private goal, else your goals') is at or below the item's, the level the reason raises
-    the run to, and the goal isn't hidden from that run (`hidden`, its ceiling counted): "the #private goal “…”" or
-    "“…”". Otherwise "a #private goal" or "a goal"."""
+    """The goal an item at `level` (a rank) that led a run names, in its reason: by its title only where your goals'
+    level is at or below the item's, the level the reason raises the run to: "“…”"; otherwise "a goal". `led_by` leaves
+    a #private goal out, so none is named; one that got here anyway, or is hidden from the run (`hidden`, its ceiling
+    counted), is "a #private goal", failing closed."""
     thread = inbox.thread_of(goal_id)
     row = conn.execute("SELECT title, private FROM goal WHERE id = ?", (thread,)).fetchone()
     if row is None:
         return "a goal"
-    marked = bool(row["private"])
-    if levels.rank("private" if marked else levels.own(conn)["goals"]) > level or thread in hidden(conn, agent_id, run_id):
-        return "a #private goal" if marked else "a goal"
-    return f"the #private goal “{row['title']}”" if marked else f"“{row['title']}”"
+    if row["private"] or thread in hidden(conn, agent_id, run_id):
+        return "a #private goal"
+    return "a goal" if levels.rank(levels.own(conn)["goals"]) > level else f"“{row['title']}”"
+
+
+def _unmarked_live(conn: sqlite3.Connection) -> set[str]:
+    """Every goal row that isn't deleted or `#private`: led_level's scope for an agent that reads every goal.
+
+    staff-engineer: a scan of `goal` per call (about 2 ms at 10k rows, as `visible` hiding is), for an agent with `read`.
+    A query of the named goals alone is the upgrade, if it ever matters."""
+    return {r[0] for r in conn.execute("SELECT id FROM goal WHERE deleted_at IS NULL AND private = 0")}
 
 
 def _thread_rows(conn: sqlite3.Connection, goal_id: str) -> set[str]:
@@ -506,15 +519,12 @@ def check_write(request: Request, conn: sqlite3.Connection, goal_id: str | None,
     row, agent_id = inbox.thread_of(goal_id), request.state.principal  # an occurrence: its series' first row
     if row in hidden(conn, agent_id):  # #private, below what it reads: not there
         raise NotFound(f"Goal {goal_id} not found")
-    if "assigned" not in request.state.scopes:
-        return
-    if row in own_reach(conn, agent_id, deleted=True):
-        return
-    if row in mentioned_on(conn, agent_id):
-        if comment:
-            return
+    mine = "assigned" not in request.state.scopes or row in own_reach(conn, agent_id, deleted=True)
+    if not mine and row not in mentioned_on(conn, agent_id):
+        raise NotFound(f"Goal {goal_id} not found")
+    request.state.checked = {*getattr(request.state, "checked", ()), goal_id}  # there for the caller: a refusal from here on says so (_refusals)
+    if not mine and not comment:
         raise ApiError(403, "mention_only", "You were mentioned on this goal: that lets you read it and comment on it, not change it")
-    raise NotFound(f"Goal {goal_id} not found")
 
 
 # --- #private goals and what an agent sees ---------------------------------------------------------------
@@ -556,6 +566,30 @@ def is_private(conn: sqlite3.Connection, goal_id: str | None, *, unknown: bool =
         return False
     row = conn.execute("SELECT private FROM goal WHERE id = ?", (inbox.thread_of(goal_id),)).fetchone()
     return unknown if row is None else bool(row["private"])
+
+
+def answered(request: Request, conn: sqlite3.Connection, goal_ids: Iterable[str | None]) -> None:
+    """A run's answer that holds a `#private` goal or what belongs to it (a subgoal, a child's parent, a comment, a
+    file, a linked event: each given here by its goal's id) raises the run to `private` (agents.taint), and only that
+    answer: every goals route calls this where it builds its answer, before it leaves (ADR 0066's amendment of
+    2026-12-07). One loam can't find counts as `#private` (`is_private`, failing closed). Outside a run, nothing."""
+    run_id = getattr(request.state, "in_run", None)
+    if run_id is not None and any(is_private(conn, t) for t in {inbox.thread_of(g) for g in goal_ids if g}):
+        agents.taint(conn, run_id, levels.rank("private"), "a #private goal")
+
+
+def answered_goals(request: Request, conn: sqlite3.Connection, found: list[dict]) -> list[dict]:
+    """`answered` for goals as serialize gives them: each, and its parent where it's shown."""
+    answered(request, conn, [i for g in found for i in (g["id"], g["parent"] and g["parent"]["id"])])
+    return found
+
+
+def _written(request: Request, conn: sqlite3.Connection, goal: dict) -> dict:
+    """What a goal write answers (http.written), `answered` when that's the goal in full (a token with `read`)."""
+    out = written(request, goal)
+    if out is goal:
+        answered_goals(request, conn, [goal])
+    return out
 
 
 def _subtree(thread: str) -> tuple[str, tuple]:
@@ -1564,6 +1598,29 @@ def withheld_of(request: Request, conn: Conn, principal: Principal) -> int:
 Withheld = Annotated[int, Depends(withheld_of)]
 
 
+def _refusals(request: Request, conn: Conn) -> Iterator[None]:
+    """Around a write on a goal (its own, its comment's or file's, or a parent its body names): a refusal past the
+    goal's `404` says it's there, and may say what it holds (the day it would move to, a linked event, its assignee, that
+    it can't take subgoals), so on a `#private` goal it raises the run as an answer would (`answered`). Past the `404` is
+    where `check_write` let the goal through (`request.state.checked`): every route this wraps asks it before any refusal
+    that depends on the goal, and one before it (a blank title, a file too big) answers an unknown id the same. It runs
+    once the route's write has rolled back and before the refusal leaves (scope "function"). A goal hidden from the caller
+    (a run's ceiling counted) never got past its `404`; the check here is the belt to that."""
+    try:
+        yield
+    except (ApiError, Invalid) as refused:
+        if getattr(refused, "status", 422) != 404:
+            gone = hidden(conn, getattr(request.state, "principal", agents.OWNER_ID), getattr(request.state, "in_run", None))
+            if found := [g for g in getattr(request.state, "checked", ()) if inbox.thread_of(g) not in gone and is_private(conn, g, unknown=False)]:
+                if conn.in_transaction:  # taint commits in a write of its own, never a stray one's
+                    conn.rollback()
+                answered(request, conn, found)
+        raise
+
+
+REFUSALS = Depends(_refusals, scope="function")  # every goal, comment and file write that names one
+
+
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1666,14 +1723,16 @@ def list_goals(
     as many as fit the answer budget from `offset`, `next_offset` reading on."""
 
     def page(rows: list) -> dict:
-        found = serialize(conn, rows, today, scope, withheld)
+        found = answered_goals(request, conn, serialize(conn, rows, today, scope, withheld))
         return fill(found, offset, len(found), lambda goals, after: {"goals": list(goals), "total": len(found), "next_offset": after},
                     budget(request))
 
     if parent_id is not None:
         if inbox.thread_of(parent_id) in hidden(conn, getattr(request.state, "principal", agents.OWNER_ID)):
             raise NotFound(f"Goal {parent_id} not found")  # #private, below what it reads: as an unknown one
-        return page([r for r in children(conn, parent_id, today) if within(scope, r)])
+        kids = [r for r in children(conn, parent_id, today) if within(scope, r)]
+        answered(request, conn, [parent_id])  # found: even with no children, it says the goal is there
+        return page(kids)
     who = _assigned_to(conn, assignee, assignee_id)
     if not (horizon or from_ or to):
         if not (q or open_ or tag or who is not None):
@@ -1697,8 +1756,8 @@ def list_goals(
 
 
 @router.get("/goals/{goal_id}")
-def get_goal(conn: Conn, today: Today, scope: Scope, withheld: Withheld, goal_id: str):
-    return to_json(conn, readable(conn, scope, goal_id), today, scope, withheld)
+def get_goal(conn: Conn, request: Request, today: Today, scope: Scope, withheld: Withheld, goal_id: str):
+    return answered_goals(request, conn, [to_json(conn, readable(conn, scope, goal_id), today, scope, withheld)])[0]
 
 
 def _assignment(conn: sqlite3.Connection, principal: int, given: dict) -> dict:
@@ -1736,7 +1795,7 @@ def _from_event(request: Request, conn: sqlite3.Connection, body: GoalCreate) ->
     return slot | {"tags": [*slot["tags"], *(body.tags or [])]}, link
 
 
-@router.post("/goals", status_code=201)
+@router.post("/goals", status_code=201, dependencies=[REFUSALS])
 def create_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, body: GoalCreate, request: Request, response: Response):
     if not body.title.strip():
         raise Invalid("title must not be blank")
@@ -1760,10 +1819,10 @@ def create_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, bo
             inbox.goal_written(conn, principal, depth, goal, {"title": goal["title"], "notes": goal["notes_md"]}, goal["assignee_id"], _server_tz(request))
             run_changes.record(conn, request, "goal", inbox.thread_of(goal["id"]), "created")
     response.status_code = 201 if created else 200
-    return written(request, to_json(conn, goal, today))
+    return _written(request, conn, to_json(conn, goal, today))
 
 
-@router.post("/goals/{goal_id}/plan-again", status_code=201)
+@router.post("/goals/{goal_id}/plan-again", status_code=201, dependencies=[REFUSALS])
 def plan_again_goal(conn: Conn, principal: Principal, today: Today, goal_id: str, body: PlanAgain, request: Request, response: Response):
     """A fresh copy of the goal and its steps, all unticked, in the period containing `date`. The copy and
     its steps are the caller's: an agent with goals `assigned` copies only its own goals, since a copy of one it was
@@ -1776,15 +1835,16 @@ def plan_again_goal(conn: Conn, principal: Principal, today: Today, goal_id: str
         if created:
             run_changes.record(conn, request, "goal", inbox.thread_of(goal["id"]), "created")
     response.status_code = 201 if created else 200
-    return written(request, to_json(conn, goal, today))
+    return _written(request, conn, to_json(conn, goal, today))
 
 
 @router.get("/goals/{goal_id}/history")
-def goal_history(conn: Conn, today: Today, scope: Scope, goal_id: str):
+def goal_history(conn: Conn, request: Request, today: Today, scope: Scope, goal_id: str):
     """The goal's family: what it was planned again from and every copy planned from any of them, newest first; only
     those the caller reads (a `#private` copy is hidden as the goal is)."""
     readable(conn, scope, goal_id)
-    return {"goals": serialize(conn, [g for g in history(conn, goal_id) if within(scope, g)], today, scope)}
+    answered(request, conn, [goal_id])  # found: even with no live copies (a series has none), it says the goal is there
+    return {"goals": answered_goals(request, conn, serialize(conn, [g for g in history(conn, goal_id) if within(scope, g)], today, scope))}
 
 
 # A status change: the fields a PATCH may hold alone to mark a goal done or not done (ADR 0066). It carries no content,
@@ -1845,7 +1905,7 @@ def _marker_and_ceiling(request: Request, conn: sqlite3.Connection, principal: i
     return write
 
 
-@router.patch("/goals/{goal_id}")
+@router.patch("/goals/{goal_id}", dependencies=[REFUSALS])
 def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal_id: str, body: GoalPatch, request: Request):
     changes = body.model_dump(exclude_unset=True)
     apply = changes.pop("apply", "this")
@@ -1866,7 +1926,7 @@ def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goa
         with db.write(conn):
             marking()
             run_changes.record(conn, request, "goal", inbox.thread_of(goal_id))
-        return written(request, to_json(conn, find(conn, goal_id), today))
+        return _written(request, conn, to_json(conn, find(conn, goal_id), today))
     content = not set(changes) <= STATUS  # a status change alone carries none
     if content:
         agents.check_goal_write(conn, principal, goal_id, getattr(request.state, "in_run", None))
@@ -1897,7 +1957,7 @@ def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goa
         inbox.goal_written(conn, principal, depth, goal, texts, assigned, _server_tz(request), previous)
         _picked_up(request, conn, principal, depth, goal_id, goal, reopened=bool(before["done_date"]) and not goal["done_date"])
         run_changes.record(conn, request, "goal", inbox.thread_of(goal["id"]))
-    return written(request, to_json(conn, goal, today))
+    return _written(request, conn, to_json(conn, goal, today))
 
 
 def _picked_up(request: Request, conn: sqlite3.Connection, principal: int, depth: int, goal_id: str, goal: dict, *,
@@ -1915,14 +1975,14 @@ def _server_tz(request: Request) -> ZoneInfo:
     return ZoneInfo(request.app.state.settings.timezone)
 
 
-@router.delete("/goals/{goal_id}", status_code=204)
+@router.delete("/goals/{goal_id}", status_code=204, dependencies=[REFUSALS])
 def delete_goal(conn: Conn, principal: Principal, today: Today, goal_id: str, request: Request, apply: Apply = "this"):
     check_write(request, conn, goal_id)
     agents.check_goal_write(conn, principal, goal_id, getattr(request.state, "in_run", None))
     delete(conn, goal_id, principal, apply, today)
 
 
-@router.post("/goals/{goal_id}/restore")
+@router.post("/goals/{goal_id}/restore", dependencies=[REFUSALS])
 def restore_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal_id: str, request: Request):
     check_write(request, conn, goal_id)
     with db.write(conn):
@@ -1930,10 +1990,10 @@ def restore_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, g
         agents.check_goal_write(conn, principal, goal_id, getattr(request.state, "in_run", None))  # back in reach now
         _picked_up(request, conn, principal, depth, goal_id, goal, reopened=True)
         run_changes.record(conn, request, "goal", inbox.thread_of(goal["id"]))
-    return written(request, to_json(conn, goal, today))
+    return _written(request, conn, to_json(conn, goal, today))
 
 
-@router.post("/goals/{goal_id}/move")
+@router.post("/goals/{goal_id}/move", dependencies=[REFUSALS])
 def move_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal_id: str, body: GoalMove, request: Request):
     sent = body.model_fields_set
     check_write(request, conn, goal_id)
@@ -1958,4 +2018,4 @@ def move_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal
             _inherit(conn, goal["id"], principal)
         _picked_up(request, conn, principal, depth, goal_id, goal, reopened=False)
         run_changes.record(conn, request, "goal", inbox.thread_of(goal["id"]))
-    return written(request, to_json(conn, goal, today))
+    return _written(request, conn, to_json(conn, goal, today))
