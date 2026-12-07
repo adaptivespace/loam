@@ -128,6 +128,7 @@ def test_a_private_note_goes_only_to_an_agent_cleared_for_private_and_makes_the_
     r = send(owner, "conversations", [(vault, "Zebra.md")], agent_id=keeper["id"], text="Read this")
     assert r.status_code == 201, r.text
     assert conn.execute("SELECT level FROM conversation WHERE id = ?", (r.json()["id"],)).fetchone()[0] == 2
+    assert r.json()["level_why"] == "you added “Zebra”"  # what the page shows with its level, and a later turn's run says
 
 
 def test_a_run_is_handed_a_copy_only_while_its_agent_may_read_the_note(owner, orchestrator, agent, app, conn, monkeypatch, remote):

@@ -80,7 +80,7 @@ def test_a_message_is_a_turn_that_a_chat_run_answers_with_the_conversation_in_it
     # The run log marks it; the list shows the conversation without an open turn.
     assert owner.get(f"{AGENTS}/{assistant['id']}/runs").json()["runs"][0]["trigger"] == "chat"
     assert owner.get(f"{CHAT}/conversations").json()["conversations"][0] | {"updated_at": None, "created_at": None} == {
-        "id": c["id"], "agent_id": assistant["id"], "agent": "assistant", "title": "What's on this week?", "restricted": False, "level": "standard", "level_settled": "standard", "turn": None,
+        "id": c["id"], "agent_id": assistant["id"], "agent": "assistant", "title": "What's on this week?", "restricted": False, "level": "standard", "level_settled": "standard", "level_why": None, "turn": None,
         "anchor": None,
         "archived_at": None, "group_id": None, "updated_at": None, "created_at": None}
 
@@ -426,6 +426,138 @@ def test_trying_a_turn_again_keeps_the_restriction_its_failed_run_left(owner, or
     failed = owner.get(f"{CHAT}/conversations/{c['id']}").json()["messages"][-1]
     assert owner.post(f"{CHAT}/messages/{failed['id']}/retry").status_code == 200  # the row that said so is gone
     assert conn.execute("SELECT level FROM conversation WHERE id = ?", (c["id"],)).fetchone()[0] == 1
+
+
+def write_a_goal(app, run: dict, owner):
+    """The turn's run changes a goal of yours, whose content is at your goals' level, `restricted` (levels.OWN). (A new
+    goal of a private run's own would be #private instead.)"""
+    g = goal(owner, title="Plan the review")
+    return bearer(app, run["run_token"]).patch(f"{API}/goals/{g['id']}", json={"notes_md": "From the chat"})
+
+
+def test_a_later_turns_refusal_names_the_read_that_made_the_chat_private(owner, orchestrator, agent, conn, app):
+    """Issue 24: a chat keeps why it's at its level (`level_why`), and every later turn's run says it, so a 403 level
+    refusal names the read of an earlier turn, not just "the chat it answers". Here your contacts, private by default."""
+    assistant = agent("assistant", scopes=["read", "contacts", "write"])
+    c = new_chat(owner, assistant["id"], "Who did I meet last week?")
+    run = take(orchestrator, assistant["id"])
+    assert bearer(app, run["run_token"]).get(f"{API}/contacts").status_code == 200
+    finish(orchestrator, run["run_id"], reply="You met …")
+    got = owner.get(f"{CHAT}/conversations/{c['id']}").json()
+    assert (got["level_settled"], got["level_why"]) == ("private", "a reply read your contacts")
+    say(owner, c["id"], "Write that down as a goal")
+    run = take(orchestrator, assistant["id"])
+    r = write_a_goal(app, run, owner)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "level"), r.text
+    assert r.json()["error"]["message"] == ("assistant read the chat it answers (private since a reply read your contacts), so it writes only"
+                                            " to private destinations, and your goals is restricted. Nothing was written")
+    # That run's end leaves the reason as it was: the first thing that put the chat there, never "the chat it answers".
+    finish(orchestrator, run["run_id"], reply="I can't write there")
+    assert owner.get(f"{CHAT}/conversations/{c['id']}").json()["level_why"] == "a reply read your contacts"
+
+
+def test_a_later_turns_refusal_names_a_private_goal_an_earlier_turn_read(owner, orchestrator, agent, conn, app):
+    """An agent cleared for private that reads all goals while one is #private is raised to private (loam.tokens):
+    the next turn's refusal says so."""
+    goal(owner, title="A quiet plan", private=True)
+    persona = agent("persona", scopes=["read", "write"], clearance="private")
+    c = new_chat(owner, persona["id"], "What's on my plate?")
+    run = take(orchestrator, persona["id"])
+    read_all_goals(app, run)
+    finish(orchestrator, run["run_id"], reply="Your goals …")
+    say(owner, c["id"], "Add one for the review")
+    r = write_a_goal(app, take(orchestrator, persona["id"]), owner)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "level"), r.text
+    assert "persona read the chat it answers (private since a reply read a #private goal), so it writes only to private destinations" in r.json()["error"]["message"]
+
+
+def test_a_chat_runs_refusal_names_the_task_another_agent_passed_it_at_private(owner, orchestrator, agent, conn, app):
+    """A task another agent's private run assigned leads every run that reads goals to private (goals.led_by): the
+    first turn's refusal names that task and who marked it, never its text, and a later turn's through the chat's reason."""
+    persona = agent("persona", scopes=["read", "write"], clearance="private")
+    assistant = agent("assistant", scopes=["read", "write"], clearance="private")
+    run = start(orchestrator, assistant["id"])
+    agents.taint(conn, run["run_id"], 2, "a private note")
+    assigned = bearer(app, run["run_token"]).post(f"{API}/goals", json={"title": "Plan the launch", "notes_md": "Not in any reason",
+                                                                        "horizon": "day", "date": "2026-10-20", "assignee_id": persona["id"]})
+    assert assigned.status_code == 201 and assigned.json()["private"] is True, assigned.text  # a private run's goal is #private
+    finish(orchestrator, run["run_id"])
+    c = new_chat(owner, persona["id"], "What's next?")
+    run = take(orchestrator, persona["id"])
+    prompt_of(app, run)  # its bundle reads goal text: raised there (loam.tokens' gate)
+    r = write_a_goal(app, run, owner)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "level"), r.text
+    task = "an assigned task on the #private goal “Plan the launch”, marked private when assistant wrote it"
+    assert r.json()["error"]["message"].startswith(f"persona read {task}, so it writes only to private destinations")
+    finish(orchestrator, run["run_id"], reply="I can't write there")
+    say(owner, c["id"], "Try again")
+    r = write_a_goal(app, take(orchestrator, persona["id"]), owner)
+    assert r.json()["error"]["message"].startswith(f"persona read the chat it answers (private since a reply read {task}), so it")
+    assert "Not in any reason" not in r.text
+
+
+def test_a_led_reason_names_no_goal_its_agent_cant_see(owner, agent, conn):
+    """A refusal tells the agent its run's reason, so a #private goal hidden from it is named by no title, and an item
+    above what it reads, withheld from it, not at all."""
+    reader, assistant = agent("reader", scopes=["read", "write"]), agent("assistant")  # restricted: #private goals hidden from it
+    g = goal(owner, title="A quiet plan", private=True)
+    with db.write(conn):
+        conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 1)",
+                     (reader["id"], g["id"], assistant["id"], "2026-10-20T09:00:00.000Z"))
+    assert goals.led_by(conn, reader["id"], None) == (1, "an assigned task on a #private goal, marked restricted when assistant wrote it")
+    with db.write(conn):
+        conn.execute("UPDATE inbox_item SET level = 2 WHERE agent_id = ?", (reader["id"],))
+    assert goals.led_by(conn, reader["id"], None) == (2, goals.LED_ABOVE)
+
+
+def test_a_led_reason_names_no_title_above_the_level_it_raises_to(owner, orchestrator, agent, conn, app):
+    """A reason holds nothing above the level it raises its run to: a restricted item on a #private goal raises the run
+    only to restricted, so its reason names no title. That reason goes on with the chat, to an agent the goal is hidden
+    from."""
+    persona = agent("persona", scopes=["read", "write"], clearance="private")
+    other, ben = agent("other", scopes=["write"]), agent("ben", scopes=["read", "write"])  # ben: restricted
+    g = goal(owner, title="A quiet plan", private=True)
+    with db.write(conn):
+        conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 1)",
+                     (persona["id"], g["id"], other["id"], "2026-10-20T09:00:00.000Z"))
+    c = new_chat(owner, persona["id"], "What's next?")
+    run = take(orchestrator, persona["id"])
+    prompt_of(app, run)  # its bundle reads goal text: raised there (loam.tokens' gate)
+    assert run_restricted(conn, run) == 1
+    finish(orchestrator, run["run_id"], reply="…")
+    hand_off(owner, c["id"], ben["id"], "Ben, your view?")
+    second = take(orchestrator, ben["id"])
+    reasons = [conn.execute("SELECT level_why FROM conversation WHERE id = ?", (c["id"],)).fetchone()[0],
+               *(conn.execute("SELECT level_why FROM agent_run WHERE id = ?", (r["run_id"],)).fetchone()[0] for r in (run, second))]
+    assert reasons[1] == "an assigned task on a #private goal, marked restricted when other wrote it"
+    assert all("A quiet plan" not in r and "a #private goal" in r for r in reasons), reasons
+    # An unmarked goal's title is at your goals' level: above the item's, no title either.
+    assert owner.patch("/ui/api/levels", json={"goals": "private", "code": owner.code()}).status_code == 200
+    plain = goal(owner, title="Plan the offsite")
+    with db.write(conn):
+        conn.execute("UPDATE inbox_item SET goal_id = ? WHERE agent_id = ?", (plain["id"], persona["id"]))
+    assert goals.led_by(conn, persona["id"], None) == (1, "an assigned task on a goal, marked restricted when other wrote it")
+
+
+def test_a_failed_turns_reason_outlives_it_and_is_never_nested(owner, orchestrator, agent, conn, clock, monkeypatch, app):
+    """A turn whose run expired marked nothing: its run's row says the chat's level and why. A run handed the chat then
+    carries that reason, and its own end gives the chat the reason inside, not "the chat it answers" again; Retry keeps
+    it once the failed turn is gone."""
+    monkeypatch.setattr(chat, "_now", lambda: clock.now)
+    assistant = agent("assistant", scopes=["read", "write"])
+    c = new_chat(owner, assistant["id"], "To Assistant")
+    read_all_goals(app, take(orchestrator, assistant["id"]))
+    clock.now += timedelta(minutes=31)  # expired: only its run says it
+    assert owner.get(f"{CHAT}/conversations/{c['id']}").json()["level_why"] == "a reply read all goals"
+    say(owner, c["id"], "Again?")
+    run = take(orchestrator, assistant["id"])
+    assert conn.execute("SELECT level_why FROM agent_run WHERE id = ?", (run["run_id"],)).fetchone()[0] == (
+        "the chat it answers (restricted since a reply read all goals)")
+    finish(orchestrator, run["run_id"], status="failed", summary="API Error: 500")
+    assert conn.execute("SELECT level, level_why FROM conversation WHERE id = ?", (c["id"],)).fetchone()[:] == (1, "a reply read all goals")
+    failed = owner.get(f"{CHAT}/conversations/{c['id']}").json()["messages"][-1]
+    assert owner.post(f"{CHAT}/messages/{failed['id']}/retry").status_code == 200
+    assert owner.get(f"{CHAT}/conversations/{c['id']}").json()["level_why"] == "a reply read all goals"
 
 
 # --- hand-off ------------------------------------------------------------------------------------------------
