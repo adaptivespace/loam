@@ -442,18 +442,38 @@ def led_level(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None) -
     the goal was linked to by then), that a marked `assigned` item or waiting pick-up names, or that any other marked item
     still open names; done or not. That goal's title and notes aren't marked, so the agent acts at least at that level
     while it's in reach (agents.led); once it's out (unassigned, deleted), it carries nothing in. 0: nothing."""
-    named = {}
-    for g, level in conn.execute(
-            "SELECT goal_id, level FROM inbox_item WHERE agent_id = ? AND level > 0 AND goal_id IS NOT NULL AND (kind = 'assigned' OR done_at IS NULL)"
-            " UNION SELECT goal_id, level FROM pickup WHERE agent_id = ? AND level > 0", (agent_id, agent_id)):
-        named[inbox.thread_of(g)] = max(named.get(inbox.thread_of(g), 0), level)
-    out = max((level for t, level in named.items() if scope is None or t in scope), default=0)
+    return led_by(conn, agent_id, scope)[0]
+
+
+def led_by(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None) -> tuple[int, str]:
+    """`led_level`, and the first item at it, in words, for the run it raises (agents.taint_reading): "an assigned task
+    on the #private goal “Plan the review”, marked private when assistant wrote it", "a pick-up of …", "a mention on
+    …". Never the item's text; a goal the agent doesn't see (#private, below what it reads) by no title. (0, "") for
+    nothing."""
+    out, why = 0, ""
+    for g, level, kind, author in conn.execute(
+            "SELECT goal_id, level, kind, author_id FROM inbox_item WHERE agent_id = ? AND level > 0 AND goal_id IS NOT NULL"
+            " AND (kind = 'assigned' OR done_at IS NULL)"
+            " UNION SELECT goal_id, level, 'pickup', author_id FROM pickup WHERE agent_id = ? AND level > 0", (agent_id, agent_id)):
+        if level > out and (scope is None or inbox.thread_of(g) in scope):
+            what = {"assigned": "an assigned task on", "pickup": "a pick-up of", "mention": "a mention on"}.get(kind, "a reply on")
+            out, why = level, f"{what} {_led_goal(conn, agent_id, g)}, marked {levels.LEVELS[level]} when {agents.names(conn)[author]} wrote it"
     marked = [(g, level) for _, g, level in _mentions(conn, "agent_id = ? AND level > 0", (agent_id,)) if level > out]
     shared = mentioned_on(conn, agent_id, restricted_only=True) if marked and scope is not None else set()
     for g, level in marked:
         if level > out and (scope is None or shared & scope & _thread_rows(conn, g)):
-            out = level
-    return out
+            out, why = level, f"a mention on {_led_goal(conn, agent_id, g)}, marked {levels.LEVELS[level]}"
+    return out, why
+
+
+def _led_goal(conn: sqlite3.Connection, agent_id: int, goal_id: str) -> str:
+    """The goal an item that led a run's level names, in its reason: by its title, "the #private goal “…”" for one
+    marked, or "a #private goal" for one hidden from the agent, whose reason it reads in a refusal."""
+    thread = inbox.thread_of(goal_id)
+    row = conn.execute("SELECT title, private FROM goal WHERE id = ?", (thread,)).fetchone()
+    if row is None or thread in hidden(conn, agent_id):
+        return "a #private goal"
+    return f"the #private goal “{row['title']}”" if row["private"] else f"“{row['title']}”"
 
 
 def _thread_rows(conn: sqlite3.Connection, goal_id: str) -> set[str]:

@@ -243,8 +243,7 @@ def start(conn: sqlite3.Connection, agent_id: int, tz: ZoneInfo, *, built: froze
              0 if trigger == "chat" else box["depth"], box["cursor"], level, why or None, json.dumps(given), profile, ceiling),  # a chat turn is yours: depth 0
         ).lastrowid
         if trigger == "chat":
-            if taken := chat.take(conn, agent_id, run_id):  # a conversation above standard: at its level from its start
-                agents.taint(conn, run_id, taken, "the chat it answers")
+            agents.taint(conn, run_id, *chat.take(conn, agent_id, run_id))  # a conversation above standard: at its level from its start
         else:
             conn.execute("UPDATE agent SET run_requested_at = NULL WHERE id = ?", (agent_id,))
     return _get(conn, run_id), token
@@ -370,10 +369,11 @@ def render(conn: sqlite3.Connection, run_id: int, api_url: str, store: secrets.S
         # restricted run ending between the two would put its reply in a prompt judged clear. Its files are
         # content as the text is, read with it and judged by the same check.
         conversation, files = chat.context(conn, turn), chat.files(conn, turn)
-        if level := chat.level_of(conn, turn["conversation_id"]):  # handed a conversation above standard, whatever the run was
+        level, why = chat.level_handed(conn, turn["conversation_id"])
+        if level:  # handed a conversation above standard, whatever the run was
             if chat.reads_up_to(conn, run["agent_id"], run_id) < level:  # or not at all, to an agent cleared below it
                 chat.refuse(conn, run_id)
-            agents.taint(conn, run_id, level, "the chat it answers")
+            agents.taint(conn, run_id, level, why)
         interview = desk.interview_prompt(conn, turn["conversation_id"])  # a Desk interview's instructions and draft
         if interview:  # its draft is the Desk's, beside your library (ADR 0066 section 4)
             agents.taint(conn, run_id, levels.rank(levels.own(conn)["reading"]), "your reading library")

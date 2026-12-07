@@ -236,11 +236,16 @@ def led(conn: sqlite3.Connection, row: sqlite3.Row) -> int:
     Its own token acts at least at that level (`level_of`, acting); a run is raised to it when it reads goal text
     (`taint_reading`, loam.tokens' gate: a goal read, search, its bundle's tasks). Goal text has no level of its own
     until part 3, so this may put a run above its agent's clearance (ADR 0066)."""
+    return led_by(conn, row)[0]
+
+
+def led_by(conn: sqlite3.Connection, row: sqlite3.Row) -> tuple[int, str]:
+    """`led`, and the item that leads it there, in words (goals.led_by): what a run it raises says."""
     if not (row["can_assigned"] or row["can_read"]) or row["deleted_at"]:
-        return 0
+        return 0, ""
     from loam import goals  # loam.goals imports this module
 
-    return goals.led_level(conn, row["id"], None if row["can_read"] else goals.reach(conn, row["id"]))
+    return goals.led_by(conn, row["id"], None if row["can_read"] else goals.reach(conn, row["id"]))
 
 
 def passed(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
@@ -273,13 +278,14 @@ def taint_reading(conn: sqlite3.Connection, agent_id: int, run_id: int) -> None:
     the highest mark that leads into its agent's reach (`led`), so narrowing the agent or unassigning the goal later
     can't free what it read. A run that reads nothing stays as it is."""
     row = conn.execute("SELECT * FROM agent WHERE id = ?", (agent_id,)).fetchone()
-    if row is not None and (by := led(conn, row)):
+    by, why = led_by(conn, row) if row is not None else (0, "")
+    if by:
         # staff-engineer: a run with a ceiling counts what's led only up to it. What leads a goal in above the ceiling is a
         # marked item (a mention, an assignment, a comment), and every one of those is withheld from that run (`handable`);
         # the goal's own text is at most your goals' level, or `private` when it's marked, which hides it
         # (a run writes goal text only at or below its level, and a `private` one only into #private goals).
         ceiling = ceiling_of(conn, run_id)
-        taint(conn, run_id, by if ceiling is None else min(by, ceiling), "data an agent passed it")
+        taint(conn, run_id, by if ceiling is None else min(by, ceiling), why)
 
 
 def taint(conn: sqlite3.Connection, run_id: int | None, level: int, why: str) -> None:
