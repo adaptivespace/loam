@@ -497,13 +497,17 @@ def test_a_chat_runs_refusal_names_the_task_another_agent_passed_it_at_private(o
 
 
 def test_a_led_reason_names_no_goal_its_agent_cant_see(owner, agent, conn):
-    """A refusal tells the agent its run's reason, so a #private goal hidden from it is named by no title."""
+    """A refusal tells the agent its run's reason, so a #private goal hidden from it is named by no title, and an item
+    above what it reads, withheld from it, not at all."""
     reader, assistant = agent("reader", scopes=["read", "write"]), agent("assistant")  # restricted: #private goals hidden from it
     g = goal(owner, title="A quiet plan", private=True)
     with db.write(conn):
-        conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 2)",
+        conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 1)",
                      (reader["id"], g["id"], assistant["id"], "2026-10-20T09:00:00.000Z"))
-    assert goals.led_by(conn, reader["id"], None) == (2, "an assigned task on a #private goal, marked private when assistant wrote it")
+    assert goals.led_by(conn, reader["id"], None) == (1, "an assigned task on a #private goal, marked restricted when assistant wrote it")
+    with db.write(conn):
+        conn.execute("UPDATE inbox_item SET level = 2 WHERE agent_id = ?", (reader["id"],))
+    assert goals.led_by(conn, reader["id"], None) == (2, goals.LED_ABOVE)
 
 
 def test_a_failed_turns_reason_outlives_it_and_is_never_nested(owner, orchestrator, agent, conn, clock, monkeypatch, app):

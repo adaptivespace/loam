@@ -239,13 +239,14 @@ def led(conn: sqlite3.Connection, row: sqlite3.Row) -> int:
     return led_by(conn, row)[0]
 
 
-def led_by(conn: sqlite3.Connection, row: sqlite3.Row) -> tuple[int, str]:
-    """`led`, and the item that leads it there, in words (goals.led_by): what a run it raises says."""
+def led_by(conn: sqlite3.Connection, row: sqlite3.Row, run_id: int | None = None) -> tuple[int, str]:
+    """`led`, and the item that leads it there, in words (goals.led_by): what the run it raises (`run_id`) says, told
+    only what that run may read."""
     if not (row["can_assigned"] or row["can_read"]) or row["deleted_at"]:
         return 0, ""
     from loam import goals  # loam.goals imports this module
 
-    return goals.led_by(conn, row["id"], None if row["can_read"] else goals.reach(conn, row["id"]))
+    return goals.led_by(conn, row["id"], None if row["can_read"] else goals.reach(conn, row["id"]), run_id)
 
 
 def passed(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
@@ -278,7 +279,7 @@ def taint_reading(conn: sqlite3.Connection, agent_id: int, run_id: int) -> None:
     the highest mark that leads into its agent's reach (`led`), so narrowing the agent or unassigning the goal later
     can't free what it read. A run that reads nothing stays as it is."""
     row = conn.execute("SELECT * FROM agent WHERE id = ?", (agent_id,)).fetchone()
-    by, why = led_by(conn, row) if row is not None else (0, "")
+    by, why = led_by(conn, row, run_id) if row is not None else (0, "")
     if by:
         # staff-engineer: a run with a ceiling counts what's led only up to it. What leads a goal in above the ceiling is a
         # marked item (a mention, an assignment, a comment), and every one of those is withheld from that run (`handable`);

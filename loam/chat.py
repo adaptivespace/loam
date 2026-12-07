@@ -268,7 +268,7 @@ def level_and_why(conn: sqlite3.Connection, conversation_id: str, *, in_flight: 
 
 
 ANSWERS = "the chat it answers"  # what raised a run handed its chat (`level_handed`), for agents.taint
-_ANSWERS = re.compile(rf"{ANSWERS} \((?:{'|'.join(levels.LEVELS)}) since (.+)\)", re.S)
+_ANSWERS = re.compile(rf"{re.escape(ANSWERS)} \((?:{'|'.join(levels.LEVELS)}) since (.+)\)", re.S)
 
 
 def level_handed(conn: sqlite3.Connection, conversation_id: str) -> tuple[int, str]:
