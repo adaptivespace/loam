@@ -319,7 +319,7 @@ UPLOAD = {"requestBody": {"required": True, "content": {"multipart/form-data": {
     "properties": {"file": {"type": "string", "format": "binary"}, "id": {"type": "string", "description": "your own ULID"}}}}}}}
 
 
-@router.post("/goals/{goal_id}/attachments", status_code=201, openapi_extra=UPLOAD)
+@router.post("/goals/{goal_id}/attachments", status_code=201, openapi_extra=UPLOAD, dependencies=[goals.REFUSALS])
 async def post_attachment(conn: Conn, principal: Principal, goal_id: str, request: Request, response: Response) -> dict:
     """multipart/form-data: the file in `file`, and optionally your own ULID as `id` to make a retry harmless."""
     if int(request.headers.get("content-length") or 0) > MAX_FILE + FORM_SLACK:
@@ -365,7 +365,7 @@ def download(conn: Conn, request: Request, scope: goals.Scope, attachment_id: st
     return send(conn, row)
 
 
-@router.delete("/attachments/{attachment_id}", status_code=204)
+@router.delete("/attachments/{attachment_id}", status_code=204, dependencies=[goals.REFUSALS])
 def delete_attachment(conn: Conn, principal: Principal, attachment_id: str, request: Request) -> None:
     row = conn.execute("SELECT goal_id FROM attachment WHERE id = ? AND goal_id IS NOT NULL", (attachment_id,)).fetchone()
     try:  # an agent with goals `assigned`: only in its reach; gone already: a retry, harmless as before

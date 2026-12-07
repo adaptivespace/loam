@@ -22,7 +22,7 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -1568,6 +1568,32 @@ def withheld_of(request: Request, conn: Conn, principal: Principal) -> int:
 Withheld = Annotated[int, Depends(withheld_of)]
 
 
+def _refusals(request: Request, conn: Conn) -> Iterator[None]:
+    """Around a write on one goal (its id in the path, or its comment's or file's goal): a refusal past the goal's own
+    `404` says it's there, and may say what it holds (the day it would move to, a linked event, its assignee, that it's
+    #private), so on a `#private` goal it raises the run as an answer would (`answered`). It runs once the route's write
+    has rolled back and before the refusal leaves (scope "function"); a `404` (an unknown goal, or one hidden from the
+    caller) passes as it is, and so does a refusal about a goal loam can't find."""
+    try:
+        yield
+    except (ApiError, Invalid) as refused:
+        if getattr(refused, "status", 422) != 404 and is_private(conn, goal := _goal_of(conn, request.path_params), unknown=False):
+            answered(request, conn, [goal])
+        raise
+
+
+def _goal_of(conn: sqlite3.Connection, path: dict) -> str | None:
+    """The goal a write's path names: `goal_id`, or the goal of its `comment_id` or `attachment_id`."""
+    if "goal_id" in path:
+        return path["goal_id"]
+    table, key = ("comment", "comment_id") if "comment_id" in path else ("attachment", "attachment_id")
+    row = conn.execute(f"SELECT goal_id FROM {table} WHERE id = ?", (path.get(key),)).fetchone()
+    return row and row["goal_id"]
+
+
+REFUSALS = Depends(_refusals, scope="function")  # every goal, comment and file write that names one in its path
+
+
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1769,7 +1795,7 @@ def create_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, bo
     return _written(request, conn, to_json(conn, goal, today))
 
 
-@router.post("/goals/{goal_id}/plan-again", status_code=201)
+@router.post("/goals/{goal_id}/plan-again", status_code=201, dependencies=[REFUSALS])
 def plan_again_goal(conn: Conn, principal: Principal, today: Today, goal_id: str, body: PlanAgain, request: Request, response: Response):
     """A fresh copy of the goal and its steps, all unticked, in the period containing `date`. The copy and
     its steps are the caller's: an agent with goals `assigned` copies only its own goals, since a copy of one it was
@@ -1820,7 +1846,6 @@ def _marker_and_ceiling(request: Request, conn: sqlite3.Connection, principal: i
 
     thread, current = inbox.thread_of(goal_id), find(conn, goal_id)
     if marker is False and current.get("private", 1):
-        answered(request, conn, [goal_id])  # either refusal below says it's #private
         if principal != agents.OWNER_ID:
             raise ApiError(403, "level", "This goal is #private: only your owner removes that. Nothing was written")
         parent = current["parent_id"] and conn.execute("SELECT private FROM goal WHERE id = ?", (current["parent_id"],)).fetchone()
@@ -1853,7 +1878,7 @@ def _marker_and_ceiling(request: Request, conn: sqlite3.Connection, principal: i
     return write
 
 
-@router.patch("/goals/{goal_id}")
+@router.patch("/goals/{goal_id}", dependencies=[REFUSALS])
 def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal_id: str, body: GoalPatch, request: Request):
     changes = body.model_dump(exclude_unset=True)
     apply = changes.pop("apply", "this")
@@ -1882,10 +1907,10 @@ def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goa
             agents.check_goal_write(conn, principal, changes["parent_id"], getattr(request.state, "in_run", None))
     current = find(conn, goal_id)  # the assignee before this write decides who may close or reassign it
     if "done_date" in changes and _iso(changes["done_date"]) != current["done_date"]:
-        _check_assignee(request, conn, principal, goal_id, current["assignee_id"], "mark it done or reopen it")
+        agents.check_assignee(conn, principal, current["assignee_id"], "mark it done or reopen it")
     changes |= _assignment(conn, principal, changes)  # takes out assignee / assignee_id
     if changes.get("assignee_id", current["assignee_id"]) != current["assignee_id"]:
-        _check_assignee(request, conn, principal, goal_id, current["assignee_id"], "hand it back or reassign it")
+        agents.check_assignee(conn, principal, current["assignee_id"], "hand it back or reassign it")
         _check_assignee_clearance(conn, goal_id, changes["assignee_id"], marker or under or None)
     for hook in BEFORE_CHANGE:
         hook(request, conn, principal, goal_id, changes)
@@ -1908,14 +1933,6 @@ def patch_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goa
     return _written(request, conn, to_json(conn, goal, today))
 
 
-def _check_assignee(request: Request, conn: sqlite3.Connection, principal: int, goal_id: str, assignee_id: int | None,
-                    doing: str) -> None:
-    """agents.check_assignee, its refusal (which names the assignee) `answered` first."""
-    if not agents.assignees(principal, assignee_id):
-        answered(request, conn, [goal_id])
-    agents.check_assignee(conn, principal, assignee_id, doing)
-
-
 def _picked_up(request: Request, conn: sqlite3.Connection, principal: int, depth: int, goal_id: str, goal: dict, *,
                reopened: bool) -> None:
     """Timed tasks, inside the write: an occurrence that became a goal of its own, or a goal reopened or
@@ -1931,14 +1948,14 @@ def _server_tz(request: Request) -> ZoneInfo:
     return ZoneInfo(request.app.state.settings.timezone)
 
 
-@router.delete("/goals/{goal_id}", status_code=204)
+@router.delete("/goals/{goal_id}", status_code=204, dependencies=[REFUSALS])
 def delete_goal(conn: Conn, principal: Principal, today: Today, goal_id: str, request: Request, apply: Apply = "this"):
     check_write(request, conn, goal_id)
     agents.check_goal_write(conn, principal, goal_id, getattr(request.state, "in_run", None))
     delete(conn, goal_id, principal, apply, today)
 
 
-@router.post("/goals/{goal_id}/restore")
+@router.post("/goals/{goal_id}/restore", dependencies=[REFUSALS])
 def restore_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal_id: str, request: Request):
     check_write(request, conn, goal_id)
     with db.write(conn):
@@ -1949,7 +1966,7 @@ def restore_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, g
     return _written(request, conn, to_json(conn, goal, today))
 
 
-@router.post("/goals/{goal_id}/move")
+@router.post("/goals/{goal_id}/move", dependencies=[REFUSALS])
 def move_goal(conn: Conn, principal: Principal, depth: Depth, today: Today, goal_id: str, body: GoalMove, request: Request):
     sent = body.model_fields_set
     check_write(request, conn, goal_id)

@@ -201,7 +201,7 @@ def get_comments(request: Request, conn: Conn, principal: Principal, scope: goal
                                                               "next_offset": after}, budget(request))
 
 
-@router.post("/goals/{goal_id}/comments", status_code=201)
+@router.post("/goals/{goal_id}/comments", status_code=201, dependencies=[goals.REFUSALS])
 def post_comment(conn: Conn, principal: Principal, depth: Depth, goal_id: str, body: CommentIn, request: Request, response: Response):
     goals.check_write(request, conn, goal_id, comment=True)  # an agent with goals `assigned`: only in its reach
     with db.write(conn):  # the comment, the inbox items it makes and the memories of yours land together
@@ -215,7 +215,7 @@ def post_comment(conn: Conn, principal: Principal, depth: Depth, goal_id: str, b
     return _written(request, conn, row)
 
 
-@router.patch("/comments/{comment_id}")
+@router.patch("/comments/{comment_id}", dependencies=[goals.REFUSALS])
 def patch_comment(conn: Conn, principal: Principal, depth: Depth, comment_id: str, body: CommentPatch, request: Request):
     _in_reach(request, conn, comment_id)
     with db.write(conn):
@@ -225,7 +225,7 @@ def patch_comment(conn: Conn, principal: Principal, depth: Depth, comment_id: st
     return _written(request, conn, row)
 
 
-@router.delete("/comments/{comment_id}", status_code=204)
+@router.delete("/comments/{comment_id}", status_code=204, dependencies=[goals.REFUSALS])
 def delete_comment(conn: Conn, principal: Principal, comment_id: str, request: Request):
     _in_reach(request, conn, comment_id)
     remove(conn, comment_id, principal)

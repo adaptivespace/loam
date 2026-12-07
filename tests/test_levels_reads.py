@@ -346,7 +346,8 @@ def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private
     the run put back at `standard` before each call: an answer that names any of the #private goal raises it to
     `private`, and one that names none of it doesn't, though the #private goal is there. An empty answer, or a refusal
     other than the `404` an unknown id gets, says the goal is there: it answers the goal too (a #private leaf's
-    children, a #private series' history, `403 not_assignee` naming its assignee). A goals route that hands one out
+    children, a #private series' history, `403 not_assignee` naming its assignee, `422` naming the day it would move to,
+    `403 owner_only`); an ordinary goal's refusal and an unknown id's `404` don't. A goals route that hands one out
     without raising its run fails here, and so does one this walk doesn't call. The time-block calendar is `private`,
     so a block of the #private goal is written and answered."""
     s = cal["source"]
@@ -399,6 +400,19 @@ def test_every_goals_route_raises_a_private_run_where_its_answer_holds_a_private
     for change in ({"done_date": "2026-10-20"}, {"assignee_id": None}):
         assert error(call("PATCH", "/goals/{goal_id}", theirs, json=change)) == (403, "not_assignee"), change
     assert error(call("PATCH", "/goals/{goal_id}", theirs, json={"private": False})) == (403, "level")  # "This goal is #private"
+    weekly = {"recur": {"freq": "weekly", "days": ["fri"]}}  # it would move a goal done on a Wednesday: the refusal names the day
+    for title, ordinary in (("Zebra: the first visit", False), ("The first rehearsal", True)):
+        on_secret = not ordinary  # an ordinary goal's refusals raise nothing
+        done = {"goal_id": goal(owner, title=title, date="2026-10-21", done_date="2026-10-21", private=not ordinary)["id"]}
+        assert error(call("PATCH", "/goals/{goal_id}", done, json=weekly))[0] == 422
+        assert error(call("PATCH", "/goals/{goal_id}", done, json={"ceiling": "restricted"})) == (403, "owner_only")
+    on_secret = True  # a comment's and a file's refusals on it too: yours to edit, an id another file has
+    ids = {"goal_id": secret["id"], "comment_id": secret["comment"]}
+    assert call("PATCH", "/comments/{comment_id}", ids, json={"body_md": "x"}).status_code == 403
+    taken = call("POST", "/goals/{goal_id}/attachments", ids, files={"file": ("x.txt", b"x", "text/plain")}, data={"id": plain["attachment"]})
+    assert error(taken) == (409, "id_taken"), taken.text
+    # an unknown id's 404 raises nothing
+    assert error(call("PATCH", "/goals/{goal_id}", {"goal_id": "01JQZ0V3K6Y8J2M4N5P6Q7R8S9"}, json={"title": "x"})) == (404, "not_found")
     assert wrong == []
     assert GOAL_READS - called == set(), "a goals route this walk doesn't call"
 
