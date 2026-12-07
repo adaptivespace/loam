@@ -218,17 +218,21 @@ def test_no_agent_route_names_a_private_goal_to_a_run_whose_ceiling_is_restricte
 
 def test_a_body_refused_before_its_goal_is_looked_up_says_nothing_of_a_private_goal_it_cant_see(app, owner, orchestrator, conn, secret):
     """A blank or null title and a file not sent as a form are refused before the route looks its goal up: `422` for the
-    #private goal's id as for any other, for a run cleared `restricted` and a run under a `restricted` ceiling, and
-    neither run raised for it (goals.REFUSALS raises only for a goal the caller sees)."""
+    #private goal's id as for any other, for a run cleared `restricted`, a run under a `restricted` ceiling and a run of an
+    agent with `assigned`, cleared `private`, whose reach doesn't hold it; none of them raised for it (goals.REFUSALS
+    raises only for a goal `check_write` let through)."""
     walker = agent(app, owner, "walker", "read", "write")  # restricted
     keeper = agent(app, owner, "keeper", "read", "write", "contacts")  # private, under the task's ceiling
     task_with_ceiling(owner, keeper, "restricted")
-    for who in (walker, keeper):
+    worker = agent(app, owner, "worker", "assigned", "write", clearance="private")  # the goal is not in its reach
+    goal(owner, title="File the receipts", assignee_id=worker.id)  # its own task, so it has a run
+    for who, at in ((walker, 1), (keeper, 1), (worker, 0)):  # all goals, or its share: nothing more
         run = run_as(app, owner, orchestrator, who)
+        assert run.get(f"{API}/goals/{secret['id']}").status_code == 404
         for r in (run.patch(f"{API}/goals/{secret['id']}", json={"title": " "}), run.patch(f"{API}/goals/{secret['id']}", json={"title": None}),
                   run.post(f"{API}/goals/{secret['id']}/attachments", json={"name": "x.txt"})):
             assert error(r) == (422, "invalid") and SECRET not in r.text, r.text
-        assert level(conn, run) == 1, who.id  # all goals, nothing more
+        assert level(conn, run) == at, who.id
 
 
 # --- #private notes --------------------------------------------------------------------------------------------------

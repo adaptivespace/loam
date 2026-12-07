@@ -486,16 +486,12 @@ def check_write(request: Request, conn: sqlite3.Connection, goal_id: str | None,
     row, agent_id = inbox.thread_of(goal_id), request.state.principal  # an occurrence: its series' first row
     if row in hidden(conn, agent_id):  # #private, below what it reads: not there
         raise NotFound(f"Goal {goal_id} not found")
-    request.state.checked = {*getattr(request.state, "checked", ()), goal_id}  # a refusal from here on says it's there (_refusals)
-    if "assigned" not in request.state.scopes:
-        return
-    if row in own_reach(conn, agent_id, deleted=True):
-        return
-    if row in mentioned_on(conn, agent_id):
-        if comment:
-            return
+    mine = "assigned" not in request.state.scopes or row in own_reach(conn, agent_id, deleted=True)
+    if not mine and row not in mentioned_on(conn, agent_id):
+        raise NotFound(f"Goal {goal_id} not found")
+    request.state.checked = {*getattr(request.state, "checked", ()), goal_id}  # there for the caller: a refusal from here on says so (_refusals)
+    if not mine and not comment:
         raise ApiError(403, "mention_only", "You were mentioned on this goal: that lets you read it and comment on it, not change it")
-    raise NotFound(f"Goal {goal_id} not found")
 
 
 # --- #private goals and what an agent sees ---------------------------------------------------------------
@@ -1570,32 +1566,23 @@ Withheld = Annotated[int, Depends(withheld_of)]
 
 
 def _refusals(request: Request, conn: Conn) -> Iterator[None]:
-    """Around a write on a goal (its id in the path, or its comment's or file's goal; a parent in the body, as
-    `check_write` let it through): a refusal past a goal's own `404` says it's there, and may say what it holds (the day
-    it would move to, a linked event, its assignee, that it can't take subgoals), so on a `#private` goal it raises the run
-    as an answer would (`answered`). It runs once the route's write has rolled back and before the refusal leaves (scope
-    "function"). A `404` passes as it is, and so does a refusal about a goal loam can't find or one hidden from the
-    caller (a run's ceiling counted): that one is refused as an unknown one is."""
+    """Around a write on a goal (its own, its comment's or file's, or a parent its body names): a refusal past the
+    goal's `404` says it's there, and may say what it holds (the day it would move to, a linked event, its assignee, that
+    it can't take subgoals), so on a `#private` goal it raises the run as an answer would (`answered`). Past the `404` is
+    where `check_write` let the goal through (`request.state.checked`): every route this wraps asks it before any refusal
+    that depends on the goal, and one before it (a blank title, a file too big) answers an unknown id the same. It runs
+    once the route's write has rolled back and before the refusal leaves (scope "function"). A goal hidden from the caller
+    (a run's ceiling counted) never got past its `404`; the check here is the belt to that."""
     try:
         yield
     except (ApiError, Invalid) as refused:
         if getattr(refused, "status", 422) != 404:
             gone = hidden(conn, getattr(request.state, "principal", agents.OWNER_ID), getattr(request.state, "in_run", None))
-            named = {_goal_of(conn, request.path_params), *getattr(request.state, "checked", ())}
-            if found := [g for g in named if g and inbox.thread_of(g) not in gone and is_private(conn, g, unknown=False)]:
+            if found := [g for g in getattr(request.state, "checked", ()) if inbox.thread_of(g) not in gone and is_private(conn, g, unknown=False)]:
                 if conn.in_transaction:  # taint commits in a write of its own, never a stray one's
                     conn.rollback()
                 answered(request, conn, found)
         raise
-
-
-def _goal_of(conn: sqlite3.Connection, path: dict) -> str | None:
-    """The goal a write's path names: `goal_id`, or the goal of its `comment_id` or `attachment_id`; None for none."""
-    if "goal_id" in path:
-        return path["goal_id"]
-    table, key = ("comment", "comment_id") if "comment_id" in path else ("attachment", "attachment_id")
-    row = conn.execute(f"SELECT goal_id FROM {table} WHERE id = ?", (path[key],)).fetchone() if key in path else None
-    return row and row["goal_id"]
 
 
 REFUSALS = Depends(_refusals, scope="function")  # every goal, comment and file write that names one
