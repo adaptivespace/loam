@@ -510,6 +510,35 @@ def test_a_led_reason_names_no_goal_its_agent_cant_see(owner, agent, conn):
     assert goals.led_by(conn, reader["id"], None) == (2, goals.LED_ABOVE)
 
 
+def test_a_led_reason_names_no_title_above_the_level_it_raises_to(owner, orchestrator, agent, conn, app):
+    """A reason holds nothing above the level it raises its run to: a restricted item on a #private goal raises the run
+    only to restricted, so its reason names no title. That reason goes on with the chat, to an agent the goal is hidden
+    from."""
+    persona = agent("persona", scopes=["read", "write"], clearance="private")
+    other, ben = agent("other", scopes=["write"]), agent("ben", scopes=["read", "write"])  # ben: restricted
+    g = goal(owner, title="A quiet plan", private=True)
+    with db.write(conn):
+        conn.execute("INSERT INTO inbox_item (agent_id, kind, goal_id, author_id, chain_depth, created_at, level) VALUES (?, 'assigned', ?, ?, 1, ?, 1)",
+                     (persona["id"], g["id"], other["id"], "2026-10-20T09:00:00.000Z"))
+    c = new_chat(owner, persona["id"], "What's next?")
+    run = take(orchestrator, persona["id"])
+    prompt_of(app, run)  # its bundle reads goal text: raised there (loam.tokens' gate)
+    assert run_restricted(conn, run) == 1
+    finish(orchestrator, run["run_id"], reply="…")
+    hand_off(owner, c["id"], ben["id"], "Ben, your view?")
+    second = take(orchestrator, ben["id"])
+    reasons = [conn.execute("SELECT level_why FROM conversation WHERE id = ?", (c["id"],)).fetchone()[0],
+               *(conn.execute("SELECT level_why FROM agent_run WHERE id = ?", (r["run_id"],)).fetchone()[0] for r in (run, second))]
+    assert reasons[1] == "an assigned task on a #private goal, marked restricted when other wrote it"
+    assert all("A quiet plan" not in r and "a #private goal" in r for r in reasons), reasons
+    # An unmarked goal's title is at your goals' level: above the item's, no title either.
+    assert owner.patch("/ui/api/levels", json={"goals": "private", "code": owner.code()}).status_code == 200
+    plain = goal(owner, title="Plan the offsite")
+    with db.write(conn):
+        conn.execute("UPDATE inbox_item SET goal_id = ? WHERE agent_id = ?", (plain["id"], persona["id"]))
+    assert goals.led_by(conn, persona["id"], None) == (1, "an assigned task on a goal, marked restricted when other wrote it")
+
+
 def test_a_failed_turns_reason_outlives_it_and_is_never_nested(owner, orchestrator, agent, conn, clock, monkeypatch, app):
     """A turn whose run expired marked nothing: its run's row says the chat's level and why. A run handed the chat then
     carries that reason, and its own end gives the chat the reason inside, not "the chat it answers" again; Retry keeps

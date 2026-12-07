@@ -448,9 +448,10 @@ def led_level(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None) -
 def led_by(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None, run_id: int | None = None) -> tuple[int, str]:
     """`led_level`, and the first item at it (by level, then goal), in words, for the run it raises (`run_id`,
     agents.taint_reading): "an assigned task on the #private goal “Plan the review”, marked private when assistant
-    wrote it", "a pick-up of …", "a mention on …". Never the item's text, and the agent reads the reason in a refusal: a
-    goal hidden from it (#private, above what it reads, its run's ceiling counted) by no title, and an item above what
-    it reads, withheld from it, not at all (LED_ABOVE). (0, "") for nothing."""
+    wrote it", "a pick-up of …", "a mention on …". A reason holds nothing above the level it raises the run to, since
+    the run may write it there and a chat hands it on (loam.chat): never the item's text, a goal's title only at or
+    below the item's level (`_led_goal`), and an item above what the run reads, withheld from it, not at all
+    (LED_ABOVE). (0, "") for nothing."""
     cap = levels.rank(agents.cleared(conn, agent_id, run_id))
     out, why = 0, ""
     for g, level, kind, author in conn.execute(
@@ -461,27 +462,32 @@ def led_by(conn: sqlite3.Connection, agent_id: int, scope: set[str] | None, run_
         if level > out and (scope is None or inbox.thread_of(g) in scope):
             what = {"assigned": "an assigned task on", "pickup": "a pick-up of", "mention": "a mention on"}.get(kind, "a reply on")
             out, why = level, LED_ABOVE if level > cap else (
-                f"{what} {_led_goal(conn, agent_id, g, run_id)}, marked {levels.LEVELS[level]} when {agents.names(conn)[author]} wrote it")
+                f"{what} {_led_goal(conn, agent_id, g, run_id, level)}, marked {levels.LEVELS[level]} when {agents.names(conn)[author]} wrote it")
     marked = sorted(((g, level) for _, g, level in _mentions(conn, "agent_id = ? AND level > 0", (agent_id,)) if level > out),
                     key=lambda m: (-m[1], m[0]))
     shared = mentioned_on(conn, agent_id, restricted_only=True) if marked and scope is not None else set()
     for g, level in marked:
         if level > out and (scope is None or shared & scope & _thread_rows(conn, g)):
-            out, why = level, LED_ABOVE if level > cap else f"a mention on {_led_goal(conn, agent_id, g, run_id)}, marked {levels.LEVELS[level]}"
+            out, why = level, LED_ABOVE if level > cap else f"a mention on {_led_goal(conn, agent_id, g, run_id, level)}, marked {levels.LEVELS[level]}"
     return out, why
 
 
-LED_ABOVE = "a marked task in its reach"  # led_by's reason for an item above what the run reads: withheld from it, so unnamed
+LED_ABOVE = "something another agent marked on a goal it reads"  # led_by's reason for an item above what the run reads: unnamed
 
 
-def _led_goal(conn: sqlite3.Connection, agent_id: int, goal_id: str, run_id: int | None) -> str:
-    """The goal an item that led a run's level names, in its reason: by its title, "the #private goal “…”" for one
-    marked, or "a #private goal" for one hidden from the agent in that run (`hidden`, its ceiling counted)."""
+def _led_goal(conn: sqlite3.Connection, agent_id: int, goal_id: str, run_id: int | None, level: int) -> str:
+    """The goal an item at `level` (a rank) that led a run names, in its reason: by its title only where the title's own
+    level (`private` for a #private goal, else your goals') is at or below the item's, the level the reason raises
+    the run to, and the goal isn't hidden from that run (`hidden`, its ceiling counted): "the #private goal “…”" or
+    "“…”". Otherwise "a #private goal" or "a goal"."""
     thread = inbox.thread_of(goal_id)
     row = conn.execute("SELECT title, private FROM goal WHERE id = ?", (thread,)).fetchone()
-    if row is None or thread in hidden(conn, agent_id, run_id):
-        return "a #private goal"
-    return f"the #private goal “{row['title']}”" if row["private"] else f"“{row['title']}”"
+    if row is None:
+        return "a goal"
+    marked = bool(row["private"])
+    if levels.rank("private" if marked else levels.own(conn)["goals"]) > level or thread in hidden(conn, agent_id, run_id):
+        return "a #private goal" if marked else "a goal"
+    return f"the #private goal “{row['title']}”" if marked else f"“{row['title']}”"
 
 
 def _thread_rows(conn: sqlite3.Connection, goal_id: str) -> set[str]:
