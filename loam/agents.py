@@ -756,8 +756,7 @@ def _check(fields: dict) -> None:
         raise Invalid(f"{named} agents run on your ChatGPT subscription: give a model your account offers"
                       " (scripts/openai-models.sh lists them)")
     if fields["runtime"] == "opencode" and fields["model"].removeprefix("openai/") not in chatgpt.OPENCODE_MODELS:
-        raise Invalid(f"OpenCode in loam's agent runner can't run {fields['model']}: pick a model from the list. It runs"
-                      f" {', '.join(sorted(chatgpt.OPENCODE_MODELS))}")
+        raise Invalid(f"OpenCode in loam's agent runner can't run {fields['model']}: pick one from the Model list")
     if fields["runtime"] == "claude-code" and openai:
         raise Invalid("Claude Code runs Claude models; for an OpenAI model pick the OpenCode or Codex runtime")
     if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):

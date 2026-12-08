@@ -75,7 +75,7 @@ describe('the Model list of an OpenCode agent', () => {
       { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol (default)' }, { value: 'gpt-6-luna', label: 'gpt-6-luna' }]);
   });
   it('keeps a saved model the account no longer offers, marked, and a saved openai/ prefix as saved', () => {
-    expect(modelOptions(offered, 'gpt-5.5').at(-1)).toEqual({ value: 'gpt-5.5', label: 'gpt-5.5 (not offered now)' });
+    expect(modelOptions(offered, 'gpt-5.5').at(-1)).toEqual({ value: 'gpt-5.5', label: "gpt-5.5 (can't run now)" });
     expect(modelOptions(offered, 'openai/gpt-6-luna')).toEqual([
       { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol (default)' }, { value: 'openai/gpt-6-luna', label: 'gpt-6-luna' }]);
     expect(modelOptions(offered, '')).toHaveLength(2);

@@ -133,12 +133,12 @@ export const isOpenAIModel = (model: string) => OPENAI_MODEL.test(model.trim());
 export function modelOptions(offered: string[], current: string): { value: string; label: string }[] {
   const bare = current.trim().replace(/^openai\//, '');
   const options = offered.map((m, i) => ({ value: m === bare ? current : m, label: i === 0 ? `${m} (default)` : m }));
-  if (bare && !offered.includes(bare)) options.push({ value: current, label: `${current} (not offered now)` });
+  if (bare && !offered.includes(bare)) options.push({ value: current, label: `${current} (can't run now)` });
   return options;
 }
 
 /** The Model an OpenCode or Codex agent gets once its runtime's list is in: its own when the list has it, or when it's
- *  what the agent is saved with on this runtime (kept, shown as not offered now, so a save says why it can't run);
+ *  what the agent is saved with on this runtime (kept, marked "can't run now", so it never changes unseen);
  *  else the list's first, the rule scripts/runner-check.sh picks its check agent's model by: the first model your
  *  account offers that the runtime can run. */
 export function modelFor(offered: string[], model: string, runtime: Runtime, saved: { runtime: Runtime; model: string } | null): string {

@@ -389,19 +389,17 @@ def test_the_agent_page_lists_the_accounts_models_its_runtime_can_run_for_your_s
     assert agent.get(f"{API}/openai/models?runtime=opencode").status_code == 404  # no token reaches it
     monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: ["gpt-6.1-terra", "gpt-9"])
     none = owner.get("/ui/api/openai/models?runtime=opencode")
-    assert none.status_code == 409 and none.json()["error"]["code"] == "subscription_no_models"
+    assert none.status_code == 409 and none.json()["error"]["code"] == "runtime_no_models"
     assert "newer OpenCode" in none.json()["error"]["message"]
     monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: (_ for _ in ()).throw(chatgpt._expired()))
     gone = owner.get("/ui/api/openai/models?runtime=opencode")
     assert gone.status_code == 409 and gone.json()["error"]["code"] == "subscription_expired"
 
 
-def test_an_opencode_agent_on_a_model_it_cant_run_is_refused_naming_the_ones_it_can(owner):
+def test_an_opencode_agent_on_a_model_it_cant_run_is_refused_pointing_to_the_model_list(owner):
     made = owner.post(AGENTS, json={"name": "a", "scopes": ["read"], "runtime": "opencode", "model": "gpt-6.1-terra"})
     assert made.status_code == 422
-    said = made.json()["error"]["message"]
-    assert said.startswith("OpenCode in loam's agent runner can't run gpt-6.1-terra: pick a model from the list.")
-    assert all(m in said for m in chatgpt.OPENCODE_MODELS)
+    assert made.json()["error"]["message"] == "OpenCode in loam's agent runner can't run gpt-6.1-terra: pick one from the Model list"
     assert owner.post(AGENTS, json={"name": "b", "scopes": ["read"], "runtime": "codex", "model": "gpt-6.1-terra"}).status_code == 201
 
 

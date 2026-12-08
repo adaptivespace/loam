@@ -289,8 +289,8 @@ def runnable(offered: list[str], runtime: str) -> list[str]:
     what scripts/runner-check.sh runs its check agent on. 409 when OpenCode knows none of them."""
     found = offered if runtime == "codex" else [m for m in offered if m in OPENCODE_MODELS]
     if not found:
-        raise ApiError(409, "subscription_no_models", "OpenCode in loam's agent runner can't run any of the models your ChatGPT"
-                                                      " account offers; it needs a newer OpenCode")
+        raise ApiError(409, "runtime_no_models", "OpenCode in loam's agent runner can't run any of the models your ChatGPT"
+                                                 " account offers; it needs a newer OpenCode")
     return found
 
 
