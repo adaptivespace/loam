@@ -34,7 +34,7 @@ host=$1 network=$2 proxy=$3
 host_re='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' name_re='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 [[ $host =~ $host_re ]] || fail "'$host' isn't a host name like loam.example.com"
 [[ $network =~ $name_re ]] || fail "'$network' isn't a Docker network's name"
-[[ ${proxy%,cloudflare} =~ $name_re ]] || fail "'$proxy' isn't an address like traefik.edge or traefik.edge,cloudflare"
+[[ ${proxy%,cloudflare} =~ $name_re && ${proxy%,cloudflare} != cloudflare ]] || fail "'$proxy' isn't an address like traefik.edge or traefik.edge,cloudflare"
 docker network inspect "$network" >/dev/null 2>&1 || fail "there's no Docker network $network here; Traefik's network must exist first"
 
 # Under services: loam:, and under the top-level networks:. LOAM_PUBLIC_URL is a default: one set elsewhere (.env,

@@ -410,7 +410,8 @@ def client_ip(request: Request) -> str | None:
 @functools.cache  # once per process: an install behind Cloudflare that hasn't added ,cloudflare since #36
 def _cloudflare_ignored() -> None:
     log.warning("A request through LOAM_TRUSTED_PROXY carries CF-Connecting-IP, which loam ignores; with Cloudflare in "
-                "front of your proxy, add ,cloudflare to it (docs/INSTALL.md, Behind your own reverse proxy)")
+                "front of your proxy, add ,cloudflare to it (docs/INSTALL.md, Behind your own reverse proxy); "
+                "without Cloudflare in front, ignore this: a client sent it, and adding ,cloudflare would let it pick its address")
 
 
 def base_url(request: Request) -> str:
