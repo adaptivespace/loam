@@ -525,7 +525,7 @@ if [ -n "$existing" ]; then
   if [ -n "$address" ]; then where_reached "$address" "$port"; else proxy=$was_proxy; fi # an address comes with its proxy, or none
   if [ "$url" != "$was_url" ] || [ "$mode" != "$was_mode" ] || [ "$proxy" != "$was_proxy" ]; then
     if [ "$mode" != off ] && [ -n "$was_proxy" ]; then # as scripts/https.sh
-      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Give its address with --proxy; or, for loam's own https, remove your proxy's wiring from $dir/compose.override.yml first, then run this with --address. Nothing was changed"
+      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Give its address with --proxy; or, for loam's own https: delete $dir/compose.override.yml (your proxy's wiring), run this with --address localhost, then with the address you want. Nothing was changed"
     fi
     moved=1
     # The command that moves it back, should loam not start at the new address: the address, mode and proxy it has now.

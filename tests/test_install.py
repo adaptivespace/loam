@@ -401,6 +401,13 @@ def test_running_it_again_changes_nothing_and_never_rewrites_env(host):
     assert (host.loam / ".env").read_bytes() == before[host.loam / ".env"][0]
 
 
+# Moving to loam's own https while a proxy of yours serves it: the way that gets there, whole
+REFUSED_BEHIND_A_PROXY = ("loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in {dir}/.env): that proxy serves https, and"
+                          " loam's own stays off. Give its address with --proxy; or, for loam's own https: delete"
+                          " {dir}/compose.override.yml (your proxy's wiring), run this with --address localhost, then with the"
+                          " address you want. Nothing was changed")
+
+
 def test_running_it_again_with_another_address_moves_loam_there_and_back(host):
     """On a quick install, with no checkout, --address and --https change where loam is reached and how it serves
     https: LOAM_PUBLIC_URL and LOAM_HTTPS in .env, ports 80 and 443 in compose.override.yml, and a restart there."""
@@ -447,7 +454,11 @@ def test_running_it_again_with_another_address_moves_loam_there_and_back(host):
     # Behind a reverse proxy of yours, its https is loam's, as scripts/https.sh has it
     with (host.loam / ".env").open("a") as dotenv:
         dotenv.write("LOAM_TRUSTED_PROXY='proxy.web'\n")
-    assert_failed(host.install("--address", "loam.local"), f"loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in {host.loam}/.env)")
+    assert_failed(host.install("--address", "loam.local"), REFUSED_BEHIND_A_PROXY.format(dir=host.loam))
+    override.unlink()  # the way it names gets there
+    moves("--address", "localhost", url=local, mode="off")
+    moves("--address", "loam.local", url="https://loam.local", mode="internal")
+    assert 'ports: ["80:80", "443:443"]' in override.read_text()
 
 
 def test_a_move_whose_restart_fails_names_the_command_that_goes_back(host):
@@ -531,7 +542,7 @@ def test_behind_a_proxy_of_yours_it_writes_the_address_before_the_first_start_an
     assert_ok(again, f"nothing changed: loam {FIRST} runs at {PROXIED}, installed in {host.loam}")
     assert (host.loam / ".env").read_bytes() == before and "Note:" not in again.stdout
     # The same address without the proxy would be loam's own https, which the proxy's is in the way of
-    assert_failed(host.install("--address", "loam.example.org"), f"loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in {host.loam}/.env)")
+    assert_failed(host.install("--address", "loam.example.org"), REFUSED_BEHIND_A_PROXY.format(dir=host.loam))
 
 
 def test_moving_to_and_from_a_proxy_of_yours_and_the_uid_domain_a_move_leaves_behind(host):
