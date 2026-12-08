@@ -128,11 +128,51 @@ Where a device shows the root's SHA-256 fingerprint, it must be the one printed.
 
 To reach loam from elsewhere, at `https://loam.example.com` say, put a reverse proxy in front of it that ends TLS. loam's login cookie needs https, except on `localhost`.
 
-1. Tell loam where it's reached: `scripts/https.sh off https://loam.example.com`, with your address, stores it as `LOAM_PUBLIC_URL`. Then add the address your proxy connects to loam from to `.env`, as `LOAM_TRUSTED_PROXY`: its container's name, a dot, and the name of the Docker network the two share (a bare name may resolve to its address on another network, which loam would never see a request from).
+**The address must be right before loam's first start.** That start fixes the domain of the UIDs of the events loam makes in your calendars (`…@loam.example.com`), and it never changes after. A loam first started at `localhost` keeps `@localhost`, as would another loam first started there: agents couldn't tell their events apart in a calendar both write to. `install.sh` says so when the two differ.
+
+What loam needs from your proxy:
+- **Where it connects to loam from,** which loam believes forwarded headers from, and from nowhere else (`LOAM_TRUSTED_PROXY`). For a proxy in Docker: its container's name, a dot, and the name of the Docker network the two share, such as `traefik.edge` (a bare name may resolve to its address on another network, which loam would never see a request from).
+- **What it sends:** the `Host` the browser asked for, `X-Forwarded-Proto: https`, and the browser's address added to `X-Forwarded-For`. Traefik and Caddy do so by themselves. nginx needs `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+- loam serves plain http on port 8484 (`LOAM_HTTPS=off`): on a Docker network the two share, the proxy reaches it at `http://loam:8484`. Only a proxy that runs in Docker is supported: one outside Docker on this computer reaches loam through its published port, where loam sees Docker's gateway as the address it connects from, not `127.0.0.1`, so `--proxy 127.0.0.1` would trust nobody.
+
+**From a release** ([Quick install](#quick-install-from-a-release)), with no checkout:
+1. Write your proxy's wiring to `~/loam/compose.override.yml` first, so that loam joins your proxy's network at its first start. Docker Compose reads that file by itself, and `install.sh` and `update.sh` keep it. For Traefik, on its Docker network `edge`, with the entry points `web` and `websecure`, and your domain in place of `loam.example.com`:
+   ```bash
+   mkdir -p ~/loam && cat >~/loam/compose.override.yml <<'EOF'
+   services:
+     loam:
+       labels:
+         - "traefik.enable=true"
+         - "traefik.docker.network=edge"
+         - "traefik.http.routers.loam.rule=Host(`loam.example.com`)"
+         - "traefik.http.routers.loam.entrypoints=websecure"
+         - "traefik.http.routers.loam.tls=true"
+         - "traefik.http.services.loam.loadbalancer.server.port=8484"
+         - "traefik.http.routers.loam-http.rule=Host(`loam.example.com`)"
+         - "traefik.http.routers.loam-http.entrypoints=web"
+         - "traefik.http.routers.loam-http.middlewares=loam-https-redirect"
+         - "traefik.http.middlewares.loam-https-redirect.redirectscheme.scheme=https"
+         - "traefik.http.middlewares.loam-https-redirect.redirectscheme.permanent=true"
+   networks:
+     default: # loam's own network is Traefik's, which must exist already
+       name: edge
+       external: true
+   EOF
+   ```
+2. Install loam at your domain, behind that proxy:
+   ```bash
+   bash install.sh --address loam.example.com --proxy traefik.edge
+   ```
+   It writes `LOAM_PUBLIC_URL=https://loam.example.com`, `LOAM_HTTPS=off` and `LOAM_TRUSTED_PROXY=traefik.edge` to `~/loam/.env` before loam's first start, and publishes no ports 80 and 443: loam stays on `127.0.0.1:8484` for this computer as well. It prints the setup link at your domain, which works once your proxy passes it on, and what your proxy must send loam.
+
+An install that's there moves behind your proxy with the same command, after step 1, but its events keep the UID domain of its first start. `bash install.sh --address localhost` goes back to this computer only, and loam then believes no proxy's headers.
+
+**From a checkout:**
+1. Tell loam where it's reached: `scripts/https.sh off https://loam.example.com`, with your address, stores it as `LOAM_PUBLIC_URL`. Then add the address your proxy connects to loam from to `.env`, as `LOAM_TRUSTED_PROXY`:
    ```
    LOAM_TRUSTED_PROXY=traefik.edge
    ```
-2. Your proxy's wiring goes in `compose.override.yml` next to `compose.yml`. Docker Compose reads it by itself, and git ignores it, so pulling a new `compose.yml` never touches it. For Traefik, on its Docker network `edge`, with the entry points `web` and `websecure`:
+2. Your proxy's wiring goes in `compose.override.yml` next to `compose.yml`. Docker Compose reads it by itself, and git ignores it, so pulling a new `compose.yml` never touches it. For Traefik, as above, and reached through Traefik only:
    ```yaml
    services:
      loam:
@@ -157,7 +197,7 @@ To reach loam from elsewhere, at `https://loam.example.com` say, put a reverse p
    `scripts/traefik-override.sh loam.example.com edge traefik.edge` writes this for you, with `LOAM_PUBLIC_URL` and `LOAM_TRUSTED_PROXY` in the file instead of `.env`, and checks Compose reads it.
 3. Start it again: `scripts/up.sh`, which waits until loam is healthy and checks `https://loam.example.com` answers.
 
-Another proxy (Caddy, nginx) works the same way: its network as loam's `default`, as above, or as one more network under `loam:`'s `networks:`, and its address in `LOAM_TRUSTED_PROXY`. Without `ports: !reset []`, loam stays reachable on `127.0.0.1:8484` too, from this machine only.
+Another proxy (Caddy, nginx) works the same way: its network as loam's `default`, as above, or as one more network under `loam:`'s `networks:`, and its address in `LOAM_TRUSTED_PROXY` (`--proxy`). Without `ports: !reset []`, loam stays reachable on `127.0.0.1:8484` too, from this machine only.
 
 ## Backups and restore
 
@@ -302,7 +342,7 @@ From a release, with Docker alone: no copy of the repository, no git. You need a
    bash install.sh
    ```
    It asks three things. Enter takes the default in brackets:
-   - **Where you'll reach loam:** `localhost`, on this computer only; a name or address on your network or tailnet, such as `loam.local` or `192.168.1.20`, where loam serves https with a certificate authority of its own ([HTTPS](#https), `internal`); or a domain of yours whose DNS points at this computer, such as `loam.example.org`, with a certificate from Let's Encrypt (`auto`). The last two publish ports 80 and 443. A tailnet's name (`….ts.net`) counts as your network's; `--https internal` or `--https auto` overrides the guess.
+   - **Where you'll reach loam:** `localhost`, on this computer only; a name or address on your network or tailnet, such as `loam.local` or `192.168.1.20`, where loam serves https with a certificate authority of its own ([HTTPS](#https), `internal`); or a domain of yours whose DNS points at this computer, such as `loam.example.org`, with a certificate from Let's Encrypt (`auto`). The last two publish ports 80 and 443. A tailnet's name (`….ts.net`) counts as your network's; `--https internal` or `--https auto` overrides the guess. Behind a reverse proxy of yours, run it with `--address` and `--proxy` instead: [Behind your own reverse proxy](#behind-your-own-reverse-proxy).
    - **Where backups go:** `~/loam-backups` by default. loam backs itself up there every night, and `update.sh` before each update ([Backups and restore](#backups-and-restore)).
    - **Agents:** the runtimes to build the agent runner with, on this computer: `claude-code` (a Claude subscription), `opencode` or `codex` (a ChatGPT subscription), several as `claude-code,opencode`, or `none` ([Agents](#agents-optional)). Agents need Docker Engine 26 or later. With agents, loam issues the token of its orchestrator, which starts the agents' runs, into `.env`, and the orchestrator starts with loam.
 
@@ -310,7 +350,7 @@ From a release, with Docker alone: no copy of the repository, no git. You need a
 
    It checks Docker, Compose and the ports loam needs, then writes the folder `~/loam`: the release's `compose.yml`, `update.sh` and `uninstall.sh`; `reset-password.sh`, `reset-totp.sh` and `unlock.sh` for emergencies ([OPERATIONS.md §F](OPERATIONS.md#f-emergencies)); the runner's files; and `.env` with loam's new key, the version and your answers. It pulls loam's image, builds the runner if you chose agents, starts loam and prints a **setup link**, with a QR code for your phone when you reach loam at another address than `localhost`. With `internal`, it then exports loam's root certificate, which your devices trust before they open the link ([Trust loam's certificate authority](#trust-loams-certificate-authority)). You should see `Your setup link.`, the link, and then `OK: loam 2026.11.0 runs at http://localhost:8484, installed in /home/you/loam`, with your version, address and folder. Open the link (or scan the code), and [First login](#first-login) goes on from there. It works once, for 60 minutes: run `bash install.sh` again for a fresh one, which replaces it.
 
-Each question has a flag as well, for installing from a script of yours; without a terminal, the defaults answer. `bash install.sh --help` lists them. Running it again changes nothing: it keeps every file in `~/loam`, keeps your answers in `.env`, and starts loam if it's down, and the orchestrator with agents. `--address` and `--https` change an install: they move loam to another address or HTTPS mode ([HTTPS](#https)). With `--agents claude-code`, say, it adds agents to an install without them, and the orchestrator's token to `.env`. That token stays as it is while loam takes it. Revoking it in Settings → Agents → Orchestrator stops every agent run at once, and a later `install.sh` or `update.sh` leaves it so; `bash install.sh --agents claude-code`, with your runtimes, issues a new one and switches the runs on again. In a terminal, `--agents` also asks for your Claude or ChatGPT subscription and connects it ([Agents](#agents-optional)).
+Each question has a flag as well, for installing from a script of yours; without a terminal, the defaults answer. `bash install.sh --help` lists them. Running it again changes nothing: it keeps every file in `~/loam`, keeps your answers in `.env`, and starts loam if it's down, and the orchestrator with agents. `--address` and `--https` change an install: they move loam to another address or HTTPS mode ([HTTPS](#https)), and `--proxy` behind a reverse proxy of yours ([Behind your own reverse proxy](#behind-your-own-reverse-proxy)). With `--agents claude-code`, say, it adds agents to an install without them, and the orchestrator's token to `.env`. That token stays as it is while loam takes it. Revoking it in Settings → Agents → Orchestrator stops every agent run at once, and a later `install.sh` or `update.sh` leaves it so; `bash install.sh --agents claude-code`, with your runtimes, issues a new one and switches the runs on again. In a terminal, `--agents` also asks for your Claude or ChatGPT subscription and connects it ([Agents](#agents-optional)).
 
 **Back up `~/loam/.env`** somewhere safe, as you would a password. It holds `LOAM_TOTP_KEY`, which protects your authenticator secret and the secrets you save in loam: no backup of loam's data has it. If you lose or change your phone, `~/loam/reset-totp.sh` sets up a new authenticator ([OPERATIONS.md §F](OPERATIONS.md#f-emergencies)). It can't replace a lost `.env`: loam's data needs that one back.
 
