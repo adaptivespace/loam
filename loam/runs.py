@@ -557,11 +557,11 @@ def run_now(request: Request, conn: Conn, tasks: BackgroundTasks, agent_id: int)
 
 
 @owner_router.get("/openai/models")
-def get_openai_models(request: Request, conn: Conn) -> dict:
-    """For the agent page's Model list: the models your ChatGPT account offers in Codex, its default first
-    (loam.chatgpt.models). Your session only: no token reaches it. 409 without a working login, 503 when Codex can't
-    answer now."""
-    return {"models": chatgpt.models(conn, auth.fernet(request.app.state.settings))}
+def get_openai_models(request: Request, conn: Conn, runtime: Literal["codex", "opencode"]) -> dict:
+    """For the agent page's Model list: the models your ChatGPT account offers in Codex that `runtime` can run, its
+    default first (loam.chatgpt.models, runnable). Your session only: no token reaches it. 409 without a working login
+    or a model the runtime can run, 503 when Codex can't answer now."""
+    return {"models": chatgpt.runnable(chatgpt.models(conn, auth.fernet(request.app.state.settings)), runtime)}
 
 
 @owner_router.get("/agents/{agent_id}/runs")

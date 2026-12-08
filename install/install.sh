@@ -13,15 +13,18 @@
 #      container resolve outside names, so it could leak data through DNS lookups)
 #   5. pulls loam's image
 #   6. writes the folder (default ~/loam): those files, and .env (mode 600) with a new LOAM_TOTP_KEY, LOAM_VERSION
-#      pinned, LOAM_PUBLIC_URL, LOAM_HTTPS, LOAM_BACKUP_DIR and COMPOSE_PROJECT_NAME, all before loam's first start.
-#      An existing .env keeps your answers, a LOAM_TIMEZONE in it included, but for LOAM_PUBLIC_URL and LOAM_HTTPS
-#      when --address or --https moves loam: then compose.override.yml publishes ports 80 and 443 for https, and
-#      goes again for localhost if it's still just what this wrote. A run that finds .env keeps every file there
+#      pinned, LOAM_PUBLIC_URL, LOAM_HTTPS, LOAM_TRUSTED_PROXY with --proxy, LOAM_BACKUP_DIR and COMPOSE_PROJECT_NAME,
+#      all before loam's first start, which fixes the domain of the UIDs of the events loam makes (loam/instance.py).
+#      An existing .env keeps your answers, a LOAM_TIMEZONE in it included, but for LOAM_PUBLIC_URL, LOAM_HTTPS and
+#      LOAM_TRUSTED_PROXY when --address or --https moves loam: then compose.override.yml publishes ports 80 and 443
+#      for https, and goes again for http if it's just what this wrote. A run that finds .env keeps every file there
 #   7. builds the agent runner on this computer, with the runtimes you chose (none: no agents)
 #   8. starts loam, waits until it's healthy, and prints a setup link for your browser and its QR code for a phone: it
-#      works once, for 60 minutes. Run this again for a fresh one, while loam has no account
+#      works once, for 60 minutes. Run this again for a fresh one, while loam has no account. On an install that's
+#      there, it says so when the events' UID domain isn't the host loam is reached at (moved after its first start)
 #   9. with https internal: exports the root of loam's own certificate authority to loam-root.crt in the folder, and
-#      prints its SHA-256 fingerprint and where docs/INSTALL.md says how your devices trust it
+#      prints its SHA-256 fingerprint and where docs/INSTALL.md says how your devices trust it. With --proxy: prints
+#      what your reverse proxy must send loam
 #  10. with agents: loam issues the orchestrator's token into .env (LOAM_ORCHESTRATOR_TOKEN), which a run again keeps
 #      while loam takes it (one revoked in Settings → Agents only --agents replaces), and the orchestrator starts with
 #      it, checked to reach loam and the socket proxy; loam never gets the Docker socket (ADR 0004)
@@ -30,18 +33,23 @@
 #      it goes into .env as CLAUDE_CODE_OAUTH_TOKEN, and loam restarts with it. ChatGPT: loam signs in itself (loam
 #      openai-login: an address and a code for any browser). Again: it reconnects. Without a terminal it says how to later
 #
-# Usage: bash install.sh [--dir FOLDER] [--address ADDRESS] [--https internal|auto] [--backups FOLDER] [--agents RUNTIMES]
-#                        [--version VERSION] [--repo OWNER/NAME]
+# Usage: bash install.sh [--dir FOLDER] [--address ADDRESS] [--https internal|auto | --proxy PROXY]
+#                        [--backups FOLDER] [--agents RUNTIMES] [--version VERSION] [--repo OWNER/NAME]
 #   --dir       where loam's files go (default ~/loam): a new folder, or one of an earlier run; never / or your home.
 #               Its name names loam's Docker project and data volume
 #   --address   where you reach loam, which picks how it serves https: localhost (the default: this computer only, over
 #               http); a name or address on your network or tailnet, e.g. loam.local, 192.168.1.20 or
 #               loam.tail1234.ts.net (https with loam's own certificate authority); or a domain of yours whose DNS
 #               points here, e.g. loam.example.org (https with Let's Encrypt). The last two publish ports 80 and 443.
-#               On an install that's there, it moves loam to that address, and restarts it there
+#               With --proxy, the name your reverse proxy serves loam at. On an install that's there, it moves loam to
+#               that address, and restarts it there; without --proxy, loam trusts no proxy of yours there
 #   --https     internal or auto, in place of what the address picks: internal for a public name that Let's Encrypt
 #               can't reach from the internet; auto for a public one the rules take for a tailnet's (*.ts.net).
 #               Alone, on an install that serves https, it changes the mode for the address loam has
+#   --proxy     with --address, behind a reverse proxy of yours that serves https for loam (Traefik, Caddy, nginx): where
+#               it connects to loam from, as loam sees it, e.g. traefik.edge (its container's name, a dot, and the name
+#               of the Docker network the two share). loam serves plain http on its port then, believes the forwarded
+#               headers of that proxy only (LOAM_TRUSTED_PROXY), and publishes no ports 80 and 443
 #   --backups   where loam backs itself up every night, and update.sh before each update (default ~/loam-backups)
 #   --agents    the runtimes to build the agent runner with, separated by commas: claude-code (on a Claude
 #               subscription), codex and opencode (on a ChatGPT subscription), each downloaded from npm under its own
@@ -239,16 +247,17 @@ services:
   loam:
 $PORTS"
 
-dir=$HOME/loam address="" https="" backups="" agents="" version=""
+dir=$HOME/loam address="" https="" proxy="" backups="" agents="" version=""
 while [ $# -gt 0 ]; do
   case $1 in
     -h | --help) usage ;;
-    --dir | --address | --https | --backups | --agents | --version | --repo)
+    --dir | --address | --https | --proxy | --backups | --agents | --version | --repo)
       [ -n "${2:-}" ] || fail "$1 needs a value (see $ME --help)"
       case $1 in
         --dir) dir=$2 ;;
         --address) address=$2 ;;
         --https) https=$2 ;;
+        --proxy) proxy=$2 ;;
         --backups) backups=$2 ;;
         --agents) agents=$2 ;;
         --version) version=$2 ;;
@@ -260,6 +269,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ -n "$proxy" ]; then
+  [ -n "$address" ] || fail "--proxy goes with --address, the name your proxy serves loam at: e.g. --address loam.example.org --proxy traefik.edge"
+  [ -z "$https" ] || fail "--proxy: your proxy serves https, and loam's own stays off, so --https doesn't go with it"
+  [[ $proxy =~ ^[A-Za-z0-9]([A-Za-z0-9.:_-]*[A-Za-z0-9])?$ ]] ||
+    fail "--proxy takes where your proxy connects to loam from: a name like traefik.edge or an address like 172.18.0.5, not '$proxy'"
+fi
 
 absolute() { # absolute <path>: from where you ran this, or from your home with ~/ (typed at a question, no shell expands
   # it); without the slashes it may end with
@@ -289,19 +304,24 @@ ask() { # ask <variable> <question> <default>: the flag's answer; else, in a ter
 }
 
 where_reached() { # where_reached <address> <port>: sets mode (LOAM_HTTPS) and url (LOAM_PUBLIC_URL), by ADR 0042's rules,
-  # unless --https names the mode
+  # unless --https names the mode; behind --proxy, https is the proxy's and loam's own is off
   local host own
   host=${1#https://}
   host=$(printf '%s' "${host%/}" | tr '[:upper:]' '[:lower:]')
   case $host in
     localhost | 127.0.0.1)
       [ -z "$https" ] || fail "--https is for a name or an address: loam on localhost is plain http"
+      [ -z "$proxy" ] || fail "--proxy is for the name your proxy serves loam at, not localhost"
       mode=off url=http://localhost:$2
       return 0
       ;;
   esac
   [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
     fail "'$1' isn't localhost, a name or an address like loam.example.org or 192.168.1.20 (no http://, no port, no path)"
+  if [ -n "$proxy" ]; then
+    mode=off url=https://$host
+    return 0
+  fi
   # An address, or a name on your own network, which Let's Encrypt can't check (as scripts/https.sh); a tailnet's
   # names are public, but reach only the tailnet: loam's own CA for both
   own=""
@@ -487,7 +507,7 @@ step "3. Your answers"
 build="" # the runtimes to build the runner with now
 chosen="" # the runtimes --agents, or the question, names: agents asked for, whose subscription this connects
 back="" # with moved, the command that moves loam back
-moved="" was_mode=off # set when --address or --https moves an install that's there; the mode it had
+moved="" was_mode=off was_proxy="" # set when --address or --https moves an install that's there; the mode and proxy it had
 if [ -n "$existing" ]; then
   kept_backups=$(env_get LOAM_BACKUP_DIR) || kept_backups=""
   if [ -n "$backups" ] && [ "$(absolute "$backups")" != "$kept_backups" ]; then
@@ -495,24 +515,32 @@ if [ -n "$existing" ]; then
   fi
   was_url=$(env_get LOAM_PUBLIC_URL) || was_url=http://localhost:$port
   was_mode=$(env_get LOAM_HTTPS) || was_mode=off
+  was_proxy=$(env_get LOAM_TRUSTED_PROXY) || was_proxy=""
   url=$was_url mode=$was_mode
   if [ -n "$https" ] && [ -z "$address" ]; then # the mode alone: for the name loam serves now
     [ "$was_mode" != off ] ||
       fail "--https takes --address with it here: loam is reached at $was_url, without https of its own. Nothing was changed"
     address=$was_url
   fi
-  if [ -n "$address" ]; then where_reached "$address" "$port"; fi
-  if [ "$url" != "$was_url" ] || [ "$mode" != "$was_mode" ]; then
-    if [ "$mode" != off ] && env_get LOAM_TRUSTED_PROXY >/dev/null; then # as scripts/https.sh
-      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Nothing was changed"
+  if [ -n "$address" ]; then where_reached "$address" "$port"; else proxy=$was_proxy; fi # an address comes with its proxy, or none
+  if [ "$url" != "$was_url" ] || [ "$mode" != "$was_mode" ] || [ "$proxy" != "$was_proxy" ]; then
+    if [ "$mode" != off ] && [ -n "$was_proxy" ]; then # as scripts/https.sh
+      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Give its address with --proxy; or, for loam's own https: delete $dir/compose.override.yml (your proxy's wiring), run this with --address localhost, then with the address you want. Nothing was changed"
     fi
     moved=1
-    # The command that moves it back, should loam not start at the new address: the address and mode it has now.
-    # staff-engineer: a LOAM_PUBLIC_URL with off that isn't localhost's (a proxy's, set by hand) is beyond install.sh,
-    # which goes back to localhost then; that .env line, put back by hand, is the rest of the way.
+    # The command that moves it back, should loam not start at the new address: the address, mode and proxy it has now.
+    # staff-engineer: a LOAM_PUBLIC_URL with off that isn't localhost's and has no LOAM_TRUSTED_PROXY (Tailscale
+    # Serve's, set by hand) is beyond install.sh, which goes back to localhost then; that .env line, put back by hand,
+    # is the rest of the way.
     back="bash install.sh"
     if [ "$dir" != "$home/loam" ]; then back="$back --dir $(printf '%q' "$dir")"; fi
-    if [ "$was_mode" = off ]; then back="$back --address localhost"; else back="$back --address ${was_url#https://} --https $was_mode"; fi
+    if [ -n "$was_proxy" ]; then
+      back="$back --address $(printf '%q' "${was_url#https://}") --proxy $(printf '%q' "$was_proxy")"
+    elif [ "$was_mode" = off ]; then
+      back="$back --address localhost"
+    else
+      back="$back --address ${was_url#https://} --https $was_mode"
+    fi
   fi
   built=$(runner_runtimes)
   if [ -n "$agents" ]; then
@@ -523,12 +551,15 @@ if [ -n "$existing" ]; then
     [ "$chosen" = "$built" ] || build=$chosen
   fi
   if [ -n "$moved" ]; then
-    echo "  loam moves from $was_url (https: $was_mode) to $url (https: $mode); backups go to ${kept_backups:-nowhere}."
+    echo "  loam moves from $was_url (https: $was_mode${was_proxy:+, through your proxy $was_proxy}) to $url (https: $mode${proxy:+, through your proxy $proxy}); backups go to ${kept_backups:-nowhere}."
   else
-    echo "  Kept from $dir/.env: loam is reached at $url; backups go to ${kept_backups:-nowhere}."
+    echo "  Kept from $dir/.env: loam is reached at $url${proxy:+, through your proxy $proxy}; backups go to ${kept_backups:-nowhere}."
   fi
   echo "  Agents: ${built:-none}${build:+; the runner is built anew with ${build// /, }}."
 else
+  if [ -t 0 ] && [ -z "$address" ]; then
+    echo "  Behind a reverse proxy of yours, which serves https for loam? Then stop here (Ctrl-C; nothing is written yet), and run this with --address and --proxy: bash install.sh --help says how."
+  fi
   ask address "Where will you reach loam: localhost (this computer only), a name on your network (e.g. loam.local) or a domain of yours (e.g. loam.example.org)?" localhost
   ask backups "The folder for backups" "$HOME/loam-backups"
   ask agents "Agents: which runtimes, separated by commas (${RUNTIMES// /, }), or none" none
@@ -537,7 +568,7 @@ else
   case $backups in *\'* | *$'\n'* | *:*) fail "the backup folder's name can't hold a ', a : (compose mounts it into loam by it) or a line break" ;; esac
   chosen_runtimes "$agents"
   build=$chosen
-  echo "  loam is reached at $url (https: $mode); backups go to $backups; agents: ${chosen:-none}."
+  echo "  loam is reached at $url (https: $mode${proxy:+, through your proxy $proxy}); backups go to $backups; agents: ${chosen:-none}."
 fi
 
 step "4. The folder, Docker and the ports"
@@ -629,7 +660,7 @@ if [ "$mode" != off ] && [ ! -e compose.override.yml ]; then
   printf '%s\n' "$OURS" >compose.override.yml
   wrote=1
   echo "  compose.override.yml: written, publishing ports 80 and 443"
-elif [ "$mode" = off ] && [ -n "$moved" ] && [ -e compose.override.yml ]; then
+elif [ "$mode" = off ] && [ "$was_mode" != off ] && [ -e compose.override.yml ]; then # moved off https
   if [ "$(cat compose.override.yml)" = "$OURS" ]; then
     rm compose.override.yml
     wrote=1
@@ -641,8 +672,13 @@ fi
 if [ -n "$moved" ]; then
   env_set LOAM_HTTPS "$mode" # stopped between the two, the same command again finishes the move
   env_set LOAM_PUBLIC_URL "$url"
+  said="LOAM_PUBLIC_URL is $url and LOAM_HTTPS $mode"
+  if [ "$proxy" != "$was_proxy" ]; then
+    env_set LOAM_TRUSTED_PROXY "$proxy" # empty: loam believes no proxy's headers
+    said="LOAM_PUBLIC_URL is $url, LOAM_HTTPS $mode and LOAM_TRUSTED_PROXY ${proxy:-empty}"
+  fi
   wrote=1
-  echo "  .env: LOAM_PUBLIC_URL is $url and LOAM_HTTPS $mode now; the rest is kept as it is"
+  echo "  .env: $said now; the rest is kept as it is"
 elif [ -n "$existing" ]; then
   echo "  .env: kept as it is"
 else
@@ -658,6 +694,7 @@ else
     echo "LOAM_TOTP_KEY='$key'"
     echo "LOAM_PUBLIC_URL='$url'"
     echo "LOAM_HTTPS='$mode'"
+    if [ -n "$proxy" ]; then echo "LOAM_TRUSTED_PROXY='$proxy'"; fi
     echo "LOAM_BACKUP_DIR='$backups'"
     echo "# Compose's project, and so the name of loam's data volume (${project}_loam_data), whatever this folder is called"
     echo "COMPOSE_PROJECT_NAME='$project'"
@@ -700,6 +737,20 @@ else
   compose up -d || fail "loam didn't start (error above). $again"
   wait_healthy || fail "loam isn't healthy; its log is above. $again"
 fi
+if [ -n "$existing" ]; then # loam's first start fixed the domain of its events' UIDs (loam/instance.py): one a move left behind
+  domain=$(docker exec "$CONTAINER" python -c 'import sys
+import sqlite3
+from urllib.parse import urlsplit
+from loam import instance
+domain = instance.uid_domain(sqlite3.connect("file:/data/loam.db?mode=ro", uri=True))
+if domain != urlsplit(sys.argv[1]).hostname:
+    print(domain)' "$url" 2>/dev/null) || domain=""
+  if [ -n "$domain" ]; then
+    echo "  Note: the events loam makes in your calendars have UIDs that end in @$domain, fixed at loam's first start: its"
+    echo "  address now doesn't change that, ever. It matters only if another loam that first started at $domain too writes to"
+    echo "  your calendars: agents couldn't tell its events from this one's."
+  fi
+fi
 
 echo
 # A fresh link each run (ADR 0050), in place of any before it; with an account, it says to log in instead. A
@@ -713,6 +764,18 @@ fi
 if [ "$mode" = internal ]; then # after the link, which it's for: a device that opens it meets loam's certificate first
   step "9. loam's certificate authority, for your devices"
   trust_root
+elif [ -n "$proxy" ]; then # after the link, which works once your proxy passes it on
+  step "9. Your reverse proxy"
+  cat <<EOF
+  loam serves plain http on its port 8484, and the link above works once your proxy passes ${url#https://} on to it:
+  - your proxy ends https for ${url#https://}, and reaches loam at http://loam:8484 on a Docker network the two share
+    (in $dir/compose.override.yml), or wherever it reaches loam's port 8484
+  - loam sees it connect from $proxy (LOAM_TRUSTED_PROXY in .env), and believes forwarded headers from there only
+  - it sends loam the Host the browser asked for (${url#https://}), X-Forwarded-Proto: https, and the browser's address
+    added to X-Forwarded-For. Traefik and Caddy do so by themselves; nginx needs proxy_set_header for each
+  docs/INSTALL.md, "Behind your own reverse proxy", has the wiring for Traefik:
+  https://github.com/$REPO/blob/${RELEASE:-$version}/docs/INSTALL.md#behind-your-own-reverse-proxy
+EOF
 fi
 if [ -n "$(runner_runtimes)" ]; then # after the link, which a failure here mustn't hide: loam runs without it
   step "10. The orchestrator, which starts the agents' runs"

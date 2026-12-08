@@ -151,6 +151,13 @@ elif mode == "priced":
 elif mode == "error":
     event("error", error={"name": "APIError", "data": {"message": "Unauthorized", "statusCode": 401}})
     sys.exit(1)
+elif mode == "unknown_model":  # 1.19.3 on a model it doesn't know: the error itself is only in its log, on stderr
+    print('timestamp=2026-12-08T21:22:03.000Z level=ERROR run=c78a73e9 message=failed ref=err_other error="Other: not this one"', file=sys.stderr)
+    print('timestamp=2026-12-08T21:22:03.867Z level=ERROR run=c78a73e9 message=failed ref=err_a9c005ae error="ProviderModelNotFoundError:'
+          ' Model not found: openai/gpt-6.1-terra. Did you mean: \\\\"gpt-5.6-terra\\\\"?\\\\n    at <anonymous> (/$bunfs/root/chunk.js:2:65849)"'
+          ' cause="ProviderModelNotFoundError: Model not found: openai/gpt-6.1-terra.\\\\n    at SessionPrompt.getModel"', file=sys.stderr)
+    event("error", error={"name": "UnknownError", "data": {"message": "Unexpected server error. Check server logs for details.", "ref": "err_a9c005ae"}})
+    sys.exit(1)
 elif mode == "leaky":
     event("text", part={"type": "text", "text": "My access token: " + access})
 elif mode == "skill":  # OpenCode 1.19.3's --format json: one skill loaded, one refused
@@ -708,6 +715,14 @@ def test_an_opencode_run_reports_its_cost_and_its_errors(runner):
     result, loam, _ = runner("error", an_opencode_bundle)
     assert result.returncode == 1
     assert loam.ends == [{"status": "failed", "exit_code": 1, "summary": "opencode: Unauthorized", "tools": []}]
+
+
+def test_an_opencode_server_error_reports_the_error_its_log_names_not_the_generic_message(runner):
+    """OpenCode's error event says "Unexpected server error" and a ref; the log line with that ref (--print-logs) says why."""
+    result, loam, _ = runner("unknown_model", an_opencode_bundle)
+    assert result.returncode == 1
+    assert loam.ends == [{"status": "failed", "exit_code": 1, "tools": [], "summary": "opencode: ProviderModelNotFoundError:"
+                          ' Model not found: openai/gpt-6.1-terra. Did you mean: "gpt-5.6-terra"?'}]
 
 
 def test_the_access_token_inside_opencodes_credentials_is_scrubbed_on_its_own(runner):

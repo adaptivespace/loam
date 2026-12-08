@@ -401,6 +401,13 @@ def test_running_it_again_changes_nothing_and_never_rewrites_env(host):
     assert (host.loam / ".env").read_bytes() == before[host.loam / ".env"][0]
 
 
+# Moving to loam's own https while a proxy of yours serves it: the way that gets there, whole
+REFUSED_BEHIND_A_PROXY = ("loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in {dir}/.env): that proxy serves https, and"
+                          " loam's own stays off. Give its address with --proxy; or, for loam's own https: delete"
+                          " {dir}/compose.override.yml (your proxy's wiring), run this with --address localhost, then with the"
+                          " address you want. Nothing was changed")
+
+
 def test_running_it_again_with_another_address_moves_loam_there_and_back(host):
     """On a quick install, with no checkout, --address and --https change where loam is reached and how it serves
     https: LOAM_PUBLIC_URL and LOAM_HTTPS in .env, ports 80 and 443 in compose.override.yml, and a restart there."""
@@ -447,7 +454,11 @@ def test_running_it_again_with_another_address_moves_loam_there_and_back(host):
     # Behind a reverse proxy of yours, its https is loam's, as scripts/https.sh has it
     with (host.loam / ".env").open("a") as dotenv:
         dotenv.write("LOAM_TRUSTED_PROXY='proxy.web'\n")
-    assert_failed(host.install("--address", "loam.local"), f"loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in {host.loam}/.env)")
+    assert_failed(host.install("--address", "loam.local"), REFUSED_BEHIND_A_PROXY.format(dir=host.loam))
+    override.unlink()  # the way it names gets there
+    moves("--address", "localhost", url=local, mode="off")
+    moves("--address", "loam.local", url="https://loam.local", mode="internal")
+    assert 'ports: ["80:80", "443:443"]' in override.read_text()
 
 
 def test_a_move_whose_restart_fails_names_the_command_that_goes_back(host):
@@ -478,6 +489,90 @@ def test_a_move_whose_restart_fails_names_the_command_that_goes_back(host):
     assert_ok(host.run(host.loam / "uninstall.sh", "--delete-data", "--yes"), f"loam and its data are deleted; the backups in"
               f" {host.home}/loam-backups stay; {host.loam} stays, with what isn't loam's in it")
     assert [p.name for p in host.loam.iterdir()] == ["compose.override.yml"]
+
+
+
+PROXIED = "https://loam.example.org"
+TRAEFIK = """services:
+  loam:
+    labels: ["traefik.enable=true"]
+networks:
+  default:
+    name: edge
+    external: true
+"""
+
+
+def uid_domain(host: Host, domain: str) -> None:
+    """What loam's first start fixed (loam.instance.settle), as it would have at that address: the fake's loam fixed
+    its own (FAKE_PUBLIC_URL's host)."""
+    with closing(sqlite3.connect(host.volume / "loam.db")) as c, c:
+        c.execute("INSERT OR REPLACE INTO instance (id, uid_domain) VALUES (1, ?)", (domain,))
+
+
+def test_behind_a_proxy_of_yours_it_writes_the_address_before_the_first_start_and_says_what_the_proxy_sends(host):
+    """--proxy: LOAM_PUBLIC_URL, LOAM_HTTPS off and LOAM_TRUSTED_PROXY in .env before loam first starts, the proxy's
+    wiring (written first) kept, loam's own port and no 80 and 443; and what the proxy must send loam."""
+    host.loam.mkdir()
+    override = host.loam / "compose.override.yml"
+    override.write_text(TRAEFIK)  # the proxy's network, before the first start
+    host.env["FAKE_PUBLIC_URL"] = PROXIED
+    result = host.install("--address", PROXIED, "--proxy", "traefik.edge")
+    assert_ok(result, f"loam {FIRST} runs at {PROXIED}, installed in {host.loam}")
+
+    env = host.dotenv()
+    assert list(env) == ["LOAM_VERSION", "LOAM_TOTP_KEY", "LOAM_PUBLIC_URL", "LOAM_HTTPS", "LOAM_TRUSTED_PROXY",
+                         "LOAM_BACKUP_DIR", "COMPOSE_PROJECT_NAME"]
+    assert (env["LOAM_PUBLIC_URL"], env["LOAM_HTTPS"], env["LOAM_TRUSTED_PROXY"]) == (PROXIED, "off", "traefik.edge")
+    assert override.read_text() == TRAEFIK and not (host.loam / "loam-root.crt").exists()
+    calls = host.docker_calls()
+    assert calls.index(" pull ") < calls.index(" up -d")  # .env written before it
+    assert f"  Ports {host.port} are free.\n" in result.stdout  # loam's own port only: no 80 and 443
+    assert "(https: off, through your proxy traefik.edge)" in result.stdout
+    assert [m[0] for m in LINK.findall(result.stdout)] == [PROXIED]
+    out = result.stdout[result.stdout.index("9. Your reverse proxy"):]
+    assert "loam sees it connect from traefik.edge (LOAM_TRUSTED_PROXY in .env)" in out
+    assert "the Host the browser asked for (loam.example.org), X-Forwarded-Proto: https" in out
+    assert f"https://github.com/{OWNER_REPO}/blob/{FIRST}/docs/INSTALL.md#behind-your-own-reverse-proxy" in out
+
+    # Again, as it was: nothing changes, and the domain its first start fixed is the address's, so no note
+    uid_domain(host, "loam.example.org")
+    before = (host.loam / ".env").read_bytes()
+    again = host.install("--address", "loam.example.org", "--proxy", "traefik.edge")
+    assert_ok(again, f"nothing changed: loam {FIRST} runs at {PROXIED}, installed in {host.loam}")
+    assert (host.loam / ".env").read_bytes() == before and "Note:" not in again.stdout
+    # The same address without the proxy would be loam's own https, which the proxy's is in the way of
+    assert_failed(host.install("--address", "loam.example.org"), REFUSED_BEHIND_A_PROXY.format(dir=host.loam))
+
+
+def test_moving_to_and_from_a_proxy_of_yours_and_the_uid_domain_a_move_leaves_behind(host):
+    """A quick install at localhost moves behind a proxy and back; loam's first start fixed its events' UID domain,
+    which install.sh names when it isn't the address's host. A failed move names the way back, the proxy with it."""
+    local = f"http://localhost:{host.port}"
+    assert_ok(host.install())
+    uid_domain(host, "localhost")
+    env = (host.loam / ".env").read_text()
+
+    moved = host.install("--address", "loam.example.org", "--proxy", "traefik.edge")
+    assert_ok(moved, f"loam {FIRST} runs at {PROXIED}, installed in {host.loam}")
+    assert (host.dotenv()["LOAM_PUBLIC_URL"], host.dotenv()["LOAM_HTTPS"], host.dotenv()["LOAM_TRUSTED_PROXY"]) == (PROXIED, "off", "traefik.edge")
+    assert ".env: LOAM_PUBLIC_URL is https://loam.example.org, LOAM_HTTPS off and LOAM_TRUSTED_PROXY traefik.edge now" in moved.stdout
+    assert not (host.loam / "compose.override.yml").exists()
+    assert "Note: the events loam makes in your calendars have UIDs that end in @localhost, fixed at loam's first start" in moved.stdout
+
+    (host.tmp / "unhealthy-version").write_text(FIRST)
+    failed = host.install("--address", "localhost")
+    assert_failed(failed, f"loam isn't healthy; its log is above. Run this again once that's fixed: what's written is kept;"
+                          f" or go back to {PROXIED} with: bash install.sh --address loam.example.org --proxy traefik.edge")
+    assert host.dotenv()["LOAM_TRUSTED_PROXY"] == ""  # localhost: loam believes no proxy's headers
+    (host.tmp / "unhealthy-version").unlink()
+    assert_ok(host.install("--address", "loam.example.org", "--proxy", "traefik.edge"))
+    assert host.dotenv()["LOAM_TRUSTED_PROXY"] == "traefik.edge"
+
+    back = host.install("--address", "localhost")
+    assert_ok(back, f"loam {FIRST} runs at {local}, installed in {host.loam}")
+    assert "Note:" not in back.stdout  # localhost again, as at its first start
+    assert (host.loam / ".env").read_text() == env + "LOAM_TRUSTED_PROXY=''\n"  # every other line as it was
 
 
 CLAUDE_TOKEN = "sk-ant-oat01-test-only-not-a-real-token-0123456789"  # as `claude setup-token` prints one
@@ -761,6 +856,10 @@ def test_agents_start_the_orchestrator_with_a_token_loam_issues_once(host, orche
     (["--address", "loam.local", "--https", "auto"], {}, "loam.local is an address, or a name on your own network, which Let's Encrypt can't check"),
     (["--address", "loam.example.org", "--https", "off"], {}, "--https takes internal or auto, not 'off'"),
     (["--https", "internal"], {}, "--https is for a name or an address: loam on localhost is plain http"),
+    (["--proxy", "traefik.edge"], {}, "--proxy goes with --address, the name your proxy serves loam at"),
+    (["--address", "loam.example.org", "--proxy", "traefik.edge", "--https", "internal"], {}, "--proxy: your proxy serves https"),
+    (["--address", "localhost", "--proxy", "traefik.edge"], {}, "--proxy is for the name your proxy serves loam at, not localhost"),
+    (["--address", "loam.example.org", "--proxy", "traefik.edge'"], {}, "--proxy takes where your proxy connects to loam from"),
     (["--agents", "gemini"], {}, "--agents: 'gemini' is no runtime; the runtimes are claude-code, codex, opencode"),
     (["--version", "2026.13.0"], {}, "'2026.13.0' isn't a release of loam"),
     (["--version", "2026.12.0"], {}, "couldn't download compose.yml of loam 2026.12.0"),

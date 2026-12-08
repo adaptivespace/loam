@@ -321,14 +321,25 @@ test('Agents: Codex is offered only when the runner has it, and a grant it canâ€
     if (route.request().method() !== 'GET') return route.fallback();
     await route.fulfill({ json: { ...(await (await route.fetch()).json()), runtimes: ['claude-code', 'codex', 'opencode'] } });
   });
-  await page.route('**/ui/api/openai/models', (route) => route.fulfill({ json: { models: ['gpt-6-luna', 'gpt-6-sol'] } }));
+  const models = { codex: ['gpt-6.1-terra', 'gpt-6-luna'], opencode: ['gpt-6-luna', 'gpt-6-sol'] }; // what each can run of the account's
+  await page.route((url) => url.pathname === '/ui/api/openai/models', (route) =>
+    route.fulfill({ json: { models: models[new URL(route.request().url()).searchParams.get('runtime') as keyof typeof models] } }));
   await toAgents(page);
   await page.getByRole('region', { name: 'Agents' }).getByRole('link', { name: 'New agent' }).click();
   await tab(page, 'Profile');
   const runtime = page.getByRole('combobox', { name: 'Runtime' });
   await expect(runtime.locator('option')).toHaveText(['Claude Code', 'OpenCode', 'Codex']);
+  const model = page.getByRole('combobox', { name: 'Model' });
+  await runtime.selectOption('opencode');
+  await expect(model).toHaveValue('gpt-6-luna'); // the first the account offers that OpenCode can run
+  await runtime.selectOption('codex'); // asked again, for Codex: the account's default
+  await expect(model.locator('option')).toHaveText(['gpt-6.1-terra (default)', 'gpt-6-luna']);
+  await expect(model).toHaveValue('gpt-6-luna'); // what it had, which Codex runs too
+  await model.selectOption('gpt-6.1-terra');
+  await runtime.selectOption('opencode'); // which OpenCode can't run: back to its first
+  await expect(model.locator('option')).toHaveText(['gpt-6-luna (default)', 'gpt-6-sol']);
+  await expect(model).toHaveValue('gpt-6-luna');
   await runtime.selectOption('codex');
-  await expect(page.getByRole('combobox', { name: 'Model' })).toHaveValue('gpt-6-luna'); // the account's default
   await tab(page, 'Access');
   const refused = page.getByRole('status').filter({ hasText: 'Codex reads, finds and searches files only with its shell' });
   await page.getByLabel('Read files', { exact: true }).check();
