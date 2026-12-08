@@ -93,9 +93,9 @@ elif mode in ("stream", "hang"):  # a chat reply written slowly: Claude Code 2.1
 
 # Stands in for codex the same way: `codex exec --json`, one event per line (checked against 0.170.0). It records
 # its home (CODEX_HOME) with each file's mode, and what of the secrets reached its environment.
-CODEX_AUTH = json.dumps({"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None,
+CODEX_AUTH = json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None,
                          "tokens": {"id_token": "chatgpt-access-" + "b" * 40, "access_token": "chatgpt-access-" + "b" * 40,
-                                    "refresh_token": "", "account_id": "acct-1"}})
+                                    "refresh_token": "", "account_id": "acct-1"}, "last_refresh": "2026-10-22T06:00:00+00:00"})
 FAKE_CODEX = """#!PYTHON
 import json, os, sys
 home = os.environ.get("CODEX_HOME", "")
