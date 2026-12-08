@@ -28,7 +28,8 @@
     <label class="field"><span>Model</span>
       {#if onChatGPT(form.runtime) && offered}
         <select class="input mono" bind:value={form.model} aria-label="Model">{#each modelOptions(offered, form.model) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
-        <span class="hint">What your ChatGPT plan offers in Codex now, its default first.</span>
+        <span class="hint">{form.runtime === 'opencode' ? 'What your ChatGPT plan offers now that OpenCode can run, its default first.'
+          : 'What your ChatGPT plan offers in Codex now, its default first.'}</span>
       {:else}
         <input class="input mono" bind:value={form.model} maxlength="80" placeholder={form.runtime === 'claude-code' ? 'claude-opus-5-5' : offeredError ? 'gpt-…' : 'Asking ChatGPT…'} aria-label="Model" autocomplete="off" spellcheck="false" />
         {#if onChatGPT(form.runtime) && offeredError}

@@ -126,14 +126,24 @@ export const TRIGGERS: Record<Run['trigger'], string> = { schedule: 'Schedule (r
 const OPENAI_MODEL = /^(openai\/)?(gpt|o\d|codex)[\w.-]*$/; // as loam checks an OpenCode or Codex agent's model (loam/agents.py)
 export const isOpenAIModel = (model: string) => OPENAI_MODEL.test(model.trim());
 
-/** The Model list of an OpenCode or Codex agent: the models your ChatGPT account offers in Codex, its default first and marked
- *  so, and the agent's own model at the end when the account doesn't offer it (any more), so a saved one never
- *  vanishes from the form unseen. A saved `openai/<id>` stays as saved when `<id>` is offered. */
+/** The Model list of an OpenCode or Codex agent: the models your ChatGPT account offers that its runtime can run (GET
+ *  /openai/models), the first marked as the default, and the agent's own model at the end when it isn't among them
+ *  (any more), so a saved one never vanishes from the form unseen. A saved `openai/<id>` stays as saved when `<id>` is
+ *  offered. */
 export function modelOptions(offered: string[], current: string): { value: string; label: string }[] {
   const bare = current.trim().replace(/^openai\//, '');
   const options = offered.map((m, i) => ({ value: m === bare ? current : m, label: i === 0 ? `${m} (default)` : m }));
-  if (bare && !offered.includes(bare)) options.push({ value: current, label: `${current} (not offered now)` });
+  if (bare && !offered.includes(bare)) options.push({ value: current, label: `${current} (can't run now)` });
   return options;
+}
+
+/** The Model an OpenCode or Codex agent gets once its runtime's list is in: its own when the list has it, or when it's
+ *  what the agent is saved with on this runtime (kept, marked "can't run now", so it never changes unseen);
+ *  else the list's first, the rule scripts/runner-check.sh picks its check agent's model by: the first model your
+ *  account offers that the runtime can run. */
+export function modelFor(offered: string[], model: string, runtime: Runtime, saved: { runtime: Runtime; model: string } | null): string {
+  if (offered.includes(model.trim().replace(/^openai\//, '')) || (saved?.runtime === runtime && saved.model === model)) return model;
+  return offered[0] ?? model;
 }
 
 /** The daily cap on the agent page: "3 of 20 runs today", and whether it's reached. Every run counts, whatever

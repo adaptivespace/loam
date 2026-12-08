@@ -385,7 +385,7 @@ function fold(keep) {
     }
     if (e.type === "text" && typeof e.part?.text === "string" && e.part.text.trim()) f.answer = f.text = e.part.text.trim(); // OpenCode
     if (e.type === "step_finish" && Number.isFinite(e.part?.cost)) f.cost += e.part.cost;
-    if (e.type === "error") f.errors.push(String(e.error?.data?.message ?? e.error?.name ?? "error"));
+    if (e.type === "error") f.errors.push({ message: String(e.error?.data?.message ?? e.error?.name ?? "error"), ref: e.error?.data?.ref });
     if (e.type === "item.completed" && e.item && typeof e.item.type === "string") codexItem(e.item); // Codex
     if (e.type === "turn.completed") f.turn = "completed";
     if (e.type === "turn.failed") {
@@ -482,13 +482,24 @@ function run(bundle, dir, home) {
 const ERR_LINES = 12;
 const lastWords = (err) => err.trim().split("\n").map((l) => l.trimEnd()).filter(Boolean).slice(-ERR_LINES).join(" | ");
 
+// OpenCode's error event for a failure inside it says only "Unexpected server error. Check server logs for details." and
+// a ref; its log line on stderr with that ref (--print-logs --log-level ERROR, loam.bundle) holds the error itself, e.g.
+// error="ProviderModelNotFoundError: Model not found: openai/gpt-6.1-terra. Did you mean: …" (checked against 1.19.3).
+// Its first line only: a stack trace follows as \n in the same value.
+const logged = (err, ref) => {
+  if (typeof ref !== "string" || !/^err_[A-Za-z0-9]+$/.test(ref)) return null;
+  const said = err.split("\n").find((l) => l.includes(` ref=${ref} `))?.match(/ error="((?:[^"\\]|\\.)*)"/)?.[1];
+  return said ? said.split("\\n")[0].replace(/\\(["\\])/g, "$1") : null;
+};
+
 function judgeOpencode({ code, signal, out, err, timedOut }) {
   const base = { exitCode: code ?? undefined, costUsd: out.cost > 0 ? out.cost : undefined };
   if (ended) return { ...base, status: "failed", summary: ENDED };
   if (timedOut) return { ...base, status: "failed", summary: "Stopped: the run was about to expire" };
   if (stopping) return { ...base, status: "failed", summary: `Stopped by ${stopping}` };
   if (code === 0 && !out.errors.length) return { ...base, status: "ok", summary: out.answer };
-  const why = out.errors.length ? `opencode: ${out.errors.join("; ")}` : (lastWords(err) || `opencode exited with ${signal ?? `code ${code}`}`);
+  const why = out.errors.length ? `opencode: ${out.errors.map((e) => logged(err, e.ref) ?? e.message).join("; ")}`
+    : (lastWords(err) || `opencode exited with ${signal ?? `code ${code}`}`);
   return { ...base, status: "failed", summary: why };
 }
 
