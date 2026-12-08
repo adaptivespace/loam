@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aboveClearance, access, clearanceNeeds, clearanceProblem, NEW_AGENT, OWN_START, atLevel, consequence, grantText, withGrant, withResource, restrictedBy, capabilities, costLimitNote, definitionOf, exportBlock, lineDiff, versionChanges, type Version, gatewayLine, TRIGGERS, memoryKey, memoryLine, toolsLine, withPage, type Memory, transcriptLines, bySession, inUserMd, dirtyTabs, formOf, formProblem, grantLevel, isOpenAIModel, modelOptions, codexProblem, onChatGPT, runtimeOptions, type Runtime, pickupLabel, privateAccounts, privateSources, pullAssignee, restriction, runsToday, type Definition, type GrantTarget, type Scope, privateVaults, withVaultGrant, writeRefused, type VaultTarget, skillsLine, skillsNote, type SkillTarget, githubReach, privateRepos, withGitHubGrant, withRepo, type GitHubRepo, actNote, definitionLevel, profileNeed, readingNote, readsAbove, readsAt, underCeiling, ceilingNote, privateGoalsNote } from './agents';
+import { aboveClearance, access, clearanceNeeds, clearanceProblem, NEW_AGENT, OWN_START, atLevel, consequence, grantText, withGrant, withResource, restrictedBy, capabilities, costLimitNote, definitionOf, exportBlock, lineDiff, versionChanges, type Version, gatewayLine, TRIGGERS, memoryKey, memoryLine, toolsLine, withPage, type Memory, transcriptLines, bySession, inUserMd, dirtyTabs, formOf, formProblem, grantLevel, isOpenAIModel, modelFor, modelOptions, codexProblem, onChatGPT, runtimeOptions, type Runtime, pickupLabel, privateAccounts, privateSources, pullAssignee, restriction, runsToday, type Definition, type GrantTarget, type Scope, privateVaults, withVaultGrant, writeRefused, type VaultTarget, skillsLine, skillsNote, type SkillTarget, githubReach, privateRepos, withGitHubGrant, withRepo, type GitHubRepo, actNote, definitionLevel, profileNeed, readingNote, readsAbove, readsAt, underCeiling, ceilingNote, privateGoalsNote } from './agents';
 import { splitTime } from './format';
 
 const [assistant, briefing, health] = [{ id: 3, name: 'assistant' }, { id: 4, name: 'Briefing' }, { id: 7, name: 'net-health' }];
@@ -79,6 +79,14 @@ describe('the Model list of an OpenCode agent', () => {
     expect(modelOptions(offered, 'openai/gpt-6-luna')).toEqual([
       { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol (default)' }, { value: 'openai/gpt-6-luna', label: 'gpt-6-luna' }]);
     expect(modelOptions(offered, '')).toHaveLength(2);
+  });
+  it('picks the first the runtime can run, as runner-check.sh does, unless the model is listed or saved on this runtime', () => {
+    expect(modelFor(offered, '', 'opencode', null)).toBe('gpt-6.1-sol'); // new
+    expect(modelFor(offered, 'claude-opus-5-5', 'opencode', null)).toBe('gpt-6.1-sol'); // left from Claude Code
+    expect(modelFor(offered, 'gpt-6.1-terra', 'opencode', null)).toBe('gpt-6.1-sol'); // Codex's, which OpenCode can't run
+    expect(modelFor(offered, 'gpt-6.1-terra', 'opencode', { runtime: 'codex', model: 'gpt-6.1-terra' })).toBe('gpt-6.1-sol');
+    expect(modelFor(offered, 'gpt-6.1-terra', 'opencode', { runtime: 'opencode', model: 'gpt-6.1-terra' })).toBe('gpt-6.1-terra'); // saved: shown, not swapped
+    expect(modelFor(offered, 'openai/gpt-6-luna', 'opencode', null)).toBe('openai/gpt-6-luna');
   });
   it('tells an OpenAI model from a Claude one, as loam does', () => {
     expect([isOpenAIModel('gpt-6.1-sol'), isOpenAIModel('openai/o3'), isOpenAIModel('claude-opus-5-5'), isOpenAIModel('')]).toEqual([true, true, false, false]);

@@ -33,7 +33,8 @@ depends on the plan, OpenAI's rollout and retirements (gpt-5.4 and gpt-5.4-mini 
 Codex CLI does for its model picker (github.com/openai/codex, codex-rs/codex-api/src/endpoint/models.rs): GET
 /backend-api/codex/models?client_version=… with the access token and ChatGPT-Account-ID. The answer is for that client
 version (Codex caches it per version and doesn't filter it by version itself). Codex's picker shows the models with
-`visibility` "list", by `priority`, the first as its default.
+`visibility` "list", by `priority`, the first as its default. Codex runs every one of them; OpenCode only those in the
+model list it ships with (OPENCODE_MODELS): `runnable` says which, for the agent page's Model list.
 """
 
 import base64
@@ -67,6 +68,17 @@ CODEX = "https://chatgpt.com/backend-api/codex"  # where OpenCode sends a ChatGP
 # still be refused to it. scripts/runner-check.sh --runtime opencode is what proves one works.
 CODEX_VERSION = "0.163.0"
 SLUG = re.compile(r"[A-Za-z0-9._-]{1,80}")  # a model id as an agent's Model takes it; the backend's answer is not trusted
+# The models OpenCode 1.19.3, the runner's (runner/Dockerfile), runs on a ChatGPT login: `opencode models openai`, from
+# the list it ships with (the runner turns off its fetch of a newer one). A run on any other model the account offers fails
+# at once (ProviderModelNotFoundError): the account gets new models before the pinned OpenCode knows them.
+# staff-engineer: loam's copy, not the image's own answer (ADR 0045's amendment). tests/test_runtimes.py checks it
+# against the pinned binary (`make runtime-check`), so bumping OpenCode means updating it.
+OPENCODE_MODELS = frozenset({
+    "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-fast", "gpt-5.4-mini", "gpt-5.4-mini-fast", "gpt-5.4-mini-flex", "gpt-5.5",
+    "gpt-5.5-fast", "gpt-5.6-luna", "gpt-5.6-luna-fast", "gpt-5.6-sol", "gpt-5.6-sol-fast", "gpt-5.6-terra",
+    "gpt-5.6-terra-fast", "gpt-6-astra", "gpt-6-astra-fast", "gpt-6-astra-ultrafast", "gpt-6-luna", "gpt-6-luna-fast",
+    "gpt-6-sol", "gpt-6-sol-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-sol-ultrafast",
+})
 
 _lock = threading.Lock()  # one refresh at a time: a refresh token works once
 
@@ -246,8 +258,8 @@ def _refresh(current: dict, transport: httpx.BaseTransport | None, now: datetime
 
 def models(conn: sqlite3.Connection, fernet: Fernet, transport: httpx.BaseTransport | None = None,
            clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> list[str]:
-    """The models the ChatGPT account offers in Codex, as Codex's picker lists them: Codex's default first. Each is a
-    model an OpenCode agent can name. 409 when there's no login or it stopped working, 503 when Codex can't answer."""
+    """The models the ChatGPT account offers in Codex, as Codex's picker lists them: Codex's default first. Codex runs
+    each; OpenCode only some (`runnable`). 409 when there's no login or it stopped working, 503 when Codex can't answer."""
     current = _valid(conn, fernet, clock(), transport, clock)
     headers = {"Authorization": f"Bearer {current['access']}", "originator": "opencode"}  # as OpenCode's runs present themselves
     if current.get("account_id"):
@@ -268,6 +280,17 @@ def models(conn: sqlite3.Connection, fernet: Fernet, transport: httpx.BaseTransp
         raise ApiError(503, "subscription_unavailable", f"{CODEX}'s model list wasn't in the shape Codex reads") from None
     if not found:
         raise ApiError(409, "subscription_no_models", "Your ChatGPT account offers no models in Codex; check your plan")
+    return found
+
+
+def runnable(offered: list[str], runtime: str) -> list[str]:
+    """Of the models the account offers (`models`), those an agent on `runtime` can run, in the account's order: every
+    one on Codex, the client the account offers them to; on OpenCode, those it knows (OPENCODE_MODELS). The first is
+    what scripts/runner-check.sh runs its check agent on. 409 when OpenCode knows none of them."""
+    found = offered if runtime == "codex" else [m for m in offered if m in OPENCODE_MODELS]
+    if not found:
+        raise ApiError(409, "subscription_no_models", "OpenCode in loam's agent runner can't run any of the models your ChatGPT"
+                                                      " account offers; it needs a newer OpenCode")
     return found
 
 

@@ -306,7 +306,8 @@ def test_the_opencode_config_allows_exactly_the_agents_tools(tools, allowed):
 @pytest.mark.parametrize("model, used", [("gpt-6-luna", "openai/gpt-6-luna"), ("openai/gpt-6-luna", "openai/gpt-6-luna")])
 def test_the_opencode_command(model, used):
     rendered = bundle.opencode(definition(model=model), "Do your work")
-    assert rendered["command"] == ["opencode", "run", "Do your work", "--agent", "loam", "--model", used, "--title", "loam run", "--format", "json"]
+    assert rendered["command"] == ["opencode", "run", "Do your work", "--agent", "loam", "--model", used, "--title", "loam run", "--format", "json",
+                                   "--print-logs", "--log-level", "ERROR"]  # its errors on stderr: the runner reports the one that failed it
     assert json.loads(rendered["files"]["opencode.json"])["agent"]["loam"]["model"] == used
 
 
@@ -364,7 +365,8 @@ def test_an_opencode_agent_runs_with_its_bundle_and_the_orchestrator_learns_its_
 
 
 @pytest.mark.parametrize("runtime, model, ok", [
-    ("opencode", "", False), ("opencode", "gpt-6-luna", True), ("opencode", "openai/gpt-6.1-sol", True), ("opencode", "o3", True),
+    ("opencode", "", False), ("opencode", "gpt-6-luna", True), ("opencode", "openai/gpt-6.1-sol", True), ("opencode", "o3", False),
+    ("opencode", "gpt-6.1-terra", False), ("opencode", "openai/gpt-6.1-terra", False),  # offered to Codex, unknown to OpenCode 1.19.3
     ("opencode", "claude-opus-5-5", False), ("opencode", "anthropic/claude-opus-5-5", False),
     ("claude-code", "haiku", True), ("claude-code", "claude-opus-5-5", True), ("claude-code", "gpt-5.5", False),
     ("claude-code", "openai/gpt-5.5", False),
@@ -374,16 +376,33 @@ def test_each_runtime_takes_only_its_own_models(owner, runtime, model, ok):
     assert (made.status_code == 201) is ok, made.text
 
 
-def test_the_agent_page_lists_the_accounts_models_for_your_session_only(app, owner, mint, monkeypatch):
+def test_the_agent_page_lists_the_accounts_models_its_runtime_can_run_for_your_session_only(app, owner, mint, monkeypatch):
+    """The account's models in its order; for OpenCode only those it knows, so the first is the one runner-check.sh picks."""
     asked = []
-    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: asked.append(1) or ["gpt-6.1-sol", "gpt-6-luna"])
-    r = owner.get("/ui/api/openai/models")
-    assert (r.status_code, r.json(), asked) == (200, {"models": ["gpt-6.1-sol", "gpt-6-luna"]}, [1])
+    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: asked.append(1) or ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"])
+    r = owner.get("/ui/api/openai/models?runtime=codex")
+    assert (r.status_code, r.json(), asked) == (200, {"models": ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]}, [1])
+    assert owner.get("/ui/api/openai/models?runtime=opencode").json() == {"models": ["gpt-6.1-sol", "gpt-6-luna"]}
+    assert owner.get("/ui/api/openai/models").status_code == 422  # every caller says which runtime
+    assert owner.get("/ui/api/openai/models?runtime=claude-code").status_code == 422
     agent = bearer(app, mint("assistant")["token"])
-    assert agent.get(f"{API}/openai/models").status_code == 404  # no token reaches it
+    assert agent.get(f"{API}/openai/models?runtime=opencode").status_code == 404  # no token reaches it
+    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: ["gpt-6.1-terra", "gpt-9"])
+    none = owner.get("/ui/api/openai/models?runtime=opencode")
+    assert none.status_code == 409 and none.json()["error"]["code"] == "subscription_no_models"
+    assert "newer OpenCode" in none.json()["error"]["message"]
     monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: (_ for _ in ()).throw(chatgpt._expired()))
-    gone = owner.get("/ui/api/openai/models")
+    gone = owner.get("/ui/api/openai/models?runtime=opencode")
     assert gone.status_code == 409 and gone.json()["error"]["code"] == "subscription_expired"
+
+
+def test_an_opencode_agent_on_a_model_it_cant_run_is_refused_naming_the_ones_it_can(owner):
+    made = owner.post(AGENTS, json={"name": "a", "scopes": ["read"], "runtime": "opencode", "model": "gpt-6.1-terra"})
+    assert made.status_code == 422
+    said = made.json()["error"]["message"]
+    assert said.startswith("OpenCode in loam's agent runner can't run gpt-6.1-terra: pick a model from the list.")
+    assert all(m in said for m in chatgpt.OPENCODE_MODELS)
+    assert owner.post(AGENTS, json={"name": "b", "scopes": ["read"], "runtime": "codex", "model": "gpt-6.1-terra"}).status_code == 201
 
 
 def test_the_reach_check_asks_with_a_runs_token_and_looks_only_at_statuses(held):

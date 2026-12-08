@@ -46,7 +46,7 @@ from socketserver import StreamRequestHandler, ThreadingTCPServer
 import pytest
 from test_runner import ENTRYPOINT, RUN_TOKEN, FakeLoam, a_bundle
 
-from loam import bundle, cli, mcp, skills
+from loam import bundle, chatgpt, cli, mcp, skills
 
 RUNTIMES = Path(os.environ["LOAM_RUNTIMES"]) if os.environ.get("LOAM_RUNTIMES") else None
 pytestmark = pytest.mark.skipif(RUNTIMES is None, reason="LOAM_RUNTIMES isn't set: `make runtime-check` runs these")
@@ -301,6 +301,40 @@ def test_the_runner_reports_the_tools_and_keeps_the_transcript_from_the_runtimes
     assert end["tools"] == [{"name": tool, "calls": 1, "errors": int(refused)}]
     events = [json.loads(line) for line in end["transcript"].split("\n")]
     assert events[-1]["type"] == ("result" if runtime == "claude-code" else "step_finish") and RUN_TOKEN not in end["transcript"]
+
+
+def test_opencode_runs_the_models_loam_says_it_does(tmp_path):
+    """chatgpt.OPENCODE_MODELS is what the pinned OpenCode lists for a ChatGPT login, offline as in the runner (the agent
+    page offers an OpenCode agent only these): bumping OpenCode means updating it."""
+    login = json.dumps({"openai": {"type": "oauth", "refresh": "", "access": "", "expires": 0}})
+    done = subprocess.run([str(RUNTIMES / "opencode"), "models", "openai"], capture_output=True, text=True, timeout=60,
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "OPENCODE_AUTH_CONTENT": login} | IMAGE_ENV)
+    assert done.returncode == 0, done.stderr
+    assert {m.removeprefix("openai/") for m in done.stdout.split()} == chatgpt.OPENCODE_MODELS
+
+
+def test_the_runner_reports_why_opencode_cant_run_a_model_it_doesnt_know(tmp_path):
+    """OpenCode's own error event says only "Unexpected server error"; the runner reports the error its log names."""
+    model = FakeModel("openai", "read", {})
+    agent = {"name": "check", "description": "", "soul_md": "You are a test agent.", "runtime": "opencode", "model": "gpt-6.1-terra",
+             "builtin_tools_json": "[]"}
+    rendered = rendered_for("opencode", agent, model)
+    loam = FakeLoam({})
+    loam.bundle = a_bundle(loam.url, runtime="opencode", files=rendered["files"], command=rendered["command"], prompt=rendered["command"][2],
+                            secrets={})
+    (tmp_path / "home").mkdir()
+    (tmp_path / "tmp").mkdir()
+    env = runtime_env("opencode", model, tmp_path / "home") | {"TMPDIR": str(tmp_path / "tmp"), "LOAM_URL": loam.url, "LOAM_RUN_ID": "7",
+                                                                "LOAM_RUN_TOKEN": RUN_TOKEN}
+    try:
+        done = subprocess.run(["node", str(ENTRYPOINT)], env=env, capture_output=True, text=True, timeout=120)
+    finally:
+        model.server.shutdown()
+        loam.server.shutdown()
+    [end] = loam.ends
+    assert end["status"] == "failed", (end, done.stderr)
+    assert end["summary"].startswith("opencode: ProviderModelNotFoundError: Model not found: openai/gpt-6.1-terra."), end
+    assert model.requests == []  # refused before it asks the model
 
 
 @pytest.mark.parametrize("runtime", ["claude-code", "opencode"])

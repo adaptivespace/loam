@@ -233,8 +233,8 @@ def test_create_and_edit_an_agent(owner):
     a = made.json()
     assert (a["name"], a["description"], a["soul_md"], a["runtime"], a["model"], a["scopes"], a["state"], a["version"]) == \
         ("assistant", "Plans my week", SOUL, "claude-code", "claude-opus-5-5", ["read", "write"], "enabled", 1)
-    edited = owner.patch(f"{AGENTS}/{a['id']}", json={"runtime": "opencode", "model": "gpt-5", "scopes": ["read"]}).json()
-    assert (edited["runtime"], edited["model"], edited["scopes"], edited["soul_md"], edited["version"]) == ("opencode", "gpt-5", ["read"], SOUL, 2)
+    edited = owner.patch(f"{AGENTS}/{a['id']}", json={"runtime": "opencode", "model": "gpt-5.5", "scopes": ["read"]}).json()
+    assert (edited["runtime"], edited["model"], edited["scopes"], edited["soul_md"], edited["version"]) == ("opencode", "gpt-5.5", ["read"], SOUL, 2)
     assert [x["name"] for x in owner.get(AGENTS).json()["agents"]] == ["assistant"]
     assert owner.get(f"{AGENTS}/999").status_code == 404
 

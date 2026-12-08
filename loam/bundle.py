@@ -129,10 +129,12 @@ and against a fake OpenAI endpoint, 2026-10-22):
   global config, which the runner's empty home doesn't have; their tools would be denied and not offered. Checked by
   running OpenCode 1.19.3 with this bundle against a local loam and a fake Responses API (2026-10-22): it initializes
   with 2025-11-25, offers the model loam's tools and the allowed built-ins only, and its calls reach loam.
-- `opencode run PROMPT --agent loam --model openai/<model> --title … --format json`: one JSON event per line (`text`,
-  `step_finish` with `cost`, `error`), exit code 1 on an error. `--title` keeps it from spending a model call on one.
-  OpenCode sends `<model>` as the request's model unchanged (its `api.id` in `opencode models openai --verbose`, and
-  the body against a fake endpoint); a model it doesn't know fails the run with "Unexpected server error".
+- `opencode run PROMPT --agent loam --model openai/<model> --title … --format json --print-logs --log-level ERROR`: one
+  JSON event per line (`text`, `step_finish` with `cost`, `error`), exit code 1 on an error. `--title` keeps it from
+  spending a model call on one. OpenCode sends `<model>` as the request's model unchanged (its `api.id` in `opencode
+  models openai --verbose`, and the body against a fake endpoint). A model it doesn't know (chatgpt.OPENCODE_MODELS)
+  fails the run with an `error` event that says only "Unexpected server error" and a `ref`; its log line with that ref,
+  which `--print-logs` puts on stderr, holds the error itself (`ProviderModelNotFoundError: …`): the runner reports that.
   OpenCode wraps an argument holding spaces in double quotes before it sends it, so the model sees the prompt quoted.
 - Its credentials come from OPENCODE_AUTH_CONTENT (loam.chatgpt), not a file; the runner image sets the switches
   that keep it from fetching models, plugins or updates (runner/Dockerfile).
@@ -406,7 +408,8 @@ def opencode(definition: dict, prompt: str, skills: list[str] = (), stream: bool
               "permission": {"*": "deny"},
               "agent": {"loam": {"mode": "primary", "description": definition["description"] or definition["name"], "model": model,
                                   "prompt": "{file:./system-prompt.md}", "permission": {"*": "deny"} | {k: "allow" for k in allowed} | skill}}}
-    command = ["opencode", "run", prompt, "--agent", "loam", "--model", model, "--title", "loam run", "--format", "json"]
+    command = ["opencode", "run", prompt, "--agent", "loam", "--model", model, "--title", "loam run", "--format", "json",
+               "--print-logs", "--log-level", "ERROR"]
     files = {"system-prompt.md": system_prompt(definition, user_md), "opencode.json": json.dumps(config, indent=2) + "\n"}
     return {"files": files, "command": command, "skills_dir": ".opencode/skills"}
 

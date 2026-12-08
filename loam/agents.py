@@ -69,7 +69,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
-from loam import db, levels, wake
+from loam import chatgpt, db, levels, wake
 from loam.errors import Invalid, NotFound
 from loam.http import ApiError, get_db, get_principal
 
@@ -755,6 +755,9 @@ def _check(fields: dict) -> None:
     if named and not openai:  # no default: what a ChatGPT plan offers changes (loam.chatgpt.models)
         raise Invalid(f"{named} agents run on your ChatGPT subscription: give a model your account offers"
                       " (scripts/openai-models.sh lists them)")
+    if fields["runtime"] == "opencode" and fields["model"].removeprefix("openai/") not in chatgpt.OPENCODE_MODELS:
+        raise Invalid(f"OpenCode in loam's agent runner can't run {fields['model']}: pick a model from the list. It runs"
+                      f" {', '.join(sorted(chatgpt.OPENCODE_MODELS))}")
     if fields["runtime"] == "claude-code" and openai:
         raise Invalid("Claude Code runs Claude models; for an OpenAI model pick the OpenCode or Codex runtime")
     if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):
