@@ -13,7 +13,7 @@ from datetime import timedelta
 import pytest
 
 from conftest import BASE
-from test_opencode import NOW, AGENTS, API, Held, a_login, bearer, jwt
+from test_opencode import NOW, AGENTS, API, Held, OpenAI, a_login, bearer, jwt
 from loam import agents, auth, bundle, chatgpt, db, secrets
 from loam.http import ApiError
 
@@ -37,15 +37,24 @@ ACCESS = jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9", "c
 
 
 def test_a_codex_run_gets_the_access_token_as_codexs_auth_file_and_nothing_more(held):
-    """Codex's own shape for tokens a host refreshes (chatgptAuthTokens: it never refreshes or writes them itself), the
-    access token standing in for the id token, as Codex builds it; the refresh token never leaves loam."""
+    """Codex's own sign-in (`chatgpt`), with `last_refresh`, without which Codex sends no token and every run failed with
+    a 401 (#29); the access token stands in for the id token; the refresh token never leaves loam."""
     held.put(a_login(access=ACCESS))
     handed = chatgpt.codex_auth(held.conn, held.fernet, NOW + timedelta(minutes=30), clock=lambda: NOW)
     assert list(handed) == ["auth.json"]
-    assert json.loads(handed["auth.json"]) == {"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None,
-                                               "tokens": {"id_token": ACCESS, "access_token": ACCESS, "refresh_token": "", "account_id": "acct-9"}}
+    assert json.loads(handed["auth.json"]) == {"auth_mode": "chatgpt", "OPENAI_API_KEY": None,
+                                               "tokens": {"id_token": ACCESS, "access_token": ACCESS, "refresh_token": "", "account_id": "acct-9"},
+                                               "last_refresh": (NOW - timedelta(days=1)).isoformat()}
     assert "refresh-1" not in handed["auth.json"]
     assert secrets.scrub(f"leaked {ACCESS}") == "leaked [redacted]"
+
+
+def test_a_token_refreshed_for_a_codex_run_is_handed_out_as_refreshed_then(held):
+    """last_refresh must be present and truthful: the refresh's time, not the sign-in's."""
+    openai = OpenAI()
+    held.put(a_login(expires_in=timedelta(minutes=5)))
+    handed = json.loads(chatgpt.codex_auth(held.conn, held.fernet, NOW + timedelta(minutes=30), openai.transport, clock=lambda: NOW)["auth.json"])
+    assert handed["tokens"]["access_token"] == "access-2" and handed["last_refresh"] == NOW.isoformat()
 
 
 def test_a_login_without_an_account_is_refused_for_codex(held):

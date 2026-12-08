@@ -826,6 +826,7 @@ class FakeChatGPT(FakeModel):
         self.server.shutdown()  # FakeModel's plain HTTP one
         self.server.server_close()
         model, plan = self, [(tool, args), *then]
+        self.logins: list[tuple] = []  # each request's Authorization and ChatGPT-Account-ID: the real backend needs both (#29)
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -842,12 +843,14 @@ class FakeChatGPT(FakeModel):
 
             def do_GET(self):
                 model.paths.append(f"GET {self.path}")
+                model.logins.append((self.headers.get("Authorization"), self.headers.get("ChatGPT-Account-ID")))
                 if self.path.startswith("/backend-api/wham/accounts/check"):
                     return self._send(200, json.dumps(FakeChatGPT.ACCOUNTS).encode())
                 self._send(404, b"{}")
 
             def do_POST(self):
                 model.paths.append(f"POST {self.path}")
+                model.logins.append((self.headers.get("Authorization"), self.headers.get("ChatGPT-Account-ID")))
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if self.path != "/backend-api/codex/responses":
                     return self._send(404, b"{}")
@@ -898,12 +901,17 @@ def for_fake(config: str, model: FakeChatGPT) -> str:
             + config.replace("[features]\n", "[features]\nenable_request_compression = false\n"))
 
 
+# An unsigned token for the fake backend, valid for a while: a session's runs take well under its two hours
+CODEX_TOKEN = "e30." + base64.urlsafe_b64encode(json.dumps({
+    "https://api.openai.com/auth": {"chatgpt_account_id": "acct-9", "chatgpt_plan_type": "plus"}, "exp": int(time.time()) + 7200,
+}).encode()).decode().rstrip("=") + ".sig"
+
+
 def codex_login() -> str:
-    """A login as loam.chatgpt.codex_auth hands it out, for a fake backend: an unsigned token, valid for a while."""
-    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9", "chatgpt_plan_type": "plus"}, "exp": int(time.time()) + 7200}
-    token = "e30." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".sig"
-    return json.dumps({"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None,
-                       "tokens": {"id_token": token, "access_token": token, "refresh_token": "", "account_id": "acct-9"}})
+    """A login as loam.chatgpt.codex_auth hands it out, for a fake backend."""
+    return json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None,
+                       "tokens": {"id_token": CODEX_TOKEN, "access_token": CODEX_TOKEN, "refresh_token": "", "account_id": "acct-9"},
+                       "last_refresh": datetime.now(UTC).isoformat()})
 
 
 @pytest.fixture
@@ -1007,6 +1015,8 @@ def test_codex_reaches_only_chatgpt_with_the_bundles_config(codex):
     asked = {re.sub(r"\?.*", "", p) for p in model.paths}
     assert asked <= {"GET /backend-api/wham/accounts/check", "GET /backend-api/codex/models", "GET /backend-api/codex/responses",
                      "POST /backend-api/codex/responses", "GET /backend-api/wham/settings/user"}, asked
+    # every request with the login: without last_refresh in auth.json, Codex sent no token and the real backend said 401 (#29)
+    assert model.logins and set(model.logins) == {(f"Bearer {CODEX_TOKEN}", "acct-9")}, model.logins
 
 
 def test_codex_reads_its_soul_but_no_agents_md_and_lists_only_the_assigned_skills(codex):
