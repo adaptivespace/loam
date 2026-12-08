@@ -868,8 +868,9 @@ def codex_login() -> str:
     """A login as loam.chatgpt.codex_auth hands it out, for a fake backend: an unsigned token, valid for a while."""
     claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9", "chatgpt_plan_type": "plus"}, "exp": int(time.time()) + 7200}
     token = "e30." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".sig"
-    return json.dumps({"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None,
-                       "tokens": {"id_token": token, "access_token": token, "refresh_token": "", "account_id": "acct-9"}})
+    return json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None,
+                       "tokens": {"id_token": token, "access_token": token, "refresh_token": "", "account_id": "acct-9"},
+                       "last_refresh": datetime.now(UTC).isoformat()})
 
 
 @pytest.fixture

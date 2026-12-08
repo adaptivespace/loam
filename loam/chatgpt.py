@@ -11,12 +11,14 @@ OpenCode refreshes only a token that has expired, so it never tries, the runner 
 the agent never sees a credential that outlives the access token.
 
 Codex CLI (ADR 0051) gets that same access token, and nothing more, as the auth.json in its home (`codex_auth`).
-loam's login is Codex's own: the client id is Codex's public one. Checked against Codex 0.170.0's source
-(codex-rs/login/src/auth/manager.rs) and by running it against a fake ChatGPT backend (tests/test_runtimes.py): with
-`auth_mode` `chatgptAuthTokens`, the mode Codex has for tokens a host application refreshes, it never refreshes them
-itself (`refresh_token_from_authority_impl` does nothing for it) and never writes them back (its storage is forced
-in-memory); the id token is the access token, as Codex builds it for such tokens (`from_external_access_token`: the plan
-and account come from the access token's claims), so no other token leaves loam.
+loam's login is Codex's own: the client id is Codex's public one. `auth_mode` is `chatgpt`, Codex's own sign-in, with
+`last_refresh` when loam got the token: in `chatgptAuthTokens`, the mode for tokens a host application hands Codex over
+its app-server protocol, `codex exec` sent no token and every run failed with a 401 (#29). Codex 0.170.0
+(codex-rs/login/src/auth/manager.rs) refreshes on a 401, or when `last_refresh` is over 8 days old or the token expires
+within 5 minutes, and logs a scheduled refresh that fails and goes on with the token it has. The refresh token is empty
+and the runner's proxy refuses auth.openai.com, so no refresh succeeds; `_valid` hands out only a token that outlives the
+run, and against a fake backend (tests/test_runtimes.py) a `last_refresh` 9 days old still ran and asked no other host.
+The id token is the access token (the plan and account come from its claims), so no other token leaves loam.
 
 `login` is the one-time sign-in (`loam openai-login`, scripts/openai-login.sh): OpenAI's device code flow, so it
 works from a terminal on the server, and the session is loam's own, apart from any OpenCode on your Mac (two holders
@@ -210,13 +212,14 @@ CODEX_AUTH = "auth.json"  # the file in Codex's home (CODEX_HOME) it reads its l
 def codex_auth(conn: sqlite3.Connection, fernet: Fernet, until: datetime, transport: httpx.BaseTransport | None = None,
                clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> dict[str, str]:
     """{auth.json: …} for one Codex run: the access token `access` hands OpenCode, valid until at least `until` + MARGIN
-    (_valid), as Codex reads a login a host application refreshes (above). 409 when the login names no ChatGPT account,
-    which Codex needs to route its requests."""
+    (_valid), as Codex reads its own sign-in (above). 409 when the login names no ChatGPT account, which Codex needs to
+    route its requests."""
     current = _valid(conn, fernet, until, transport, clock)
     if not current.get("account_id"):
         raise ApiError(409, "subscription_missing", f"The ChatGPT login loam holds names no account, which Codex needs; {SIGN_IN} again")
     tokens = {"id_token": current["access"], "access_token": current["access"], "refresh_token": "", "account_id": current["account_id"]}
-    return {CODEX_AUTH: json.dumps({"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None, "tokens": tokens})}
+    return {CODEX_AUTH: json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": tokens,
+                                    "last_refresh": current["refreshed_at"]})}
 
 
 def _expired() -> ApiError:
