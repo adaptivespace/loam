@@ -59,6 +59,11 @@ It refuses to run if you're not on `main` or have uncommitted changes. Then it:
 
 You should see `OK: deployed <rev>: <commit subject>`.
 
+The deploy doesn't rebuild the agent runner. When its list of commits changed `runner/Dockerfile` (a runtime's new version, say), rebuild it with the runtimes it has, or loam's list of the models OpenCode runs can be ahead of the runner's OpenCode; H8 then checks it:
+```bash
+scripts/runner-setup.sh
+```
+
 If it stops at `Start the new code on a copy of the database`, nothing changed: loam runs as it was, on its database as it was. The error above it names the migration, or the step of the start, and what failed.
 
 If the new version doesn't become healthy, the script prints its log and the path of the backup. Go back to the previous version:

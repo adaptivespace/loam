@@ -228,7 +228,7 @@ scripts/deploy.sh
 ```
 (`make deploy` does the same, if you have `make`.) It updates this folder from the repository's `main` branch, backs up the database, builds the new version and tries it on a copy of your data first. Only then does it restart loam, and check it answers at its address. If anything fails before the restart, loam keeps running as it was. You should see `OK: deployed …`.
 
-It refuses to run with changes of your own in this folder, or on another branch than `main`. If the new version misbehaves, `scripts/rollback.sh` goes back to the one before. [OPERATIONS.md §Deploy](OPERATIONS.md#deploy) has the details.
+It refuses to run with changes of your own in this folder, or on another branch than `main`. If the new version misbehaves, `scripts/rollback.sh` goes back to the one before. [OPERATIONS.md §Deploy](OPERATIONS.md#deploy) has the details. It doesn't rebuild the agent runner: when the update changed `runner/Dockerfile`, run `scripts/runner-setup.sh` too.
 
 ## Sources and integrations (optional)
 
