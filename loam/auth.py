@@ -396,6 +396,8 @@ def client_ip(request: Request) -> str | None:
     if peer is None or peer not in _proxy_addresses(settings.trusted_proxy):
         return peer
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1]
+    if not settings.cloudflare and "cf-connecting-ip" in request.headers:
+        _cloudflare_ignored()
     cloudflare = request.headers.get("cf-connecting-ip", "") if settings.cloudflare else ""
     for candidate in (cloudflare, forwarded):
         try:
@@ -403,6 +405,12 @@ def client_ip(request: Request) -> str | None:
         except ValueError:
             continue
     return peer
+
+
+@functools.cache  # once per process: an install behind Cloudflare that hasn't added ,cloudflare since #36
+def _cloudflare_ignored() -> None:
+    log.warning("A request through LOAM_TRUSTED_PROXY carries CF-Connecting-IP, which loam ignores; with Cloudflare in "
+                "front of your proxy, add ,cloudflare to it (docs/INSTALL.md, Behind your own reverse proxy)")
 
 
 def base_url(request: Request) -> str:

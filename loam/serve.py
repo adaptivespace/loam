@@ -66,8 +66,9 @@ def caddyfile(mode: str, host: str) -> str:
     for, so a browser may hold it to https), and drops the Server and Via it would add. No admin API and no HTTP/3 (and
     so no Alt-Svc): it listens on 80 and 443 over TCP only. default_sni: a browser sends no name for an address
     (https://192.168.1.20), and Caddy would otherwise look for a certificate for the container's own address.
-    X-Forwarded-For is Caddy's own, as it trusts no proxy in front of it; loam.auth reads no CF-Connecting-IP from it
-    (uvicorn's LOAM_TRUSTED_PROXY is Caddy's address alone, without ,cloudflare)."""
+    CF-Connecting-IP is dropped from requests: a client's own, which nothing behind Caddy should believe (loam.auth
+    reads it only with `,cloudflare`, which Caddy mode refuses). X-Forwarded-For is Caddy's own, as it trusts no proxy
+    in front of it."""
     tls = "\ttls internal\n" if mode == "internal" else ""
     hsts = '\theader Strict-Transport-Security "max-age=31536000"\n' if mode == "auto" else ""
     return f"""{{
@@ -87,7 +88,9 @@ def caddyfile(mode: str, host: str) -> str:
 		-Server
 		-Via
 	}}
-	reverse_proxy {CADDY_ADDRESS}:8484
+	reverse_proxy {CADDY_ADDRESS}:8484 {{
+		header_up -CF-Connecting-IP
+	}}
 }}
 """
 

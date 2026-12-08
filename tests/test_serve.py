@@ -80,14 +80,14 @@ def test_with_caddy_uvicorn_trusts_only_caddy_and_caddy_gets_the_site(monkeypatc
     assert serve.site("auto", "https://loam.example.com") == "loam.example.com"
 
 
-def test_caddy_adds_hsts_in_auto_only_and_drops_its_own_headers():
+def test_caddy_adds_hsts_in_auto_only_drops_its_own_headers_and_cf_connecting_ip():
     internal, auto = serve.caddyfile("internal", "loam.local"), serve.caddyfile("auto", "loam.example.com")
     assert "\ttls internal\n" in internal and "tls" not in auto.replace("default_sni", "")
     assert "Strict-Transport-Security" not in internal and '\theader Strict-Transport-Security "max-age=31536000"\n' in auto
     for config, host in ((internal, "loam.local"), (auto, "loam.example.com")):
         assert f"\ndefault_sni {host}\n" in config.replace("\t", "") and f"\n{host} {{\n" in config
-        assert "\theader {\n\t\t-Server\n\t\t-Via\n\t}\n" in config
-        assert "\treverse_proxy 127.0.0.1:8484\n" in config and "storage file_system /data/caddy" in config
+        assert "\theader {\n\t\t-Server\n\t\t-Via\n\t}\n" in config and "header_up -CF-Connecting-IP" in config
+        assert "reverse_proxy 127.0.0.1:8484 {" in config and "storage file_system /data/caddy" in config
         assert "admin off" in config and "protocols h1 h2\n" in config
     assert "\n[fd7a::1] {\n" in serve.caddyfile("internal", serve.site("internal", "https://[fd7a::1]"))
 

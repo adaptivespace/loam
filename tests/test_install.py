@@ -871,6 +871,7 @@ def test_agents_start_the_orchestrator_with_a_token_loam_issues_once(host, orche
     (["--address", "localhost", "--proxy", "traefik.edge"], {}, "--proxy is for the name your proxy serves loam at, not localhost"),
     (["--address", "loam.example.org", "--proxy", "traefik.edge'"], {}, "--proxy takes where your proxy connects to loam from"),
     (["--address", "loam.example.org", "--proxy", "traefik.edge,caddy"], {}, "--proxy takes where your proxy connects to loam from"),
+    (["--address", "loam.example.org", "--proxy", "cloudflare"], {}, "--proxy takes where your proxy connects to loam from"),
     (["--agents", "gemini"], {}, "--agents: 'gemini' is no runtime; the runtimes are claude-code, codex, opencode"),
     (["--version", "2026.13.0"], {}, "'2026.13.0' isn't a release of loam"),
     (["--version", "2026.12.0"], {}, "couldn't download compose.yml of loam 2026.12.0"),

@@ -129,7 +129,7 @@ def _trusted_proxy(value: str | None) -> tuple[str | None, bool]:
     (loam.auth.client_ip): any other proxy passes on a CF-Connecting-IP a client sent itself. Anything else after a comma
     stops the start."""
     host, comma, rest = (value or "").partition(",")
-    if comma and (rest != "cloudflare" or not host):
+    if (comma and (rest != "cloudflare" or not host)) or host == "cloudflare":  # Cloudflare isn't the proxy loam sees
         raise ValueError(f"LOAM_TRUSTED_PROXY={value!r} isn't your proxy's address, with ,cloudflare after it when "
                          "Cloudflare sits in front of that proxy: e.g. traefik.edge or traefik.edge,cloudflare")
     return host or None, bool(comma)

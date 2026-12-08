@@ -276,7 +276,7 @@ done
 if [ -n "$proxy" ]; then
   [ -n "$address" ] || fail "--proxy goes with --address, the name your proxy serves loam at: e.g. --address loam.example.org --proxy traefik.edge"
   [ -z "$https" ] || fail "--proxy: your proxy serves https, and loam's own stays off, so --https doesn't go with it"
-  [[ $proxy =~ ^[A-Za-z0-9]([A-Za-z0-9.:_-]*[A-Za-z0-9])?(,cloudflare)?$ ]] ||
+  [[ $proxy =~ ^[A-Za-z0-9]([A-Za-z0-9.:_-]*[A-Za-z0-9])?(,cloudflare)?$ && ${proxy%,cloudflare} != cloudflare ]] ||
     fail "--proxy takes where your proxy connects to loam from: a name like traefik.edge or an address like 172.18.0.5, and ,cloudflare after it with Cloudflare in front (traefik.edge,cloudflare); not '$proxy'"
 fi
 
