@@ -685,7 +685,7 @@ class McpSpy:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
-@pytest.mark.parametrize("runtime, offered", [("claude-code", ["Read", "mcp__loam__me"]), ("opencode", ["read", "loam_me"])])
+@pytest.mark.parametrize("runtime, offered", [("claude-code", ["Read", "mcp__loam__me"]), ("opencode", ["loam_me", "read"])])
 def test_an_exported_agent_runs_on_your_mac_with_its_tools_and_loams_mcp(tmp_path, runtime, offered):
     """The files bundle.export makes, saved where it says, start the agent with `--agent` in the
     runtime itself: only its tools and loam's are offered, and $LOAM_TOKEN reaches loam's /mcp. Not enforced, as the
