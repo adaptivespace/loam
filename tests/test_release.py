@@ -303,7 +303,7 @@ def test_every_workflow_runs_on_githubs_runners_as_the_cut_overs_export_requires
     """CI is on GitHub's runners: on a self-hosted one a public repository's pull requests would run anyone's
     code, and the cut-over's export refuses any runs-on but GitHub's."""
     found = runs_on(WORKFLOWS)
-    assert set(found) == {"gate.yml", "personal.yml", "release.yml"} and all(found.values()), found
+    assert set(found) == {"gate.yml", "personal.yml", "release.yml", "runtime-check.yml"} and all(found.values()), found
     assert all(hosted(line) for lines in found.values() for line in lines), found
 
 

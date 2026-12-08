@@ -1,0 +1,68 @@
+# `make runtime-check` on a pull request that changes a runtime's pin or the code it checks: the pinned Claude Code,
+# OpenCode and Codex binaries, from npm at runner/Dockerfile's versions, run against loam's settings
+# (tests/test_runtimes.py). No Docker: the tests run each binary through runner/entrypoint.mjs with node. GitHub's
+# ubuntu runner is x64 glibc, as the runner image's Debian is, so npm and OpenCode's postinstall pick the same glibc
+# builds the image gets.
+# Not a required check: a workflow its paths skip reports nothing, so requiring it would hold every other pull request.
+# A red run is CI not green all the same (CONTRIBUTING.md), though scripts/ci-current.sh reads only gate.yml and
+# personal.yml.
+name: runtime-check
+
+# What tests/test_runtimes.py runs or reads, where a change can alter what a runtime does with loam's files:
+# the pins (runner/Dockerfile), the runner that starts each runtime (entrypoint.mjs), the settings and command line it
+# renders (loam/bundle.py), OpenCode's model list and Codex's login (loam/chatgpt.py), the answer budget
+# (loam/mcp.py), the tests and their fakes (tests/test_runner.py), the target (Makefile) and this file.
+# staff-engineer: a constant the tests borrow from elsewhere (loam/http.py's ERROR_MAX, loam/skills.py, loam/cli.py's
+# check skill) is left out to keep this short: a change there is checked at the next run here, or by
+# `make runtime-check` locally. Add a path when one of them starts deciding what a runtime is given.
+on:
+  pull_request:
+    paths:
+      - runner/Dockerfile
+      - runner/entrypoint.mjs
+      - loam/bundle.py
+      - loam/chatgpt.py
+      - loam/mcp.py
+      - tests/test_runtimes.py
+      - tests/test_runner.py
+      - Makefile
+      - .github/workflows/runtime-check.yml
+
+# Read the code, nothing else: no step needs a secret.
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-check-${{ github.ref }}
+  cancel-in-progress: true
+
+# As gate.yml: uv.lock as it is, and a cache download that stalls gives up after two minutes.
+env:
+  UV_LOCKED: "1"
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
+jobs:
+  runtime-check:
+    # Never a self-hosted runner (tests/test_release.py checks every runs-on).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # gate.yml's steps, at its pins (anchors don't reach across files).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.3"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-python: true
+
+      # Node as the runner image has it (node:24-slim): its npm installs the runtimes, and runs entrypoint.mjs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: make runtime-check
+        run: make runtime-check
