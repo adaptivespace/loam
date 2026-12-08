@@ -1,19 +1,27 @@
 # Installing loam
 
-loam is a planner for one person. You set goals for the day, the week, the month, the quarter, the year and your life, and see them side by side. It runs on a computer of yours, in one Docker container, and keeps everything in one database file. Calendars, mailboxes, a reading list, notes and AI agents are optional extras: loam works without any of them.
-
-This guide takes you from nothing to your first goal. [OPERATIONS.md](OPERATIONS.md) covers running it from then on.
+loam runs as a web application on your machine, as one Docker container that you use in a browser. This guide takes you from nothing to your first goal. [OPERATIONS.md](OPERATIONS.md) covers running it from then on.
 
 From loam's first release on, `install.sh` installs it with Docker alone, without a copy of the repository: [Quick install, from a release](#quick-install-from-a-release), at the end.
 
+**What loam doesn't include.** On its own, loam is a complete planner, reader and notes app. Its AI features rely on two things from elsewhere, and you set them up only if you want them:
+
+- **Agents run in a runtime made by someone else: Claude Code, OpenCode or Codex CLI.** loam doesn't ship any of them: each is published by its maker, under its own licence. When you switch agents on, loam's setup downloads the ones you pick from npm and builds them into a container on your computer. Each needs a subscription of yours: Claude for Claude Code, ChatGPT for OpenCode or Codex. Agents also need Docker Engine 26 or later. See [Agents](#agents-optional).
+- **Agent memory needs a [Honcho](https://github.com/plastic-labs/honcho) server of your own.** Honcho is a separate service: loam connects to it, but doesn't run it for you. Without it, agents still work, but they don't remember anything from one run to the next. See [OPERATIONS.md L](OPERATIONS.md#l-agent-memory).
+
+Everything else loam can work with (calendars, mailboxes, a GitHub repository for your notes, Granola, Mattermost) is an account you may already have: [Sources and integrations](#sources-and-integrations-optional).
+
 ## What you need
 
-- A computer that stays on, with Linux or macOS. The scripts are bash.
+- A machine that stays on, with Linux or macOS. The scripts are bash.
 - [Docker](https://docs.docker.com/get-docker/) with Compose 2.24 or later. Check with `docker compose version`.
 - `git`, `openssl`, `curl` and `sqlite3` (for backups). Install any that's missing with your system's package manager.
 - A copy of loam's repository, from GitHub: `git clone` it with the address its page shows under **Code**. Updates come through git, so a copy downloaded without it won't update.
 
 Run every command in this guide from inside that folder (`cd loam`). To keep secrets in Infisical rather than `.env`, read [Secrets: .env or Infisical](#secrets-env-or-infisical) first.
+
+
+
 
 ## Start it
 
