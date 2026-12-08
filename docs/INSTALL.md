@@ -133,7 +133,7 @@ To reach loam from elsewhere, at `https://loam.example.com` say, put a reverse p
 What loam needs from your proxy:
 - **Where it connects to loam from,** which loam believes forwarded headers from, and from nowhere else (`LOAM_TRUSTED_PROXY`). For a proxy in Docker: its container's name, a dot, and the name of the Docker network the two share, such as `traefik.edge` (a bare name may resolve to its address on another network, which loam would never see a request from).
 - **What it sends:** the `Host` the browser asked for, `X-Forwarded-Proto: https`, and the browser's address added to `X-Forwarded-For`. Traefik and Caddy do so by themselves. nginx needs `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
-- loam serves plain http on port 8484 (`LOAM_HTTPS=off`): on a Docker network the two share, the proxy reaches it at `http://loam:8484`.
+- loam serves plain http on port 8484 (`LOAM_HTTPS=off`): on a Docker network the two share, the proxy reaches it at `http://loam:8484`. Only a proxy that runs in Docker is supported: one outside Docker on this computer reaches loam through its published port, where loam sees Docker's gateway as the address it connects from, not `127.0.0.1`, so `--proxy 127.0.0.1` would trust nobody.
 
 **From a release** ([Quick install](#quick-install-from-a-release)), with no checkout:
 1. Write your proxy's wiring to `~/loam/compose.override.yml` first, so that loam joins your proxy's network at its first start. Docker Compose reads that file by itself, and `install.sh` and `update.sh` keep it. For Traefik, on its Docker network `edge`, with the entry points `web` and `websecure`, and your domain in place of `loam.example.com`:
@@ -165,7 +165,7 @@ What loam needs from your proxy:
    ```
    It writes `LOAM_PUBLIC_URL=https://loam.example.com`, `LOAM_HTTPS=off` and `LOAM_TRUSTED_PROXY=traefik.edge` to `~/loam/.env` before loam's first start, and publishes no ports 80 and 443: loam stays on `127.0.0.1:8484` for this computer as well. It prints the setup link at your domain, which works once your proxy passes it on, and what your proxy must send loam.
 
-An install that's there moves behind your proxy with the same command, after step 1, but its events keep the UID domain of its first start. `bash install.sh --address localhost` goes back to this computer only, and loam then believes no proxy's headers. A proxy on another computer reaches loam once `compose.override.yml` publishes loam's port on an address of this one (`ports: ["192.168.1.20:8484:8484"]` under `loam:`), with that proxy's address as `--proxy`.
+An install that's there moves behind your proxy with the same command, after step 1, but its events keep the UID domain of its first start. `bash install.sh --address localhost` goes back to this computer only, and loam then believes no proxy's headers.
 
 **From a checkout:**
 1. Tell loam where it's reached: `scripts/https.sh off https://loam.example.com`, with your address, stores it as `LOAM_PUBLIC_URL`. Then add the address your proxy connects to loam from to `.env`, as `LOAM_TRUSTED_PROXY`:

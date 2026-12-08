@@ -17,8 +17,7 @@
 #      all before loam's first start, which fixes the domain of the UIDs of the events loam makes (loam/instance.py).
 #      An existing .env keeps your answers, a LOAM_TIMEZONE in it included, but for LOAM_PUBLIC_URL, LOAM_HTTPS and
 #      LOAM_TRUSTED_PROXY when --address or --https moves loam: then compose.override.yml publishes ports 80 and 443
-#      for https, and goes again for http if it's still just what this wrote. A run that finds .env keeps every file
-#      there
+#      for https, and goes again for http if it's just what this wrote. A run that finds .env keeps every file there
 #   7. builds the agent runner on this computer, with the runtimes you chose (none: no agents)
 #   8. starts loam, waits until it's healthy, and prints a setup link for your browser and its QR code for a phone: it
 #      works once, for 60 minutes. Run this again for a fresh one, while loam has no account. On an install that's
@@ -526,7 +525,7 @@ if [ -n "$existing" ]; then
   if [ -n "$address" ]; then where_reached "$address" "$port"; else proxy=$was_proxy; fi # an address comes with its proxy, or none
   if [ "$url" != "$was_url" ] || [ "$mode" != "$was_mode" ] || [ "$proxy" != "$was_proxy" ]; then
     if [ "$mode" != off ] && [ -n "$was_proxy" ]; then # as scripts/https.sh
-      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Give its address with --proxy, or move to --address localhost first. Nothing was changed"
+      fail "loam is behind a reverse proxy of yours (LOAM_TRUSTED_PROXY in $dir/.env): that proxy serves https, and loam's own stays off. Give its address with --proxy; or, for loam's own https, remove your proxy's wiring from $dir/compose.override.yml first, then run this with --address. Nothing was changed"
     fi
     moved=1
     # The command that moves it back, should loam not start at the new address: the address, mode and proxy it has now.
@@ -740,9 +739,10 @@ else
 fi
 if [ -n "$existing" ]; then # loam's first start fixed the domain of its events' UIDs (loam/instance.py): one a move left behind
   domain=$(docker exec "$CONTAINER" python -c 'import sys
+import sqlite3
 from urllib.parse import urlsplit
-from loam import db, instance
-domain = instance.uid_domain(db.connect("/data/loam.db"))
+from loam import instance
+domain = instance.uid_domain(sqlite3.connect("file:/data/loam.db?mode=ro", uri=True))
 if domain != urlsplit(sys.argv[1]).hostname:
     print(domain)' "$url" 2>/dev/null) || domain=""
   if [ -n "$domain" ]; then
