@@ -49,7 +49,11 @@
 #   --proxy     with --address, behind a reverse proxy of yours that serves https for loam (Traefik, Caddy, nginx): where
 #               it connects to loam from, as loam sees it, e.g. traefik.edge (its container's name, a dot, and the name
 #               of the Docker network the two share). loam serves plain http on its port then, believes the forwarded
-#               headers of that proxy only (LOAM_TRUSTED_PROXY), and publishes no ports 80 and 443
+#               headers of that proxy only (LOAM_TRUSTED_PROXY), and publishes no ports 80 and 443. With Cloudflare
+#               in front of that proxy (a Cloudflare Tunnel, or its proxied DNS), add ,cloudflare, as in
+#               traefik.edge,cloudflare: loam then counts the visitor's address Cloudflare sends (CF-Connecting-IP),
+#               and every request must come through Cloudflare. Without it loam never reads that header, which a
+#               client could send with any address
 #   --backups   where loam backs itself up every night, and update.sh before each update (default ~/loam-backups)
 #   --agents    the runtimes to build the agent runner with, separated by commas: claude-code (on a Claude
 #               subscription), codex and opencode (on a ChatGPT subscription), each downloaded from npm under its own
@@ -272,8 +276,8 @@ done
 if [ -n "$proxy" ]; then
   [ -n "$address" ] || fail "--proxy goes with --address, the name your proxy serves loam at: e.g. --address loam.example.org --proxy traefik.edge"
   [ -z "$https" ] || fail "--proxy: your proxy serves https, and loam's own stays off, so --https doesn't go with it"
-  [[ $proxy =~ ^[A-Za-z0-9]([A-Za-z0-9.:_-]*[A-Za-z0-9])?$ ]] ||
-    fail "--proxy takes where your proxy connects to loam from: a name like traefik.edge or an address like 172.18.0.5, not '$proxy'"
+  [[ $proxy =~ ^[A-Za-z0-9]([A-Za-z0-9.:_-]*[A-Za-z0-9])?(,cloudflare)?$ ]] ||
+    fail "--proxy takes where your proxy connects to loam from: a name like traefik.edge or an address like 172.18.0.5, and ,cloudflare after it with Cloudflare in front (traefik.edge,cloudflare); not '$proxy'"
 fi
 
 absolute() { # absolute <path>: from where you ran this, or from your home with ~/ (typed at a question, no shell expands
@@ -766,13 +770,25 @@ if [ "$mode" = internal ]; then # after the link, which it's for: a device that 
   trust_root
 elif [ -n "$proxy" ]; then # after the link, which works once your proxy passes it on
   step "9. Your reverse proxy"
+  if [ "$proxy" != "${proxy%,cloudflare}" ]; then
+    cloudflare="- Cloudflare sits in front of your proxy (,cloudflare): loam counts the visitor's address Cloudflare sends
+    (CF-Connecting-IP). Every request must come through Cloudflare: one that reaches your proxy another way can send
+    any address in that header"
+  else
+    rerun="bash install.sh"
+    if [ "$dir" != "$home/loam" ]; then rerun="$rerun --dir $(printf '%q' "$dir")"; fi
+    cloudflare="- Cloudflare in front of your proxy (a Cloudflare Tunnel, or its proxied DNS)? Then loam would count
+    Cloudflare's address for every visitor. Have it read the visitor's address Cloudflare sends with:
+      $rerun --address ${url#https://} --proxy $proxy,cloudflare"
+  fi
   cat <<EOF
   loam serves plain http on its port 8484, and the link above works once your proxy passes ${url#https://} on to it:
   - your proxy ends https for ${url#https://}, and reaches loam at http://loam:8484 on a Docker network the two share
     (in $dir/compose.override.yml), or wherever it reaches loam's port 8484
-  - loam sees it connect from $proxy (LOAM_TRUSTED_PROXY in .env), and believes forwarded headers from there only
+  - loam sees it connect from ${proxy%,cloudflare} (LOAM_TRUSTED_PROXY in .env), and believes forwarded headers from there only
   - it sends loam the Host the browser asked for (${url#https://}), X-Forwarded-Proto: https, and the browser's address
     added to X-Forwarded-For. Traefik and Caddy do so by themselves; nginx needs proxy_set_header for each
+  $cloudflare
   docs/INSTALL.md, "Behind your own reverse proxy", has the wiring for Traefik:
   https://github.com/$REPO/blob/${RELEASE:-$version}/docs/INSTALL.md#behind-your-own-reverse-proxy
 EOF

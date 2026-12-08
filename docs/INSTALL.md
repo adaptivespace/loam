@@ -133,6 +133,7 @@ To reach loam from elsewhere, at `https://loam.example.com` say, put a reverse p
 What loam needs from your proxy:
 - **Where it connects to loam from,** which loam believes forwarded headers from, and from nowhere else (`LOAM_TRUSTED_PROXY`). For a proxy in Docker: its container's name, a dot, and the name of the Docker network the two share, such as `traefik.edge` (a bare name may resolve to its address on another network, which loam would never see a request from).
 - **What it sends:** the `Host` the browser asked for, `X-Forwarded-Proto: https`, and the browser's address added to `X-Forwarded-For`. Traefik and Caddy do so by themselves. nginx needs `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+- **Whether Cloudflare sits in front of it** (a Cloudflare Tunnel, or Cloudflare's proxied DNS): then your proxy sees Cloudflare's address, not the visitor's, and loam must read the visitor's from Cloudflare's `CF-Connecting-IP`. Add `,cloudflare` to the proxy's address for that: `traefik.edge,cloudflare`. Every request must then come through Cloudflare: a tunnel does that; with proxied DNS, let only Cloudflare's addresses reach your proxy. Without `,cloudflare`, loam never reads that header, which a client could send with any address to dodge the login lockout.
 - loam serves plain http on port 8484 (`LOAM_HTTPS=off`): on a Docker network the two share, the proxy reaches it at `http://loam:8484`. Only a proxy that runs in Docker is supported: one outside Docker on this computer reaches loam through its published port, where loam sees Docker's gateway as the address it connects from, not `127.0.0.1`, so `--proxy 127.0.0.1` would trust nobody.
 
 **From a release** ([Quick install](#quick-install-from-a-release)), with no checkout:
@@ -165,13 +166,19 @@ What loam needs from your proxy:
    ```
    It writes `LOAM_PUBLIC_URL=https://loam.example.com`, `LOAM_HTTPS=off` and `LOAM_TRUSTED_PROXY=traefik.edge` to `~/loam/.env` before loam's first start, and publishes no ports 80 and 443: loam stays on `127.0.0.1:8484` for this computer as well. It prints the setup link at your domain, which works once your proxy passes it on, and what your proxy must send loam.
 
-An install that's there moves behind your proxy with the same command, after step 1, but its events keep the UID domain of its first start. `bash install.sh --address localhost` goes back to this computer only, and loam then believes no proxy's headers.
+   With Cloudflare in front of your proxy, instead:
+   ```bash
+   bash install.sh --address loam.example.com --proxy traefik.edge,cloudflare
+   ```
+
+An install that's there moves behind your proxy with the same command, after step 1, but its events keep the UID domain of its first start. The same goes for `,cloudflare`, added or taken away. `bash install.sh --address localhost` goes back to this computer only, and loam then believes no proxy's headers.
 
 **From a checkout:**
 1. Tell loam where it's reached: `scripts/https.sh off https://loam.example.com`, with your address, stores it as `LOAM_PUBLIC_URL`. Then add the address your proxy connects to loam from to `.env`, as `LOAM_TRUSTED_PROXY`:
    ```
    LOAM_TRUSTED_PROXY=traefik.edge
    ```
+   With Cloudflare in front of your proxy, `LOAM_TRUSTED_PROXY=traefik.edge,cloudflare` instead.
 2. Your proxy's wiring goes in `compose.override.yml` next to `compose.yml`. Docker Compose reads it by itself, and git ignores it, so pulling a new `compose.yml` never touches it. For Traefik, as above, and reached through Traefik only:
    ```yaml
    services:
@@ -194,7 +201,7 @@ An install that's there moves behind your proxy with the same command, after ste
        name: edge
        external: true
    ```
-   `scripts/traefik-override.sh loam.example.com edge traefik.edge` writes this for you, with `LOAM_PUBLIC_URL` and `LOAM_TRUSTED_PROXY` in the file instead of `.env`, and checks Compose reads it.
+   `scripts/traefik-override.sh loam.example.com edge traefik.edge` writes this for you, with `LOAM_PUBLIC_URL` and `LOAM_TRUSTED_PROXY` in the file instead of `.env`, and checks Compose reads it. With Cloudflare in front of Traefik: `scripts/traefik-override.sh loam.example.com edge traefik.edge,cloudflare`.
 3. Start it again: `scripts/up.sh`, which waits until loam is healthy and checks `https://loam.example.com` answers.
 
 Another proxy (Caddy, nginx) works the same way: its network as loam's `default`, as above, or as one more network under `loam:`'s `networks:`, and its address in `LOAM_TRUSTED_PROXY` (`--proxy`). Without `ports: !reset []`, loam stays reachable on `127.0.0.1:8484` too, from this machine only.

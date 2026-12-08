@@ -12,7 +12,9 @@
 #   <host>           where loam is reached, e.g. loam.example.com
 #   <network>        the Docker network Traefik reaches loam on, e.g. edge
 #   <trusted proxy>  Traefik's address on that network, the one it connects from: its container's name, a dot and the
-#                    network's, e.g. traefik.edge (bare "traefik" may resolve to its address on another network)
+#                    network's, e.g. traefik.edge (bare "traefik" may resolve to its address on another network). With
+#                    Cloudflare in front of Traefik, add ,cloudflare (traefik.edge,cloudflare): loam then counts the
+#                    visitor's address Cloudflare sends, and every request must come through Cloudflare
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -32,7 +34,7 @@ host=$1 network=$2 proxy=$3
 host_re='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' name_re='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 [[ $host =~ $host_re ]] || fail "'$host' isn't a host name like loam.example.com"
 [[ $network =~ $name_re ]] || fail "'$network' isn't a Docker network's name"
-[[ $proxy =~ $name_re ]] || fail "'$proxy' isn't an address like traefik.edge"
+[[ ${proxy%,cloudflare} =~ $name_re ]] || fail "'$proxy' isn't an address like traefik.edge or traefik.edge,cloudflare"
 docker network inspect "$network" >/dev/null 2>&1 || fail "there's no Docker network $network here; Traefik's network must exist first"
 
 # Under services: loam:, and under the top-level networks:. LOAM_PUBLIC_URL is a default: one set elsewhere (.env,

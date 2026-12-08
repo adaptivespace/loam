@@ -42,6 +42,8 @@ def test_off_is_uvicorn_as_the_image_ran_it_before(monkeypatch):
     ({"LOAM_HTTPS": "auto", "LOAM_PUBLIC_URL": "https://loam.example.com/loam"}, "isn't an address like https://loam.example.com"),
     ({"LOAM_HTTPS": "auto", "LOAM_PUBLIC_URL": "https://loam.example.com", "LOAM_TRUSTED_PROXY": "traefik.edge"},
      "LOAM_TRUSTED_PROXY='traefik.edge' is for a proxy of yours, with LOAM_HTTPS=off"),
+    ({"LOAM_HTTPS": "internal", "LOAM_PUBLIC_URL": "https://loam.local", "LOAM_TRUSTED_PROXY": "127.0.0.1,cloudflare"},
+     "LOAM_TRUSTED_PROXY='127.0.0.1,cloudflare' is for a proxy of yours"),  # Caddy's address, but Cloudflare's header
     *[({"LOAM_HTTPS": "auto", "LOAM_PUBLIC_URL": f"https://{host}"},
        f"LOAM_HTTPS=auto needs a public domain, which Let's Encrypt can check; '{host}' is an address, or a name on your"
        " own network: use LOAM_HTTPS=internal for it")
@@ -78,14 +80,14 @@ def test_with_caddy_uvicorn_trusts_only_caddy_and_caddy_gets_the_site(monkeypatc
     assert serve.site("auto", "https://loam.example.com") == "loam.example.com"
 
 
-def test_caddy_adds_hsts_in_auto_only_drops_its_own_headers_and_cf_connecting_ip():
+def test_caddy_adds_hsts_in_auto_only_and_drops_its_own_headers():
     internal, auto = serve.caddyfile("internal", "loam.local"), serve.caddyfile("auto", "loam.example.com")
     assert "\ttls internal\n" in internal and "tls" not in auto.replace("default_sni", "")
     assert "Strict-Transport-Security" not in internal and '\theader Strict-Transport-Security "max-age=31536000"\n' in auto
     for config, host in ((internal, "loam.local"), (auto, "loam.example.com")):
         assert f"\ndefault_sni {host}\n" in config.replace("\t", "") and f"\n{host} {{\n" in config
-        assert "\theader {\n\t\t-Server\n\t\t-Via\n\t}\n" in config and "header_up -CF-Connecting-IP" in config
-        assert "reverse_proxy 127.0.0.1:8484 {" in config and "storage file_system /data/caddy" in config
+        assert "\theader {\n\t\t-Server\n\t\t-Via\n\t}\n" in config
+        assert "\treverse_proxy 127.0.0.1:8484\n" in config and "storage file_system /data/caddy" in config
         assert "admin off" in config and "protocols h1 h2\n" in config
     assert "\n[fd7a::1] {\n" in serve.caddyfile("internal", serve.site("internal", "https://[fd7a::1]"))
 

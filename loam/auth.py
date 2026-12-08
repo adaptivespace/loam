@@ -384,16 +384,20 @@ Conn = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
 def client_ip(request: Request) -> str | None:
-    """The client's IP. Forwarded headers count only when the socket peer is the trusted proxy (Traefik).
+    """The client's IP. Forwarded headers count only when the socket peer is the trusted proxy (LOAM_TRUSTED_PROXY).
 
-    CF-Connecting-IP comes first: Traefik replaces X-Forwarded-For with its own peer, which for public
-    traffic is cloudflared, not the visitor. Junk header values fall through to the next source.
+    X-Forwarded-For's last entry: the address the proxy itself saw. With Cloudflare in front of the proxy
+    (`,cloudflare`), CF-Connecting-IP comes first: that address is Cloudflare's (or cloudflared's), not the visitor's.
+    Without it the header is never read: another proxy passes on one a client sent itself. Junk header values fall
+    through to the next source.
     """
+    settings = request.app.state.settings
     peer = request.client.host if request.client else None
-    if peer is None or peer not in _proxy_addresses(request.app.state.settings.trusted_proxy):
+    if peer is None or peer not in _proxy_addresses(settings.trusted_proxy):
         return peer
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1]
-    for candidate in (request.headers.get("cf-connecting-ip", ""), forwarded):
+    cloudflare = request.headers.get("cf-connecting-ip", "") if settings.cloudflare else ""
+    for candidate in (cloudflare, forwarded):
         try:
             return str(ipaddress.ip_address(candidate.strip()))
         except ValueError:

@@ -533,6 +533,8 @@ def test_behind_a_proxy_of_yours_it_writes_the_address_before_the_first_start_an
     out = result.stdout[result.stdout.index("9. Your reverse proxy"):]
     assert "loam sees it connect from traefik.edge (LOAM_TRUSTED_PROXY in .env)" in out
     assert "the Host the browser asked for (loam.example.org), X-Forwarded-Proto: https" in out
+    assert "Cloudflare in front of your proxy" in out  # and the one command for it
+    assert "\n      bash install.sh --address loam.example.org --proxy traefik.edge,cloudflare\n" in out
     assert f"https://github.com/{OWNER_REPO}/blob/{FIRST}/docs/INSTALL.md#behind-your-own-reverse-proxy" in out
 
     # Again, as it was: nothing changes, and the domain its first start fixed is the address's, so no note
@@ -568,6 +570,14 @@ def test_moving_to_and_from_a_proxy_of_yours_and_the_uid_domain_a_move_leaves_be
     (host.tmp / "unhealthy-version").unlink()
     assert_ok(host.install("--address", "loam.example.org", "--proxy", "traefik.edge"))
     assert host.dotenv()["LOAM_TRUSTED_PROXY"] == "traefik.edge"
+
+    # Cloudflare in front of the proxy (#36): the same proxy with ,cloudflare, which step 9 says what it means
+    cloudflare = host.install("--address", "loam.example.org", "--proxy", "traefik.edge,cloudflare")
+    assert_ok(cloudflare, f"loam {FIRST} runs at {PROXIED}, installed in {host.loam}")
+    assert host.dotenv()["LOAM_TRUSTED_PROXY"] == "traefik.edge,cloudflare"
+    out = cloudflare.stdout[cloudflare.stdout.index("9. Your reverse proxy"):]
+    assert "loam sees it connect from traefik.edge (LOAM_TRUSTED_PROXY in .env)" in out
+    assert "Cloudflare sits in front of your proxy (,cloudflare): loam counts the visitor's address Cloudflare sends" in out
 
     back = host.install("--address", "localhost")
     assert_ok(back, f"loam {FIRST} runs at {local}, installed in {host.loam}")
@@ -860,6 +870,7 @@ def test_agents_start_the_orchestrator_with_a_token_loam_issues_once(host, orche
     (["--address", "loam.example.org", "--proxy", "traefik.edge", "--https", "internal"], {}, "--proxy: your proxy serves https"),
     (["--address", "localhost", "--proxy", "traefik.edge"], {}, "--proxy is for the name your proxy serves loam at, not localhost"),
     (["--address", "loam.example.org", "--proxy", "traefik.edge'"], {}, "--proxy takes where your proxy connects to loam from"),
+    (["--address", "loam.example.org", "--proxy", "traefik.edge,caddy"], {}, "--proxy takes where your proxy connects to loam from"),
     (["--agents", "gemini"], {}, "--agents: 'gemini' is no runtime; the runtimes are claude-code, codex, opencode"),
     (["--version", "2026.13.0"], {}, "'2026.13.0' isn't a release of loam"),
     (["--version", "2026.12.0"], {}, "couldn't download compose.yml of loam 2026.12.0"),
