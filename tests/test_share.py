@@ -357,9 +357,9 @@ def test_past_max_keys_a_new_key_is_refused_and_counted_ones_go_on(monkeypatch):
 
 
 def test_behind_the_trusted_proxy_each_client_counts_apart(owner, lib, anon, app, monkeypatch):
-    """Cloudflare's CF-Connecting-IP, from Traefik (the trusted proxy), is the client login lockout counts: one client at
-    its limit doesn't hold up another behind the same proxy."""
-    app.state.settings = dataclasses.replace(app.state.settings, trusted_proxy="traefik.edge")
+    """Cloudflare's CF-Connecting-IP, from Traefik (the trusted proxy, Cloudflare in front), is the client login lockout
+    counts: one client at its limit doesn't hold up another behind the same proxy."""
+    app.state.settings = dataclasses.replace(app.state.settings, trusted_proxy="traefik.edge", cloudflare=True)
     monkeypatch.setattr(auth, "_proxy_addresses", lambda host: {"testclient"} if host == "traefik.edge" else set())
     one, two = {"CF-Connecting-IP": "203.0.113.7"}, {"CF-Connecting-IP": "198.51.100.9"}
     assert [anon.get(f"/s/{'G' * 43}", headers=one).status_code for _ in range(share.PER_ADDRESS + 1)][-2:] == [404, 429]

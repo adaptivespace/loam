@@ -618,16 +618,21 @@ def last_attempt_ip(conn) -> str:
     return conn.execute("SELECT ip FROM login_attempt ORDER BY id DESC LIMIT 1").fetchone()[0]
 
 
-@pytest.mark.parametrize("headers, expected", [
-    ({"X-Forwarded-For": "203.0.113.5"}, "203.0.113.5"),
-    ({"X-Forwarded-For": "6.6.6.6, 203.0.113.5"}, "203.0.113.5"),  # rightmost: the hop Traefik itself saw
-    ({"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "192.168.148.13"}, "198.51.100.7"),
-    ({"CF-Connecting-IP": "2001:db8::1"}, "2001:db8::1"),
-    ({"CF-Connecting-IP": "not-an-ip", "X-Forwarded-For": "203.0.113.5"}, "203.0.113.5"),
-    ({"X-Forwarded-For": "junk"}, PROXY),
-    ({}, PROXY),
+@pytest.mark.parametrize("cloudflare, headers, expected", [
+    (False, {"X-Forwarded-For": "203.0.113.5"}, "203.0.113.5"),
+    (False, {"X-Forwarded-For": "6.6.6.6, 203.0.113.5"}, "203.0.113.5"),  # rightmost: the hop the proxy itself saw
+    # Not behind Cloudflare: a CF-Connecting-IP is the client's own, passed on by the proxy, and never read (#36)
+    (False, {"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.5"}, "203.0.113.5"),
+    (False, {"CF-Connecting-IP": "198.51.100.7"}, PROXY),
+    (True, {"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "192.168.148.13"}, "198.51.100.7"),
+    (True, {"CF-Connecting-IP": "2001:db8::1"}, "2001:db8::1"),
+    (True, {"CF-Connecting-IP": "not-an-ip", "X-Forwarded-For": "203.0.113.5"}, "203.0.113.5"),
+    (True, {"X-Forwarded-For": "203.0.113.5"}, "203.0.113.5"),
+    (False, {"X-Forwarded-For": "junk"}, PROXY),
+    (False, {}, PROXY),
 ])
-def test_forwarded_ip_is_used_when_the_peer_is_the_proxy(clock, session, new_client, conn, behind_proxy, headers, expected):
+def test_forwarded_ip_is_used_when_the_peer_is_the_proxy(clock, session, new_client, conn, app, cloudflare, headers, expected):
+    app.state.settings = dataclasses.replace(app.state.settings, trusted_proxy=PROXY, cloudflare=cloudflare)
     c = new_client(PROXY)
     c.headers.update(headers)
     assert login(c, clock, session.totp_secret, password="nope nope nope").status_code == 401
@@ -659,7 +664,37 @@ def test_an_unresolvable_proxy_name_trusts_nobody(clock, session, new_client, co
     assert last_attempt_ip(conn) == PROXY
 
 
-def test_lockout_hits_the_visitor_behind_the_proxy_not_the_proxy(clock, session, new_client, behind_proxy):
+@pytest.mark.parametrize(("value", "proxy", "cloudflare"), [
+    ("", None, False), ("traefik.edge", "traefik.edge", False), ("traefik.edge,cloudflare", "traefik.edge", True)])
+def test_trusted_proxy_says_whether_cloudflare_sits_in_front(monkeypatch, value, proxy, cloudflare):
+    monkeypatch.setenv("LOAM_TRUSTED_PROXY", value)
+    settings = Settings.from_env()
+    assert (settings.trusted_proxy, settings.cloudflare) == (proxy, cloudflare)
+
+
+@pytest.mark.parametrize("value", [",cloudflare", "traefik.edge,", "traefik.edge,Cloudflare", "traefik.edge,caddy.edge",
+                                   "cloudflare", "cloudflare,cloudflare"])  # Cloudflare isn't the proxy loam sees
+def test_anything_else_after_the_comma_stops_the_start(monkeypatch, value):
+    monkeypatch.setenv("LOAM_TRUSTED_PROXY", value)
+    with pytest.raises(ValueError, match="isn't your proxy's address, with ,cloudflare after it"):
+        Settings.from_env()
+
+
+def test_a_cf_connecting_ip_without_cloudflare_is_logged_once(clock, session, new_client, conn, behind_proxy, caplog):
+    """An install behind Cloudflare that hasn't added ,cloudflare since #36 is told so, once per process."""
+    auth._cloudflare_ignored.cache_clear()
+    c = new_client(PROXY)
+    c.headers.update({"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.5"})
+    with caplog.at_level(logging.WARNING, logger="loam"):
+        for _ in range(2):
+            assert login(c, clock, session.totp_secret, password="nope nope nope").status_code == 401
+    assert last_attempt_ip(conn) == "203.0.113.5"
+    assert caplog.text.count("carries CF-Connecting-IP, which loam ignores; with Cloudflare in front of your proxy, add ,cloudflare") == 1
+
+
+def test_lockout_hits_the_visitor_behind_the_proxy_not_the_proxy(clock, session, new_client, app):
+    """Behind Cloudflare (`,cloudflare`), as the owner's instance is: each visitor's own address counts."""
+    app.state.settings = dataclasses.replace(app.state.settings, trusted_proxy=PROXY, cloudflare=True)
     phone, laptop = new_client(PROXY), new_client(PROXY)
     phone.headers["CF-Connecting-IP"] = "198.51.100.7"
     laptop.headers["CF-Connecting-IP"] = "203.0.113.5"

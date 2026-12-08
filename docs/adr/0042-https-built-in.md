@@ -34,4 +34,6 @@
   - **Backups leave `/data/caddy` out** (`scripts/backup.sh` keeps the database and attachments), so the CA's key isn't copied to wherever backups go. A restore into the same volume keeps the root; a new volume means trusting a new root and a new certificate.
   - **A Caddy update is a Dockerfile change** with its new checksums, checked by the build.
 
+- **Amended 2026-12-08 (#36), which client address a proxy's headers give:** loam believes `CF-Connecting-IP` only when `LOAM_TRUSTED_PROXY` says Cloudflare sits in front of that proxy, as `traefik.edge,cloudflare` (`loam/config.py`, `loam.auth.client_ip`); else it reads `X-Forwarded-For`'s last entry alone. Before, it believed the header from any trusted proxy, and Traefik, Caddy and nginx pass on one a client sent itself: a client behind your own proxy could pick the address the login lockout, the share-link limit and the audit log count. A value form of the one setting, not a second one: it rides along where `LOAM_TRUSTED_PROXY` already goes (`install.sh --proxy`, `scripts/traefik-override.sh`, the start's refusal of a proxy with Caddy). Accepting that with `,cloudflare` every request must come through Cloudflare (a tunnel, or the proxy open to Cloudflare's addresses only): one that reaches the proxy another way can still name its own address.
+
 Status: accepted; implemented.

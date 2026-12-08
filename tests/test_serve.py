@@ -42,6 +42,8 @@ def test_off_is_uvicorn_as_the_image_ran_it_before(monkeypatch):
     ({"LOAM_HTTPS": "auto", "LOAM_PUBLIC_URL": "https://loam.example.com/loam"}, "isn't an address like https://loam.example.com"),
     ({"LOAM_HTTPS": "auto", "LOAM_PUBLIC_URL": "https://loam.example.com", "LOAM_TRUSTED_PROXY": "traefik.edge"},
      "LOAM_TRUSTED_PROXY='traefik.edge' is for a proxy of yours, with LOAM_HTTPS=off"),
+    ({"LOAM_HTTPS": "internal", "LOAM_PUBLIC_URL": "https://loam.local", "LOAM_TRUSTED_PROXY": "127.0.0.1,cloudflare"},
+     "LOAM_TRUSTED_PROXY='127.0.0.1,cloudflare' is for a proxy of yours"),  # Caddy's address, but Cloudflare's header
     *[({"LOAM_HTTPS": "auto", "LOAM_PUBLIC_URL": f"https://{host}"},
        f"LOAM_HTTPS=auto needs a public domain, which Let's Encrypt can check; '{host}' is an address, or a name on your"
        " own network: use LOAM_HTTPS=internal for it")

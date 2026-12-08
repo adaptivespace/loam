@@ -33,6 +33,7 @@ class Settings:
     totp_key: str | None = field(default=None, repr=False)  # never printed in tracebacks or logs
     static_dir: Path | None = None
     trusted_proxy: str | None = None  # host whose forwarded-for headers are believed; None trusts nobody
+    cloudflare: bool = False  # Cloudflare sits in front of that proxy (LOAM_TRUSTED_PROXY's ",cloudflare"): see _trusted_proxy
     scheduler: bool = True  # the background sync loop; tests drive the scheduler by hand
     # Infisical machine identity, read-only on one folder (docs/OPERATIONS.md D1). Unset: env fallback only.
     infisical_url: str | None = None
@@ -57,6 +58,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         static = os.environ.get("LOAM_STATIC")
         env = os.environ.get
+        proxy, cloudflare = _trusted_proxy(env("LOAM_TRUSTED_PROXY"))
         return cls(
             db_path=env("LOAM_DB", cls.db_path),
             env_timezone=_timezone(env("LOAM_TIMEZONE")),
@@ -64,7 +66,8 @@ class Settings:
             https=https_mode(env("LOAM_HTTPS")),
             totp_key=env("LOAM_TOTP_KEY") or None,
             static_dir=Path(static) if static else None,
-            trusted_proxy=env("LOAM_TRUSTED_PROXY") or None,
+            trusted_proxy=proxy,
+            cloudflare=cloudflare,
             scheduler=env("LOAM_SCHEDULER", "1") not in ("0", "false", "no"),
             infisical_url=(env("INFISICAL_URL") or "").rstrip("/") or None,
             infisical_client_id=env("INFISICAL_CLIENT_ID") or None,
@@ -118,6 +121,18 @@ def https_mode(mode: str | None) -> str:
     if (mode := mode or "off") not in HTTPS_MODES:
         raise ValueError(f"LOAM_HTTPS={mode!r} isn't one of {', '.join(HTTPS_MODES)}")
     return mode
+
+
+def _trusted_proxy(value: str | None) -> tuple[str | None, bool]:
+    """LOAM_TRUSTED_PROXY: the proxy whose forwarded headers loam believes, e.g. traefik.edge, and whether Cloudflare sits
+    in front of it, as `traefik.edge,cloudflare`. Only then is Cloudflare's CF-Connecting-IP the client's address
+    (loam.auth.client_ip): any other proxy passes on a CF-Connecting-IP a client sent itself. Anything else after a comma
+    stops the start."""
+    host, comma, rest = (value or "").partition(",")
+    if (comma and (rest != "cloudflare" or not host)) or host == "cloudflare":  # Cloudflare isn't the proxy loam sees
+        raise ValueError(f"LOAM_TRUSTED_PROXY={value!r} isn't your proxy's address, with ,cloudflare after it when "
+                         "Cloudflare sits in front of that proxy: e.g. traefik.edge or traefik.edge,cloudflare")
+    return host or None, bool(comma)
 
 
 def zone(name: str) -> str:

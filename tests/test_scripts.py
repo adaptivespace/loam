@@ -1956,6 +1956,8 @@ def test_traefik_override_on_a_new_host_checks_what_it_writes_and_puts_back_what
     assert_failed(box.run("traefik-override.sh", "x`)||Host(`y", "edge", "traefik.edge"), "'x`)||Host(`y' isn't a host name")
     assert_failed(box.run("traefik-override.sh", "loam.example.com", "edge: {}", "traefik.edge"), "'edge: {}' isn't a Docker network's name")
     assert_failed(box.run("traefik-override.sh", "loam.example.com", "edge", "traefik edge"), "'traefik edge' isn't an address like traefik.edge")
+    assert_failed(box.run("traefik-override.sh", "loam.example.com", "edge", "traefik.edge,caddy"), "'traefik.edge,caddy' isn't an address like traefik.edge or traefik.edge,cloudflare")
+    assert_failed(box.run("traefik-override.sh", "loam.example.com", "edge", "cloudflare"), "'cloudflare' isn't an address like traefik.edge or traefik.edge,cloudflare")
     assert_failed(box.run("traefik-override.sh", *BEHIND_TRAEFIK), "there's no Docker network edge here")
     (box.tmp / "networks").write_text("checkout_default\nedge\nhoncho-net\nloam-runners\nloam-runners-openai\n")
     (box.tmp / "networks-loam").write_text("checkout_default\nhoncho-net\nloam-runners\nloam-runners-openai\n")
@@ -1983,6 +1985,10 @@ def test_traefik_override_on_a_new_host_checks_what_it_writes_and_puts_back_what
     assert config["networks"]["default"] == {"name": "edge", "external": True}
     assert loam["environment"]["LOAM_TRUSTED_PROXY"] == "traefik.edge" and "ports" not in loam
     assert len([k for k in loam["labels"] if k.startswith("traefik.")]) == 11
+
+    override.unlink()
+    assert_ok(box.run("traefik-override.sh", "loam.example.com", "edge", "traefik.edge,cloudflare"))  # Cloudflare in front
+    assert fake_config(box, "--profile", "core")["services"]["loam"]["environment"]["LOAM_TRUSTED_PROXY"] == "traefik.edge,cloudflare"
 
     override.unlink()
     assert_ok(box.run("traefik-override.sh", "loam.example.com", "edge", "null"))  # a name, never YAML's null
