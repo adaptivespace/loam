@@ -37,8 +37,8 @@ ACCESS = jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9", "c
 
 
 def test_a_codex_run_gets_the_access_token_as_codexs_auth_file_and_nothing_more(held):
-    """Codex's own sign-in (`chatgpt`: `chatgptAuthTokens` made every `codex exec` run fail with a 401, #29), refreshed
-    when loam got the token, the access token standing in for the id token; the refresh token never leaves loam."""
+    """Codex's own sign-in (`chatgpt`), with `last_refresh`, without which Codex sends no token and every run failed with
+    a 401 (#29); the access token stands in for the id token; the refresh token never leaves loam."""
     held.put(a_login(access=ACCESS))
     handed = chatgpt.codex_auth(held.conn, held.fernet, NOW + timedelta(minutes=30), clock=lambda: NOW)
     assert list(handed) == ["auth.json"]
@@ -50,7 +50,7 @@ def test_a_codex_run_gets_the_access_token_as_codexs_auth_file_and_nothing_more(
 
 
 def test_a_token_refreshed_for_a_codex_run_is_handed_out_as_refreshed_then(held):
-    """Codex refreshes a token on its own after 8 days (`last_refresh`), so the time is the refresh's, not the sign-in's."""
+    """last_refresh must be present and truthful: the refresh's time, not the sign-in's."""
     openai = OpenAI()
     held.put(a_login(expires_in=timedelta(minutes=5)))
     handed = json.loads(chatgpt.codex_auth(held.conn, held.fernet, NOW + timedelta(minutes=30), openai.transport, clock=lambda: NOW)["auth.json"])

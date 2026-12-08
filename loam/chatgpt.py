@@ -11,13 +11,14 @@ OpenCode refreshes only a token that has expired, so it never tries, the runner 
 the agent never sees a credential that outlives the access token.
 
 Codex CLI (ADR 0051) gets that same access token, and nothing more, as the auth.json in its home (`codex_auth`).
-loam's login is Codex's own: the client id is Codex's public one. `auth_mode` is `chatgpt`, Codex's own sign-in, with
-`last_refresh` when loam got the token: in `chatgptAuthTokens`, the mode for tokens a host application hands Codex over
-its app-server protocol, `codex exec` sent no token and every run failed with a 401 (#29). Codex 0.170.0
-(codex-rs/login/src/auth/manager.rs) refreshes on a 401, or when `last_refresh` is over 8 days old or the token expires
-within 5 minutes, and logs a scheduled refresh that fails and goes on with the token it has. The refresh token is empty
-and the runner's proxy refuses auth.openai.com, so no refresh succeeds; `_valid` hands out only a token that outlives the
-run, and against a fake backend (tests/test_runtimes.py) a `last_refresh` 9 days old still ran and asked no other host.
+loam's login is Codex's own: the client id is Codex's public one. `last_refresh` is required: Codex 0.170.0
+(codex-rs/login/src/auth/manager.rs, `CodexAuth::get_token_data`) uses the tokens only when it's present, in any mode,
+and without it sent no token at all, so every run failed with a 401 (#29). It's when loam got the token, so it must be
+present and truthful. `auth_mode` is `chatgpt`: Codex's normal, stable sign-in, the only one checked on a real account
+(#29); `chatgptAuthTokens` is marked for OpenAI's internal use. In `chatgpt` mode Codex refreshes on a 401, or when the
+access token's `exp` is within 5 minutes (only when `exp` can't be read, when `last_refresh` is over 8 days old); a
+proactive refresh that fails is logged and the token it has is used. MARGIN keeps that window shut for a run's length,
+and no refresh can work or leak: the refresh token is empty and the runner's proxy refuses auth.openai.com before TLS.
 The id token is the access token (the plan and account come from its claims), so no other token leaves loam.
 
 `login` is the one-time sign-in (`loam openai-login`, scripts/openai-login.sh): OpenAI's device code flow, so it
