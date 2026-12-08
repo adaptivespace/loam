@@ -64,5 +64,10 @@ jobs:
         with:
           node-version: 24
 
+      # Mirrors the runner image (runner/Dockerfile's apt line), so the tests see the same tools: OpenCode's skill tool
+      # needs rg, which GitHub's image doesn't have. curl and python3 are there already.
+      - name: Install ripgrep
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ripgrep && rg --version
+
       - name: make runtime-check
         run: make runtime-check
