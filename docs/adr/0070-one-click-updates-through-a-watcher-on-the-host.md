@@ -47,8 +47,13 @@
   - **A shared request folder,** a host folder mounted into loam: loam could plant a symlink for the host side to
     follow, and under rootless Docker its files belong to a mapped uid the host user can't always read or remove.
     `docker exec` needs no mount.
-  - **A fallback container outside compose** to update where no watcher can: Docker access in a container again, and one
-    that `update.sh` and `uninstall.sh` don't manage.
+  - **A fallback updater container,** in case the per-OS watchers prove painful: started by `install.sh` outside
+    loam's compose project (so an update never recreates it), and, like the watcher, only reading the request, never
+    taking commands from loam. It would keep the raw Docker socket mounted for good (root on the host); need an image
+    of its own with bash, the docker CLI and compose, to pin and sign; need `~/loam` and `LOAM_BACKUP_DIR` mounted at
+    the same paths as on the host (compose's binds, `docker cp` and the build context resolve where the CLI runs); have
+    to run as the host user's uid, or `.env` ends up owned by root; and run `update.sh` on a userland it's untested on.
+    It stays the option if WSL or Windows users ask for one click.
   - **Automatic updates:** a release that breaks, needs a step, or comes from a compromised pipeline would reach every
     install unasked, and a rollback loses what was written since the backup; when loam restarts is the owner's call.
   - **systemd user timers on Linux:** they stop at logout unless lingering is on. **cron on macOS:** it can't reach
