@@ -8,10 +8,11 @@ The version is the tag, date-based: YYYY.MM.N, N counting the month's releases f
 Usage:
   python3 scripts/release.py next
       The next version for this month (UTC), from the tags of this checkout (git fetch --tags first).
-  python3 scripts/release.py check <tag> <owner> [<dir>]
+  python3 scripts/release.py check <tag> <owner> [<dir> <digest>]
       Stops unless <tag> is a version. Prints `version=…` and `image=…` (ghcr.io/<owner>/loam, in lower case, as the
-      registry wants it), for $GITHUB_OUTPUT. With <dir>, writes <dir>/compose.yml: this checkout's, its image pinned
-      to this release, so the Release's compose.yml runs the version it came with.
+      registry wants it), for $GITHUB_OUTPUT. With <dir> and the image's <digest> (sha256:…), writes <dir>/compose.yml:
+      this checkout's, its image pinned to this release by that digest, so the Release's compose.yml runs the image it
+      came with, whatever its tag points at later.
   python3 scripts/release.py actions <tag> <dir>
       Writes <dir>/actions.txt: the steps an update needs from whoever updates, of every release up to <tag>, from the
       tags of this checkout (all of them: a checkout with its whole history). Prints <tag>'s own, for its notes.
@@ -33,8 +34,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # stays 12 characters at most, well within LOAM_REVISION's 64.
 VERSION = re.compile(r"(20[0-9][0-9])\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]{0,3})")  # ASCII digits: \d takes any script's
 OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")  # a GitHub account's name
-# The image compose.yml names, by tag (ADR 0038): the release pins its default to its own version and owner
+# The image compose.yml names, by tag (ADR 0038): the release pins its default to its own version, owner and digest
 IMAGE = re.compile(r"ghcr\.io/[a-z0-9-]+/loam:\$\{LOAM_VERSION:-latest\}")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")  # an image's, as build-push-action gives it
 ACTIONS = "install/actions"  # a file per step an update needs from whoever updates (docs/RELEASING.md)
 
 
@@ -62,9 +64,13 @@ def following(tags: list[str], today: datetime) -> str:
     return f"{month[0]}.{month[1]:02}.{n}"
 
 
-def release_compose(text: str, image: str, tag: str) -> str:
-    """compose.yml with its image's default pinned to this release: `${LOAM_VERSION:-<tag>}` of `image`."""
-    pinned, n = IMAGE.subn(lambda _: f"{image}:${{LOAM_VERSION:-{tag}}}", text)
+def release_compose(text: str, image: str, tag: str, digest: str) -> str:
+    """compose.yml with its image's default pinned to this release: `${LOAM_VERSION:-<tag>}@<digest>` of `image`. The
+    digest decides what runs (Docker ignores a tag beside one); the tag stays for the update.sh of 2026.12.0, which
+    finds the image by `:${LOAM_VERSION` (image_of, ADR 0048) and pulls it by tag."""
+    if not DIGEST.fullmatch(digest):
+        raise ValueError(f"{digest!r} isn't an image's digest, sha256:<64 hex digits>")
+    pinned, n = IMAGE.subn(lambda _: f"{image}:${{LOAM_VERSION:-{tag}}}@{digest}", text)
     if not n:
         raise ValueError("compose.yml names no image ghcr.io/<owner>/loam:${LOAM_VERSION:-latest} to pin")
     return pinned
@@ -113,12 +119,13 @@ def main(argv: list[str]) -> int:
         match argv:
             case ["next"]:
                 print(following(git(ROOT, "tag", "--list").split(), datetime.now(UTC)))
-            case ["check", tag, owner, *out] if len(out) <= 1:
+            case ["check", tag, owner, *out] if len(out) in (0, 2):
                 version(tag)
                 name = image(owner)
                 if out:
+                    compose = release_compose((ROOT / "compose.yml").read_text(), name, tag, out[1])
                     Path(out[0]).mkdir(parents=True, exist_ok=True)
-                    (Path(out[0]) / "compose.yml").write_text(release_compose((ROOT / "compose.yml").read_text(), name, tag))
+                    (Path(out[0]) / "compose.yml").write_text(compose)
                 print(f"version={tag}\nimage={name}")
             case ["actions", tag, out]:
                 text, own = actions(ROOT, tag)
