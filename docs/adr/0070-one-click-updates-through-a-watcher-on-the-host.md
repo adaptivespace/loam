@@ -1,0 +1,71 @@
+# 0070 — One-click updates: loam only asks, and a watcher on the host updates
+
+- **Context:** Settings → About says when a newer release is out, with the steps it needs by hand
+  ([ADR 0069](0069-a-daily-check-for-a-newer-release.md)); installing it still means a terminal and `~/loam/update.sh`
+  ([ADR 0048](0048-standalone-install-scripts.md)). The owner wants one click there (issue #49) and decided its design
+  after a staff-engineer review (2026-12-09). loam holds every other secret and has never had Docker or host access
+  ([ADR 0004](0004-agent-runner-isolation.md)); whatever updates loam needs both.
+- **Facing:**
+  - **loam never gets Docker or host access:** a compromised loam must gain nothing on the host through the button.
+  - **Never an update you didn't choose,** and never one that needs a step by hand done without it.
+  - **One update at a time,** and a failure you can see and act on, from About or, with loam down, from the host.
+  - **Nothing new to keep equal:** no seventh copy of the install scripts' shared block (ADR 0048).
+- **We decided for:**
+  - **loam only asks; a watcher on the host acts.** The click, owner only and with a fresh 6-digit code (its step
+    claimed, as in [ADR 0052](0052-recovery-codes.md)), writes one request into loam's data: the version About shows.
+    Release installs only (`LOAM_REVISION` a version, as in ADR 0069); a checkout has no button.
+  - **A watcher per OS, set up by `install.sh`, removed by `uninstall.sh`,** each spiked on its OS before it is built:
+    on Linux a line in the user's crontab, on macOS a launchd LaunchAgent. It runs `update.sh` in request mode every 5
+    minutes, with the absolute path of `docker` and the Docker host or context `install.sh` ran with, and holds no logic
+    of its own, so it changes with `update.sh` at each update. WSL and Windows get no watcher and keep the copied
+    command.
+  - **Request mode lives in `update.sh`, no new script.** Through `docker exec` into loam it touches a heartbeat, then
+    takes the request atomically (it can't be read twice, nor lost to a click while it's read): one line, which must be
+    a `YYYY.MM.N` version (`VERSION_RE`) or nothing is done. It installs exactly that version, never "latest"; `REPO` is
+    the stamped script's, never the request's; no flag comes from the request (`--steps-done`, `--repo`, `--restore`
+    never do). A version that failed is not tried again by a request; a terminal's `update.sh` can. About shows the
+    button only while the heartbeat is fresh, otherwise the command.
+  - **Action-needed steps refuse one-click:** when the target's `actions.txt` (#42) has a step for any release after
+    the installed one up to the target, request mode stops with "needs a terminal" and the steps, read from the release
+    it downloaded, not from loam. About says the same from ADR 0069's check. There's no ticking of steps in the UI.
+  - **A lock in `update.sh`,** a `mkdir` with its process id in it, taken over only when that process is gone, held by
+    request and terminal runs alike. A stage a killed run left (`.loam-update.*`, ADR 0048) makes request mode refuse:
+    it may hold the only copy of the version before, which is for a person to sort out.
+  - **Status and failure:** before each step, request mode pushes a line of status into loam (`docker exec`), which
+    About shows as text; the full log goes to `update.log` in the install's folder (`~/loam` by default). A failed
+    update rolls back as ADR 0048 says, and About says so with the log's path. When loam doesn't answer after a click,
+    the cached app shell ([ADR 0053](0053-an-app-shell-service-worker.md)) says where the log is and what to run.
+  - **Verified releases first:** request mode is built on #48 (the image by digest, `SHA256SUMS` signed and checked)
+    and fails closed when a release can't be verified.
+  - **Existing installs opt in** by running `install.sh` again, shipped as a release's Action-needed step. The order
+    doesn't matter: until an update replaces it, the folder's `update.sh` refuses request mode as an unknown argument,
+    no heartbeat is touched, and About keeps showing the command.
+- **And neglected:**
+  - **An updater sidecar loam commands:** a container holding the Docker socket that takes orders from loam gives loam
+    Docker access by proxy, the split ADR 0004 keeps; the orchestrator is one such container already, and it takes no
+    orders.
+  - **A shared request folder,** a host folder mounted into loam: loam could plant a symlink for the host side to
+    follow, and under rootless Docker its files belong to a mapped uid the host user can't always read or remove.
+    `docker exec` needs no mount.
+  - **A fallback container outside compose** to update where no watcher can: Docker access in a container again, and one
+    that `update.sh` and `uninstall.sh` don't manage.
+  - **Automatic updates:** a release that breaks, needs a step, or comes from a compromised pipeline would reach every
+    install unasked, and a rollback loses what was written since the backup; when loam restarts is the owner's call.
+  - **systemd user timers on Linux:** they stop at logout unless lingering is on. **cron on macOS:** it can't reach
+    Docker Desktop's credentials.
+  - **A new script for request mode:** a seventh copy of the shared block and one more asset to download and update.
+- **To achieve:** an update is one click on Linux and macOS; through requests, a compromised loam can at most start an
+  update to a newer, verified release of the stamped repository with no steps by hand between, one at a time, and lie
+  on its own About page. It can't choose the repository, an older version (`update.sh` refuses one), a flag, or
+  anything the host runs, and it reads or writes no file on the host.
+- **Accepting that:**
+  - **The heartbeat and status are only as true as loam:** a compromised loam can show a button that does nothing or a
+    status that's false. `update.log` on the host is the record.
+  - **The watcher runs `docker exec` into a container that may be compromised:** an escape through `exec` relies on a
+    flaw in the container runtime (runc's CVE-2019-5736 and CVE-2024-21626 were of that kind, both fixed), so an
+    up-to-date Docker matters more than before. Of what `exec` returns, it reads one line and acts on nothing else.
+  - **A request waits up to 5 minutes,** and each one takes a backup and a restart, as any update does.
+  - **WSL and Windows keep the terminal,** and so does every release with a step by hand.
+
+Status: accepted (the owner, 2026-12-09, issue #49); not implemented. Verified releases (#48) come first, and each OS's
+watcher is spiked before it is built.
