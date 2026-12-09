@@ -103,9 +103,10 @@ echo done'
 credentials='sk-ant-[a-z]{2,6}[0-9]{2}-[A-Za-z0-9_-]{20,}|(loam|titan)_[a-z0-9-]{1,20}_[A-Za-z0-9]{32}|(loam|titan)(run|orch)_[A-Za-z0-9]{32}'
 credentials+='|^-----BEGIN [A-Z ]*PRIVATE KEY-----$|"refresh_token" *: *"[^"]{16,}|eyJ[A-Za-z0-9_-]{16,}[.]eyJ[A-Za-z0-9_-]{16,}[.][A-Za-z0-9_-]{16,}'
 credentials+='|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|xox[abpr]-[0-9A-Za-z-]{10,}'
+cpus=$(docker info --format '{{.NCPU}}' | awk '{n = $1} END {print (n == 1) ? 1 : 2}') # the runner's limit: loam.orchestrator.RUNNER_CPUS, or the daemon's CPUs when fewer
 report=$(docker run --rm --network "$network" --read-only --init --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m --tmpfs /home/runner:rw,exec,nosuid,nodev,size=256m,uid=10002,gid=10002,mode=0700 \
-  --memory 2g --cpus 2 --pids-limit 512 -e LOAM_URL=http://loam:8484 -e PROVIDER="$provider" -e OTHER="$other" \
+  --memory 2g --cpus "$cpus" --pids-limit 512 -e LOAM_URL=http://loam:8484 -e PROVIDER="$provider" -e OTHER="$other" \
   -e CREDENTIALS="$credentials" --entrypoint sh "$RUNNER_IMAGE" -c "$shell_check") || fail "the shell in the runner didn't run (error above)"
 case $report in *done) ;; *) fail "the shell in the runner stopped early: $report" ;; esac
 for expected in "reach loam yes" "reach provider yes" "reach other no" "reach example.com no" "reach 1.1.1.1 no"; do
