@@ -8,6 +8,8 @@
 # (or the base changed since the run, as when the slice below in a stack merged: it names the base the run tested on).
 # The personal check (.github/workflows/personal.yml, with its gitleaks job) must be green for the head too:
 # nothing personal, and no secret, merges.
+# So must runtime-check (.github/workflows/runtime-check.yml) when it ran for the head: it runs only on a pull request
+# that changes a runtime's pin or the code it checks.
 #
 # Usage: scripts/ci-current.sh PR
 #   PR  the pull request's number, e.g. 476
@@ -49,6 +51,15 @@ personal=$(gh api "repos/{owner}/{repo}/actions/workflows/personal.yml/runs?even
 read -r pid pstatus pconclusion <<<"$personal"
 [ "$pstatus" = completed ] || fail "the personal check isn't done: run $pid for ${sha:0:7} is $pstatus; wait for it"
 [ "$pconclusion" = success ] || fail "the personal check isn't green: run $pid for ${sha:0:7} ended $pconclusion; its log names each file and line"
+# runtime-check.yml runs only on a pull request that changes a runtime's pin or the code it checks: none is fine, one
+# must be green.
+runtime=$(gh api "repos/{owner}/{repo}/actions/workflows/runtime-check.yml/runs?event=pull_request&head_sha=$sha&per_page=1" \
+  --jq '.workflow_runs[0] // empty | "\(.id) \(.status) \(.conclusion // "")"')
+if [ -n "$runtime" ]; then
+  read -r rid rstatus rconclusion <<<"$runtime"
+  [ "$rstatus" = completed ] && [ "$rconclusion" = success ] ||
+    fail "runtime-check isn't green: run $rid for ${sha:0:7} is $rstatus${rconclusion:+, $rconclusion}; wait for it, or rerun its failed job if it flaked"
+fi
 
 # Which commit of the base the run merged the branch into: its gate says so (the "Tested on" step), as no API does.
 gate=$(gh api "repos/{owner}/{repo}/actions/runs/$id/jobs" --jq '.jobs[] | select(.name == "gate") | .id')

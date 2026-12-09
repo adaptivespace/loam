@@ -4,17 +4,17 @@
 # ubuntu runner is x64 glibc, as the runner image's Debian is, so npm and OpenCode's postinstall pick the same glibc
 # builds the image gets.
 # Not a required check: a workflow its paths skip reports nothing, so requiring it would hold every other pull request.
-# A red run is CI not green all the same (CONTRIBUTING.md), though scripts/ci-current.sh reads only gate.yml and
-# personal.yml.
+# scripts/ci-current.sh holds the merge instead: no run for the head is fine, one that ran must be green.
 name: runtime-check
 
 # What tests/test_runtimes.py runs or reads, where a change can alter what a runtime does with loam's files:
 # the pins (runner/Dockerfile), the runner that starts each runtime (entrypoint.mjs), the settings and command line it
 # renders (loam/bundle.py), OpenCode's model list and Codex's login (loam/chatgpt.py), the answer budget
-# (loam/mcp.py), the tests and their fakes (tests/test_runner.py), the target (Makefile) and this file.
-# staff-engineer: a constant the tests borrow from elsewhere (loam/http.py's ERROR_MAX, loam/skills.py, loam/cli.py's
-# check skill) is left out to keep this short: a change there is checked at the next run here, or by
-# `make runtime-check` locally. Add a path when one of them starts deciding what a runtime is given.
+# (loam/mcp.py's FALLBACK_MAX, loam/http.py's ERROR_MAX), the tests and their fakes (tests/test_runner.py), the target
+# (Makefile) and this file.
+# staff-engineer: loam/skills.py and loam/cli.py's check skill, which the tests also borrow from, are left out to keep
+# this short: a change there is checked at the next run here, or by `make runtime-check` locally. Add a path when one of
+# them starts deciding what a runtime is given.
 on:
   pull_request:
     paths:
@@ -23,6 +23,7 @@ on:
       - loam/bundle.py
       - loam/chatgpt.py
       - loam/mcp.py
+      - loam/http.py
       - tests/test_runtimes.py
       - tests/test_runner.py
       - Makefile
@@ -64,8 +65,10 @@ jobs:
         with:
           node-version: 24
 
-      # Mirrors the runner image (runner/Dockerfile's apt line), so the tests see the same tools: OpenCode's skill tool
-      # needs rg, which GitHub's image doesn't have. curl and python3 are there already.
+      # Mirrors the runner image (runner/Dockerfile's apt line), so the tests see the same tools: OpenCode's skill, grep
+      # and glob tools run rg, which GitHub's image doesn't have. curl and python3 are there already. Ubuntu's ripgrep
+      # (14.1) against bookworm's (13.0) is close enough: the flags OpenCode 1.19.3 passes (--no-config, --files, --json,
+      # --hidden, --follow, --glob, --no-messages) are all in 13.
       - name: Install ripgrep
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ripgrep && rg --version
 
