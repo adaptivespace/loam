@@ -14,7 +14,7 @@ Steps have labels, such as B4 or H14. Scripts, error messages and the code cite 
 
 **Secrets** go into **`.env`** in the checkout, or into Infisical if you linked this checkout to it (INSTALL.md, "Secrets: .env or Infisical"), always through a script. A checkout with `.infisical.yaml` or `.infisical.json` uses Infisical's project folder **`/loam`** (env `prod`), and a script stops with "run 'infisical login'" while the CLI can't read it; it never falls back to `.env`. A checkout without either uses `.env`. Infisical's folders (`/loam`, `/loam/integrations`, `/loam/agents`) are all one file there ([ADR 0026](adr/0026-env-file-without-infisical.md)): `.env` holds the secrets in plain text, readable only by you (mode 600), and loam reads them when it starts. Where a step below says `/loam/integrations`, read `.env` if you don't use Infisical. Names starting `LOAM_` or `INFISICAL_` are loam's own settings, and an integration can't use them as its secret; any other variable in `.env` can be named by an integration. An integration's secret can also be saved in the browser, in **Settings → Secrets**: loam keeps it in its database, encrypted with a key derived from `LOAM_TOTP_KEY`, and asks for a fresh 6-digit code for every change ([ADR 0061](adr/0061-loams-own-secret-store.md)). A name set in `.env` or Infisical wins over it, and can't be saved there. Never paste secret values into chat, the repository or an issue. Steps in a web UI (Infisical, Outlook, Apple, GitHub) stay as instructions.
 
-**Only what you use.** loam needs Docker and nothing else. Each outside service is optional and has a section of its own: skip the sections of those you don't use.
+**Only what you use.** loam needs Docker and nothing else. Each outside service is optional and has a section of its own: skip the sections of those you don't use. The one call loam makes of its own accord: a quick install asks `api.github.com` once a day whether a newer release is out ([§Deploy](#deploy)), which Settings → About turns off.
 
 | Section | Steps | For |
 |---|---|---|
@@ -40,6 +40,8 @@ Steps have labels, such as B4 or H14. Scripts, error messages and the code cite 
 ## Deploy
 
 **When:** to update loam to the latest `main`, and after you merge a change of your own into it.
+
+A quick install, from a release, updates with `~/loam/update.sh` instead ([INSTALL.md](INSTALL.md#quick-install-from-a-release)). **Settings → About says when a newer release is out:** once a day, loam asks GitHub, unauthenticated, for the newest release of its repository (`GET https://api.github.com/repos/<owner>/<name>/releases/latest`, `LOAM_SOURCE_URL`'s), and downloads the release's `actions.txt` from `github.com` when it has one: the steps each version needs by hand, which About lists for every version after yours, beside the update command. If a check fails, About says why and when one last worked; nothing waits for it, and the next is a day later. To stop it, untick **Check for a newer release once a day** on Settings → About: loam then asks nothing. A checkout, like this one, never asks: About says it follows `main` and updates with `make deploy` ([ADR 0069](adr/0069-a-daily-check-for-a-newer-release.md)).
 
 ```bash
 make deploy        # or scripts/deploy.sh

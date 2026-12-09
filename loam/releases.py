@@ -1,0 +1,224 @@
+"""Settings → About: whether a newer release of loam is out (ADR 0069).
+
+- **Who asks:** a release install only (Settings.revision a version, YYYY.MM.N) whose LOAM_SOURCE_URL is a repository on
+  github.com. A checkout (a commit, or no revision) asks nothing: it follows `main`, and `make deploy` updates it.
+- **When:** once a day, from the scheduler, while the check is on (Settings → About; on by default): due once a day has
+  passed since the last check, whether that one worked or not. So a new install asks at its first tick, and a restart
+  asks nothing more.
+- **What:** `GET api.github.com/repos/<owner>/<name>/releases/latest`, unauthenticated, then the release's `actions.txt`
+  from github.com when it has one. Each with a short timeout and a size cap (core.HttpClient); no secret is ever sent.
+- **What's trusted:** nothing GitHub says as markup or as an address. A version must match VERSION; the link to a
+  release is made here, from LOAM_SOURCE_URL and that version; the steps are plain text the web shows as text.
+- **actions.txt** (the release workflow's, docs/RELEASING.md): blocks separated by an empty line, newest version first;
+  a block's first line is its version, each line after it one step to do by hand. The newest release's holds every
+  earlier release's blocks, so its file alone covers any jump. A release without one has no steps.
+- **A check never raises.** One that fails keeps what the last good one found, and says what went wrong; About says
+  when the check last worked. A malformed actions.txt fails it too: About must never suggest an update without the
+  steps it needs.
+
+Only you see it (owner_router, /ui/api): how far behind this loam is says which known flaws it still has, which no
+agent needs, and none could act on it.
+"""
+
+import json
+import logging
+import re
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict
+
+from loam import db
+from loam.config import Settings
+from loam.http import get_db
+from loam.integrations import core
+
+log = logging.getLogger("loam")
+
+# A release's version: scripts/release.py's VERSION, which tags it (tests/test_releases.py holds them the same). ASCII
+# digits only: \d takes any script's.
+VERSION = re.compile(r"(20[0-9][0-9])\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]{0,3})")
+# /owner/name on github.com: an account's name, and a repository's that isn't only dots (no dot segment reaches a URL)
+REPOSITORY = re.compile(r"/([A-Za-z0-9][A-Za-z0-9-]{0,38})/(?!\.+$)([A-Za-z0-9._-]{1,100})")
+API = "https://api.github.com"
+ASSET = "actions.txt"
+EVERY = timedelta(days=1)
+TIMEOUT = 10.0  # seconds, each of connecting and reading: a check holds no one up, but its thread must end on its own
+# staff-engineer: httpx's timeout is per operation, not the whole request, so a server that trickles bytes holds the
+# check's thread until the size cap. Harmless: the scheduler runs one check at a time, and blocks nothing on it. If it
+# ever matters, a deadline over the whole read (as reading_images.TOTAL_S) is the upgrade.
+RELEASE_MAX = 1024 * 1024  # a release's JSON: its notes are at most 125,000 characters, its assets a few
+ASSET_MAX = 64 * 1024  # actions.txt: a few lines a release
+
+
+def version(text: object) -> tuple[int, int, int] | None:
+    """A version's (year, month, n), compared as numbers (2026.11.10 is after 2026.11.9); None for anything else."""
+    m = VERSION.fullmatch(text) if isinstance(text, str) else None
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def repository(source_url: str) -> str | None:
+    """owner/name when LOAM_SOURCE_URL is a repository on github.com, else None: loam asks no other forge."""
+    parts = urlsplit(source_url)
+    m = REPOSITORY.fullmatch(parts.path.removesuffix(".git"))
+    return f"{m[1]}/{m[2]}" if m and parts.scheme in ("http", "https") and parts.netloc.lower() == "github.com" else None
+
+
+def checks(settings: Settings) -> bool:
+    """Whether this loam can check: a release install of a repository on github.com."""
+    return version(settings.revision) is not None and repository(settings.source_url) is not None
+
+
+def parse(text: str) -> list[tuple[str, list[str]]]:
+    """actions.txt's blocks, newest first: (version, its steps). ValueError, in words, when it isn't in that form.
+    Lenient on spaces, line ends and extra empty lines; strict on versions and their order."""
+    blocks: list[list[str]] = [[]]
+    for line in text.splitlines():
+        if line.strip():
+            blocks[-1].append(line.strip())
+        elif blocks[-1]:
+            blocks.append([])
+    found: list[tuple[str, list[str]]] = []
+    for first, *steps in (b for b in blocks if b):
+        if (v := version(first)) is None:
+            raise ValueError(f"github.com: {ASSET} has a block that doesn't start with a version")
+        if any(version(step) for step in steps):  # two blocks run together: the second's steps would read as the first's
+            raise ValueError(f"github.com: {ASSET} has a version among a block's steps: an empty line is missing before it")
+        if found and v >= version(found[-1][0]):
+            raise ValueError(f"github.com: {ASSET} doesn't list its versions newest first, each once")
+        found.append((first, steps))
+    return found
+
+
+def between(blocks: list[tuple[str, list[str]]], running: str, latest: str) -> list[dict]:
+    """The steps of each version after `running`, up to `latest`, oldest first: the order they're done in."""
+    return [{"version": v, "steps": steps} for v, steps in reversed(blocks) if version(running) < version(v) <= version(latest)]
+
+
+# --- the check, from the scheduler ------------------------------------------------------------------------------------
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _row(conn: sqlite3.Connection) -> sqlite3.Row:
+    return conn.execute("SELECT enabled, checked_at, error, ok_at, latest, actions FROM release_check WHERE id = 1").fetchone()
+
+
+def due(conn: sqlite3.Connection, settings: Settings, now: datetime) -> bool:
+    """On, able to check, and a day since the last check, or none yet. A last check a day ahead of the clock (one that
+    ran fast, then was set back) counts as a day ago: the check never stops for good."""
+    if not checks(settings):
+        return False
+    row = _row(conn)
+    return bool(row["enabled"]) and (row["checked_at"] is None or abs(now - datetime.fromisoformat(row["checked_at"])) >= EVERY)
+
+
+def _from_github(res, host: str, *, downloads: bool = False) -> None:
+    """ValueError unless the answer came, after any redirect, over https from `host`, or, for a download, from github.com or
+    GitHub's download hosts (*.githubusercontent.com).
+
+    staff-engineer: this stops loam trusting what a redirect off GitHub answers, but the hop's bodiless GET has been sent
+    by then (core.HttpClient follows redirects itself). Refusing the hop itself would need a redirect-host predicate in
+    core.HttpClient; not worth it now, for one unauthenticated GET that carries nothing of yours."""
+    url = res.request.url
+    ok = url.host == host or (downloads and (url.host == "github.com" or url.host.endswith(".githubusercontent.com")))
+    if url.scheme != "https" or not ok:
+        raise ValueError(f"{host}: redirected off GitHub")
+
+
+def _ask(http: core.HttpClient, repo: str) -> tuple[str, list[tuple[str, list[str]]]]:
+    """The latest release's version and its actions.txt's blocks. ValueError or core's errors, in words naming a host."""
+    res = http.request("GET", f"{API}/repos/{repo}/releases/latest", timeout=TIMEOUT, limit=RELEASE_MAX, own=(403, 429),
+                       headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    _from_github(res, "api.github.com")
+    if res.status_code in (403, 429):  # unauthenticated, GitHub allows an address 60 requests an hour
+        raise ValueError(f"api.github.com: GitHub's rate limit for this computer's address was reached (HTTP {res.status_code});"
+                         " loam tries again tomorrow")
+    if res.status_code == 404:  # a release install of a repository with none: LOAM_SOURCE_URL names another
+        raise ValueError(f"api.github.com: GitHub has no release of {repo}: check LOAM_SOURCE_URL names this loam's repository")
+    if res.status_code != 200:
+        raise ValueError(f"api.github.com: HTTP {res.status_code}")
+    try:
+        release = res.json()
+    except ValueError:
+        raise ValueError("api.github.com: an answer loam can't read") from None
+    tag = release.get("tag_name") if isinstance(release, dict) else None
+    if version(tag) is None:
+        raise ValueError("api.github.com: the latest release's tag isn't a version")
+    assets = release.get("assets")
+    if not (isinstance(assets, list) and any(isinstance(a, dict) and a.get("name") == ASSET for a in assets)):
+        return tag, []
+    # Its address made here, never the asset's URL GitHub sent: github.com answers it with a redirect to its download host
+    res = http.request("GET", f"https://github.com/{repo}/releases/download/{tag}/{ASSET}", timeout=TIMEOUT, limit=ASSET_MAX)
+    _from_github(res, "github.com", downloads=True)
+    if res.status_code != 200:
+        raise ValueError(f"github.com: {ASSET} of {tag}: HTTP {res.status_code}")
+    try:
+        return tag, parse(res.content.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ValueError(f"github.com: {ASSET} of {tag} isn't text") from None
+
+
+def check(conn: sqlite3.Connection, settings: Settings, now: datetime, http: core.HttpClient) -> None:
+    """Ask GitHub, and keep what it said, or what went wrong beside what the last good check found. Never raises."""
+    error = None
+    try:
+        if (repo := repository(settings.source_url)) is None:  # `due` never lets it get here: never a request to a made-up path
+            raise ValueError("LOAM_SOURCE_URL isn't a repository on github.com, so loam doesn't check")
+        latest, blocks = _ask(http, repo)
+    except (core.IntegrationError, ValueError) as exc:  # both name a host only, never more than GitHub's status
+        error = str(exc)
+    except Exception:  # noqa: BLE001: kept and shown, and tried again tomorrow
+        log.exception("Release check")
+        error = "loam couldn't check: its log says why"
+    with db.write(conn):
+        if error:
+            conn.execute("UPDATE release_check SET checked_at = ?, error = ? WHERE id = 1", (_iso(now), error))
+        else:
+            conn.execute("UPDATE release_check SET checked_at = ?, error = NULL, ok_at = ?, latest = ?, actions = ? WHERE id = 1",
+                         (_iso(now), _iso(now), latest, json.dumps(blocks)))
+    if error:
+        log.warning("Release check: %s", error)
+
+
+# --- Settings → About ---------------------------------------------------------------------------------------------------
+
+owner_router = APIRouter()
+
+
+class ReleaseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    check: bool
+
+
+def release_json(conn: sqlite3.Connection, settings: Settings) -> dict:
+    """What About says of updates. `release`: a release install (else a checkout, which follows main); `repository`:
+    owner/name on github.com, None when LOAM_SOURCE_URL is elsewhere (no check); `check`: whether it's on; the last
+    check (`checked_at`, `error`, None when it worked) and the last that worked (`ok_at`); `newer`, while the check is on
+    and found one: its version, its release page and the steps of each version since this one's."""
+    row, repo = _row(conn), repository(settings.source_url)
+    release = version(settings.revision) is not None
+    newer = None
+    if release and repo and row["enabled"] and version(row["latest"]) and version(row["latest"]) > version(settings.revision):
+        newer = {"version": row["latest"], "url": f"https://github.com/{repo}/releases/tag/{row['latest']}",
+                 "steps": between(json.loads(row["actions"]), settings.revision, row["latest"])}
+    return {"release": release, "repository": repo, "check": bool(row["enabled"]), "checked_at": row["checked_at"],
+            "error": row["error"], "ok_at": row["ok_at"], "newer": newer, "timezone": settings.timezone}
+
+
+@owner_router.get("/release")
+def get_release(request: Request, conn: Annotated[sqlite3.Connection, Depends(get_db)]) -> dict:
+    return release_json(conn, request.app.state.settings)
+
+
+@owner_router.put("/release")
+def put_release(request: Request, body: ReleaseIn, conn: Annotated[sqlite3.Connection, Depends(get_db)]) -> dict:
+    """The check on or off. On again a day or more after the last one: the next tick checks."""
+    with db.write(conn):
+        conn.execute("UPDATE release_check SET enabled = ? WHERE id = 1", (int(body.check),))
+    return release_json(conn, request.app.state.settings)

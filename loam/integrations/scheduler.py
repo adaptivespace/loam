@@ -13,7 +13,8 @@ with its sync or an editor save. So is writing a vault's generated indexes (loam
 when one's rendering isn't the note.
 
 loam's own backup (loam.backups) is a job of no integration's: at a tick it's due, one at a time, in a thread of
-its own, so a large first copy of the attachments holds up no tick.
+its own, so a large first copy of the attachments holds up no tick. So is the daily check for a newer release (loam.releases):
+at each tick, in a thread, while none runs; it asks GitHub only when it's due.
 """
 
 import asyncio
@@ -24,7 +25,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 
-from loam import attachments, backups, briefing_trial, contact_merge, gateway, goals, meetings, memory, refusals, runs, search, secrets, share, targets, vault_index
+from loam import attachments, backups, briefing_trial, contact_merge, gateway, goals, meetings, memory, refusals, releases, runs, search, secrets, share, targets, vault_index
 from loam.http import ApiError
 from loam.integrations import core, engine, store
 
@@ -53,6 +54,7 @@ class Scheduler:
         self._last_purge = datetime.now(UTC)
         self._backup: asyncio.Task | None = None  # the backup running, if one is
         self._deliveries: asyncio.Task | None = None  # your targets' deliveries being sent, if they are
+        self._release: asyncio.Task | None = None  # the check for a newer release, if one runs
         if env is not None:
             env.holding = self.holding  # a run that writes into the library takes its lock too (a pull's Shelf)
 
@@ -107,6 +109,10 @@ class Scheduler:
             self._deliveries = asyncio.create_task(self._deliver(), name="loam-targets")
             self._tasks.add(self._deliveries)
             self._deliveries.add_done_callback(self._tasks.discard)
+        if (self._release is None or self._release.done()) and releases.checks(self.env.settings):  # a checkout: no thread
+            self._release = asyncio.create_task(asyncio.to_thread(self._check_release, now), name="loam-release")
+            self._tasks.add(self._release)
+            self._release.add_done_callback(self._tasks.discard)
         return started
 
     def _due(self, now: datetime) -> list[int]:
@@ -139,6 +145,14 @@ class Scheduler:
                 backups.run(conn, self.env.settings, now)
         except Exception:
             log.exception("Backup job")  # its outcome couldn't be kept: tried again at the next tick
+
+    def _check_release(self, now: datetime) -> None:
+        try:
+            with closing(self.env.connect()) as conn:
+                if releases.due(conn, self.env.settings, now):
+                    releases.check(conn, self.env.settings, now, core.HttpClient(self.env.transport))
+        except Exception:
+            log.exception("Release check")  # its outcome couldn't be kept: tried again at the next tick
 
     async def _deliver(self) -> None:
         try:

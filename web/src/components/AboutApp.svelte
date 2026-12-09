@@ -1,11 +1,48 @@
 <script lang="ts">
   // Settings → About: the licence, and a link to the source of the version running, for whoever is logged in (AGPL-3.0
-  // §13). The server says where (/me: LOAM_SOURCE_URL at the image's LOAM_REVISION, loam.config).
+  // §13). The server says where (/me: LOAM_SOURCE_URL at the image's LOAM_REVISION, loam.config). Then updates (/release,
+  // loam.releases, ADR 0069): on a release install, whether a newer release is out, the steps it needs by hand and the
+  // command that updates, and the daily check's switch; on a checkout, that it follows main. What GitHub said is text
+  // here, never HTML: Svelte's {…} escapes it, and the release's link is the server's own, made from LOAM_SOURCE_URL.
+  import { onMount } from 'svelte';
+  import { api, HttpError } from '../lib/api';
+  import { exact } from '../lib/format';
   import { session } from '../lib/session.svelte';
   import SettingsHead from './SettingsHead.svelte';
 
+  type Newer = { version: string; url: string; steps: { version: string; steps: string[] }[] };
+  type Release = {
+    release: boolean; repository: string | null; check: boolean; checked_at: string | null; error: string | null;
+    ok_at: string | null; newer: Newer | null; timezone: string;
+  };
+
   // A commit as git shows it short; a release's tag as it is.
   const version = $derived(session.revision && /^[0-9a-f]{40}$/.test(session.revision) ? session.revision.slice(0, 7) : session.revision);
+
+  let r = $state<Release | null>(null);
+  let loadError = $state('');
+  let error = $state('');
+  let saving = $state(false);
+
+  const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
+
+  onMount(() => {
+    api.get<Release>('/release').then((x) => (r = x), (err) => (loadError = words(err)));
+  });
+
+  async function toggle(e: Event & { currentTarget: HTMLInputElement }) {
+    const box = e.currentTarget;
+    saving = true;
+    error = '';
+    try {
+      r = await api.put<Release>('/release', { check: box.checked });
+    } catch (err) {
+      box.checked = !box.checked; // as it was: nothing was saved
+      error = words(err);
+    } finally {
+      saving = false;
+    }
+  }
 </script>
 
 <section aria-labelledby="app-about-h">
@@ -14,8 +51,61 @@
     {#if version}Version <code>{version}</code>. {/if}
     <a href={session.source} target="_blank" rel="noopener noreferrer">{version ? 'Source code of this version' : 'Source code'}</a>
   </p>
+
+  <h2 id="app-updates-h">Updates</h2>
+  {#if loadError}
+    <p class="error" role="alert">Couldn’t load whether a newer release is out: {loadError}</p>
+  {:else if r === null}
+    <p class="muted">Loading…</p>
+  {:else if !r.release}
+    <p class="hint" id="app-checkout">This loam runs from a copy of the repository: it follows <code>main</code>, and <code>make deploy</code> updates it. It doesn’t check for releases.</p>
+  {:else}
+    {#if r.newer}
+      <div class="notice newer">
+        <p><strong>loam {r.newer.version} is out.</strong> <a href={r.newer.url} target="_blank" rel="noopener noreferrer">What’s new in {r.newer.version}</a></p>
+        {#if r.newer.steps.length}
+          <h3>Action needed</h3>
+          <p>Do these by hand, for each version after yours:</p>
+          {#each r.newer.steps as v (v.version)}
+            <p class="for">{v.version}</p>
+            <ul>{#each v.steps as step, i (i)}<li>{step}</li>{/each}</ul>
+          {/each}
+        {/if}
+        <p>To update, run this on the computer loam runs on:</p>
+        <pre class="command">~/loam/update.sh</pre>
+      </div>
+    {:else if r.check && r.repository && r.ok_at && !r.error}
+      <p class="hint">This is the newest release. Checked {exact(r.ok_at, r.timezone)}.</p>
+    {:else if r.check && r.repository && !r.checked_at}
+      <p class="hint">loam checks for a newer release once a day; the first check runs within a minute of loam starting.</p>
+    {/if}
+    {#if r.check && r.repository && r.error && r.checked_at}
+      <p class="notice warn" id="app-check-failed">
+        The last check for a newer release failed, {exact(r.checked_at, r.timezone)}: {r.error}.
+        {r.ok_at ? `It last worked ${exact(r.ok_at, r.timezone)}.` : 'It hasn’t worked yet.'}
+      </p>
+    {/if}
+    {#if r.repository}
+      <label class="check"><input type="checkbox" checked={r.check} disabled={saving} onchange={toggle} aria-describedby="app-check-hint" /> Check for a newer release once a day</label>
+      <p class="hint" id="app-check-hint">loam asks GitHub (<code>api.github.com</code>) which release of {r.repository} is the newest. GitHub sees this computer’s address, and nothing else of yours.</p>
+      {#if error}<p class="error" role="alert">Not saved: {error}</p>{/if}
+    {:else}
+      <p class="hint">To update, run <code>~/loam/update.sh</code> on the computer loam runs on. loam doesn’t check for newer releases: its source, <code>LOAM_SOURCE_URL</code>, isn’t a repository on GitHub.</p>
+    {/if}
+  {/if}
 </section>
 
 <style>
   code { font: var(--fs-sm) var(--mono); }
+  h2 { font-size: var(--fs-lg); font-weight: 600; margin: var(--s6) 0 var(--s2); }
+  h3 { font-size: var(--fs-md); font-weight: 600; margin: var(--s3) 0 var(--s1); }
+  .newer { max-width: 640px; color: var(--ink); overflow-wrap: anywhere; }
+  .newer p, .newer ul { margin: 0 0 var(--s2); }
+  .for { font-weight: 600; }
+  .command { margin: 0; padding: var(--s2) var(--s3); background: var(--surface); border-radius: var(--radius); font: var(--fs-sm) var(--mono); white-space: pre-wrap; }
+  .warn { max-width: 640px; margin: var(--s2) 0; overflow-wrap: anywhere; }
+  .check { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s4); min-height: 24px; }
+  .hint { margin: var(--s1) 0 0; font-size: var(--fs-sm); color: var(--ink-3); max-width: 64ch; text-wrap: pretty; }
+  .muted { color: var(--ink-3); }
+  .error { margin: var(--s1) 0 0; color: var(--danger); font-size: var(--fs-sm); }
 </style>
