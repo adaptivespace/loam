@@ -261,19 +261,30 @@ WATCH_LABEL=loam.update # its LaunchAgent's, on macOS
 WATCH_AGENT=$HOME/Library/LaunchAgents/$WATCH_LABEL.plist
 
 unwatch() { # removes the watcher install.sh set up, if there is one: nothing runs update.sh --request any more
-  local tab
-  if [ -e "$WATCH_AGENT" ]; then
+  local tab kept
+  if command -v launchctl >/dev/null; then # loaded even when its file is gone
     launchctl bootout "gui/$(id -u)/$WATCH_LABEL" >/dev/null 2>&1 || true # fails when it isn't loaded
+  fi
+  if [ -e "$WATCH_AGENT" ]; then
     rm -f "$WATCH_AGENT"
     echo "  One-click updates are off: $WATCH_AGENT is removed."
   fi
-  if command -v crontab >/dev/null && tab=$(crontab -l 2>/dev/null) && [[ $tab == *"$WATCH_MARK"* ]]; then
-    # Your other lines, as they are; grep fails when none is left, and an empty crontab is fine
-    if printf '%s\n' "$tab" | { grep -vF -- "$WATCH_MARK" || true; } | crontab -; then
-      echo "  One-click updates are off: their line in your crontab is removed."
-    else
-      echo "  Its line in your crontab, for one-click updates, is still there (error above): crontab -e, and delete the line that ends in $WATCH_MARK."
-    fi
+  command -v crontab >/dev/null || return 0
+  if ! tab=$(crontab -l 2>/dev/null); then
+    case $(crontab -l 2>&1) in
+      *[Nn]o\ crontab* | *[Nn]o\ such\ file*) ;; # none at all
+      *) echo "  Your crontab couldn't be read (crontab -l failed), so the line of one-click updates may still be in it: crontab -e, and delete the line that ends in $WATCH_MARK." ;;
+    esac
+    return 0
+  fi
+  [[ $tab == *"$WATCH_MARK"* ]] || return 0
+  # Your other lines, byte for byte (LC_ALL=C: a line that isn't UTF-8 is no binary file to grep); grep's 1 is none
+  # left, and an empty crontab is fine; anything else an error, which leaves the crontab as it is
+  if kept=$(printf '%s\n' "$tab" | { LC_ALL=C grep -vF -- "$WATCH_MARK" || [ $? = 1 ]; }) &&
+    { if [ -n "$kept" ]; then printf '%s\n' "$kept"; fi; } | crontab -; then
+    echo "  One-click updates are off: their line in your crontab is removed."
+  else
+    echo "  Its line in your crontab, for one-click updates, is still there (error above): crontab -e, and delete the line that ends in $WATCH_MARK."
   fi
 }
 

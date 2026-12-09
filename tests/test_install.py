@@ -247,7 +247,7 @@ def host(tmp_path) -> Host:
     python = tmp_path / "bin" / "python"  # the image's python, for what the restore's container runs
     python.write_text('#!/bin/sh\nexec "$FAKE_PYTHON" "$@"\n')
     python.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOAM_", "FAKE_", "DOCKER_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOAM_", "FAKE_", "DOCKER_", "BASH_FUNC_"))}
     env.update(PATH=os.pathsep.join([str(tmp_path / "bin"), str(ROOT / "tests" / "fake_cron"), str(ROOT / "tests" / "fake_bin"),
                                      os.environ["PATH"]]),
                HOME=str(tmp_path / "home"), FAKE_DATA=str(tmp_path / "volume"), FAKE_PYTHON=sys.executable,
@@ -1149,11 +1149,14 @@ def test_on_wsl_there_is_no_watcher_and_about_keeps_the_command(host):
 
 
 def test_on_macos_a_launchagent_runs_update_request_every_5_minutes(host):
-    """A plist in ~/Library/LaunchAgents, loaded in your login's domain; the same one, loaded, is left as it is. Over
-    ssh with nobody logged in at the Mac's screen, it can't be loaded: the install goes on and says so."""
+    """A plist in ~/Library/LaunchAgents (mode 644 whatever the umask: launchd refuses one others can write), loaded in
+    your login's domain; the same one, loaded, is left as it is. Over ssh with nobody logged in at the Mac's screen, it
+    can't be loaded: the install goes on and says so."""
     host.env.update(FAKE_UNAME="Darwin 24.1.0", FAKE_DOCKER_CONTEXT="orbstack")
     folder = host.tmp / "R&D <x>" / "loam"  # XML's & and <
-    result = host.install("--dir", str(folder))
+    result = subprocess.run(["bash", "-c", 'umask 002 && exec bash "$0" "$@"', str(host.release(FIRST) / "install.sh"),
+                             "--dir", str(folder)], env=host.env, cwd=host.tmp, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=120)
     assert_ok(result)
     agent = host.home / "Library" / "LaunchAgents" / "loam.update.plist"
     assert (f"  One-click updates: on. A LaunchAgent ({agent}) runs {folder}/update.sh --request every 5 minutes, which\n"
@@ -1163,8 +1166,10 @@ def test_on_macos_a_launchagent_runs_update_request_every_5_minutes(host):
         "EnvironmentVariables": {"PATH": f"{ROOT / 'tests' / 'fake_bin'}:{SYSTEM_PATH}", "DOCKER_CONTEXT": "orbstack",
                                  "HOME": str(host.home)},
         "StartInterval": 300, "RunAtLoad": False, "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null"}
+    assert stat.S_IMODE(agent.stat().st_mode) == 0o644 and [p.name for p in agent.parent.iterdir()] == [agent.name]
     service = f"gui/{os.getuid()}/loam.update"
-    assert (host.tmp / "launchctl.log").read_text() == f"launchctl bootout {service}\nlaunchctl bootstrap gui/{os.getuid()} {agent}\n"
+    assert (host.tmp / "launchctl.log").read_text() == (f"launchctl print {service}\nlaunchctl bootout {service}\n"
+                                                        f"launchctl bootstrap gui/{os.getuid()} {agent}\n")
     assert (host.tmp / "launchd").read_text() == service + "\n" and not (host.tmp / "crontab.log").exists()
 
     plist = agent.read_bytes()
@@ -1177,8 +1182,70 @@ def test_on_macos_a_launchagent_runs_update_request_every_5_minutes(host):
     result = host.install("--dir", str(folder))
     assert_ok(result, f"nothing changed: loam {FIRST} runs at http://localhost:{host.port}, installed in {folder}")
     assert (f"instead: launchctl couldn't load {agent} (error above). Over ssh, with nobody logged in at the Mac's screen,"
-            " it can't: it loads at your next login there, or run this again in a terminal on the Mac.\n") in result.stdout
+            " it can't: it loads at your next login there, or run this again in a terminal on the Mac. Or bash is switched"
+            " off under System Settings → General → Login Items, Allow in the Background: switch it on, then run this"
+            " again.\n") in result.stdout
     assert "Bootstrap failed: 125" in result.stderr and agent.read_bytes() == plist
+
+
+def test_on_macos_the_launchagent_loaded_stays_while_an_update_runs_or_its_new_plist_cant_be_written(host):
+    """A bootout ends the agent's run, which may be an update, half-way through its rollback even: while update.sh's
+    lock is held by a process that's there, the agent stays as it is. A new plist that can't be written leaves the one
+    there, loaded."""
+    host.env.update(FAKE_UNAME="Darwin 24.1.0")
+    assert_ok(host.install())
+    agent = host.home / "Library" / "LaunchAgents" / "loam.update.plist"
+    plist, calls = agent.read_bytes(), (host.tmp / "launchctl.log").read_text()
+    loaded = (host.tmp / "launchd").read_text()
+
+    host.env["FAKE_DOCKER_CONTEXT"] = "orbstack"  # a new plist, which a reload would take
+    (host.loam / ".loam-lock").mkdir()
+    (host.loam / ".loam-lock" / "pid").write_text(f"{os.getpid()}\n")  # a process that's there: this test's
+    result = host.install()
+    assert_ok(result, f"nothing changed: loam {FIRST} runs at http://localhost:{host.port}, installed in {host.loam}")
+    assert (f"  One-click updates: an update runs now (process {os.getpid()}; its log is {host.loam}/update.log), so its"
+            " LaunchAgent stays\n  as it is. Run this again once it's done.\n") in result.stdout
+    assert agent.read_bytes() == plist and (host.tmp / "launchd").read_text() == loaded
+    assert "bootout" not in (host.tmp / "launchctl.log").read_text()[len(calls):]
+
+    shutil.rmtree(host.loam / ".loam-lock")
+    agent.parent.chmod(0o555)  # no new file there
+    try:
+        result = host.install()
+    finally:
+        agent.parent.chmod(0o755)
+    assert_ok(result)
+    assert f"instead: {agent} couldn't be written (error above).\n" in result.stdout
+    assert agent.read_bytes() == plist and (host.tmp / "launchd").read_text() == loaded
+    assert "bootout" not in (host.tmp / "launchctl.log").read_text()[len(calls):]
+    assert [p.name for p in agent.parent.iterdir()] == [agent.name]
+
+    assert_ok(host.install())  # once it can: the new one, loaded
+    assert b"<key>DOCKER_CONTEXT</key><string>orbstack</string>" in agent.read_bytes()
+    assert (host.tmp / "launchd").read_text() == loaded and stat.S_IMODE(agent.stat().st_mode) == 0o644
+
+
+def test_a_crontab_line_that_isnt_utf_8_keeps_its_bytes_and_a_folder_cron_s_sh_cant_take_writes_nothing(host):
+    """In a UTF-8 locale grep takes a line that isn't UTF-8 for a binary file's, and drops it: install.sh and
+    uninstall.sh read the crontab byte for byte. With LC_ALL=C (a bare server), printf %q writes a byte beyond ASCII as
+    bash's $'…', which cron's sh reads as it is: refused, nothing written."""
+    yours = b"# caf\xe9 nightly\n0 4 * * * /usr/local/bin/backup --to caf\xe9\n"
+    (host.tmp / "crontab").write_bytes(yours)
+    host.env["LC_ALL"] = "C.UTF-8"
+    assert_ok(host.install())
+    lines = (host.tmp / "crontab").read_bytes().split(b"\n")
+    assert b"\n".join(lines[:2]) + b"\n" == yours and lines[2].endswith(MARK.encode()) and lines[3:] == [b""]
+    assert_ok(host.run(host.loam / "uninstall.sh"))
+    assert (host.tmp / "crontab").read_bytes() == yours
+
+    host.env["LC_ALL"] = "C"
+    (host.tmp / "crontab.log").unlink()
+    folder = host.tmp / "café" / "loam2"  # another project: the first one's data volume stays
+    result = host.install("--dir", str(folder))
+    assert_ok(result)
+    assert ("  One-click updates stay off, and Settings → About shows the command to update with instead: the folder,"
+            " docker's, your home or DOCKER_CONTEXT has characters cron's sh can't take.\n") in result.stdout
+    assert (host.tmp / "crontab").read_bytes() == yours and "crontab -\n" not in (host.tmp / "crontab.log").read_text()
 
 
 @pytest.mark.parametrize("args", [[], ["--delete-data", "--yes"]], ids=["keep-data", "delete-data"])
@@ -1203,6 +1270,22 @@ def test_uninstall_removes_the_launchagent(host):
     assert f"  One-click updates are off: {agent} is removed.\n" in result.stdout
     assert not agent.exists() and (host.tmp / "launchd").read_text() == ""
     assert (host.tmp / "launchctl.log").read_text().endswith(f"launchctl bootout gui/{os.getuid()}/loam.update\n")
+
+    assert_ok(host.install())  # loaded, its file gone: booted out all the same
+    agent.unlink()
+    result = host.run(host.loam / "uninstall.sh")
+    assert_ok(result)
+    assert (host.tmp / "launchd").read_text() == "" and "One-click updates are off" not in result.stdout
+
+
+def test_uninstall_says_so_when_it_cant_read_the_crontab(host):
+    assert_ok(host.install())
+    (host.tmp / "crontab-denied").touch()
+    result = host.run(host.loam / "uninstall.sh")
+    assert_ok(result)
+    assert ("  Your crontab couldn't be read (crontab -l failed), so the line of one-click updates may still be in it:"
+            f" crontab -e, and delete the line that ends in {MARK}.\n") in result.stdout
+    assert crontab(host).count(MARK) == 1
 
 
 # --- update.sh --------------------------------------------------------------------------------------------------------

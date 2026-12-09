@@ -522,7 +522,7 @@ watch() { # one-click updates (ADR 0070): $dir/update.sh --request every 5 minut
   # as update.sh writes update.log. It never stops the install: where it can't be set up, it says why, and About shows
   # the command to update with instead
   local off="  One-click updates stay off, and Settings → About shows the command to update with instead:" os docker_dir
-  local path target value tab kept new line script home entry plist old uid
+  local path target value tab kept new line script home entry plist old uid loaded pid fresh
   os=$(uname -s)
   case $os in
     Linux) case $(uname -r) in *[Mm]icrosoft*) os=WSL ;; esac ;;
@@ -532,6 +532,10 @@ watch() { # one-click updates (ADR 0070): $dir/update.sh --request every 5 minut
     Linux | Darwin) ;;
     *) echo "  One-click updates: not on $os; Settings → About shows the command to update with." && return 0 ;;
   esac
+  if [ ! -x /bin/bash ]; then
+    echo "$off this computer has no /bin/bash, which would run update.sh every 5 minutes."
+    return 0
+  fi
   docker_dir=$(absolute "$(command -v docker)")
   path=${docker_dir%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
   if [ -n "${DOCKER_HOST:-}" ]; then
@@ -549,7 +553,7 @@ watch() { # one-click updates (ADR 0070): $dir/update.sh --request every 5 minut
       return 0
     fi
     if ! tab=$(crontab -l 2>"$stage/crontab.err"); then # with no crontab yet it fails, and that's no error
-      grep -qiE 'no crontab|no such file' "$stage/crontab.err" || {
+      LC_ALL=C grep -qiE 'no crontab|no such file' "$stage/crontab.err" || {
         echo "$off crontab -l failed, so your crontab is left as it is: $(head -c 300 "$stage/crontab.err")"
         return 0
       }
@@ -557,9 +561,20 @@ watch() { # one-click updates (ADR 0070): $dir/update.sh --request every 5 minut
     fi
     # Quoted for the sh cron runs it with; cron reads a % as a line break, but \%
     line="*/5 * * * * PATH=$(printf %q "$path")${value:+ $target=$(printf %q "$value")} HOME=$(printf %q "$HOME") /bin/bash $(printf %q "$dir/update.sh") --request >/dev/null 2>&1 $WATCH_MARK"
+    # printf %q quotes a byte it can't print in this locale (any but ASCII with LC_ALL=C) as $'…', which is bash's:
+    # cron's sh (dash) reads it as it is, a path that isn't there
+    if [[ $line == *"\$'"* ]]; then
+      echo "$off the folder, docker's, your home or $target has characters cron's sh can't take."
+      return 0
+    fi
     line=$(printf '%s' "$line" | sed 's/%/\\%/g')
-    kept="" # your other lines, as they are; grep fails when none is left
-    if [ -n "$tab" ]; then kept=$(printf '%s\n' "$tab" | { grep -vF -- "$WATCH_MARK" || true; }); fi
+    # Your other lines, byte for byte (LC_ALL=C: a line that isn't UTF-8 is no binary file to grep); grep's 1 is none
+    # left, anything else an error, which leaves the crontab as it is
+    kept=""
+    if [ -n "$tab" ]; then
+      kept=$(printf '%s\n' "$tab" | { LC_ALL=C grep -vF -- "$WATCH_MARK" || [ $? = 1 ]; }) ||
+        { echo "$off couldn't read your crontab's lines, so it's left as it is." && return 0; }
+    fi
     new=$(printf '%s\n' ${kept:+"$kept"} "$line")
     if [ "$new" != "$tab" ]; then
       printf '%s\n' "$new" | crontab - || { echo "$off crontab didn't take its line (error above)." && return 0; }
@@ -597,16 +612,30 @@ EOF
   )
   old=$(cat "$WATCH_AGENT" 2>/dev/null) || old=""
   uid=$(id -u)
-  # The same one, loaded, stays as it is; else it's loaded anew, as launchd reads it only then
-  if [ "$plist" != "$old" ] || ! launchctl print "gui/$uid/$WATCH_LABEL" >/dev/null 2>&1; then
-    launchctl bootout "gui/$uid/$WATCH_LABEL" >/dev/null 2>&1 || true # fails when none is loaded
-    if [ "$plist" != "$old" ]; then
-      { mkdir -p "${WATCH_AGENT%/*}" && printf '%s\n' "$plist" >"$WATCH_AGENT"; } ||
-        { echo "$off $WATCH_AGENT couldn't be written (error above)." && return 0; }
+  loaded=""
+  if launchctl print "gui/$uid/$WATCH_LABEL" >/dev/null 2>&1; then loaded=1; fi
+  if [ "$plist" != "$old" ] || [ -z "$loaded" ]; then # the same one, loaded, stays as it is
+    # A bootout ends the agent's run: one that's updating loam would stop half-way, its rollback too. While update.sh's
+    # lock is held by a process that's there, the agent loaded stays as it is
+    pid=$(cat "$dir/.loam-lock/pid" 2>/dev/null) || pid=""
+    if [ -n "$loaded" ] && [[ $pid =~ ^[0-9]+$ ]] && { kill -0 "$pid" 2>/dev/null || ps -p "$pid" >/dev/null 2>&1; }; then
+      echo "  One-click updates: an update runs now (process $pid; its log is $dir/update.log), so its LaunchAgent stays"
+      echo "  as it is. Run this again once it's done."
+      return 0
+    fi
+    if [ "$plist" != "$old" ]; then # beside it (mode 644: launchd refuses one others can write), then moved in its place
+      fresh=""
+      if ! { mkdir -p "${WATCH_AGENT%/*}" && fresh=$(mktemp "${WATCH_AGENT%/*}/.$WATCH_LABEL.XXXXXX") && chmod 644 "$fresh" &&
+        printf '%s\n' "$plist" >"$fresh" && mv -f "$fresh" "$WATCH_AGENT"; }; then
+        if [ -n "$fresh" ]; then rm -f "$fresh"; fi
+        echo "$off $WATCH_AGENT couldn't be written (error above)."
+        return 0
+      fi
       unchanged=""
     fi
+    launchctl bootout "gui/$uid/$WATCH_LABEL" >/dev/null 2>&1 || true # fails when none is loaded
     if ! launchctl bootstrap "gui/$uid" "$WATCH_AGENT"; then
-      echo "$off launchctl couldn't load $WATCH_AGENT (error above). Over ssh, with nobody logged in at the Mac's screen, it can't: it loads at your next login there, or run this again in a terminal on the Mac."
+      echo "$off launchctl couldn't load $WATCH_AGENT (error above). Over ssh, with nobody logged in at the Mac's screen, it can't: it loads at your next login there, or run this again in a terminal on the Mac. Or bash is switched off under System Settings → General → Login Items, Allow in the Background: switch it on, then run this again."
       return 0
     fi
     unchanged=""
