@@ -4,10 +4,13 @@
   // loam.releases, ADR 0069): on a release install, whether a newer release is out, the steps it needs by hand and the
   // command that updates, and the daily check's switch; on a checkout, that it follows main. What GitHub said is text
   // here, never HTML: Svelte's {…} escapes it, and the release's link is the server's own, made from LOAM_SOURCE_URL.
+  // Copy puts the command on the clipboard as shown; where the browser has no clipboard for this page (plain http), it
+  // selects the command instead, to copy by hand.
   import { onMount } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import { exact } from '../lib/format';
   import { session } from '../lib/session.svelte';
+  import { toast } from '../lib/toasts.svelte';
   import SettingsHead from './SettingsHead.svelte';
 
   type Newer = { version: string; url: string; steps: { version: string; steps: string[] }[] };
@@ -24,11 +27,24 @@
   let error = $state('');
   let saving = $state(false);
 
+  const UPDATE = '~/loam/update.sh';
+  let command = $state<HTMLElement>();
+
   const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
 
   onMount(() => {
     api.get<Release>('/release').then((x) => (r = x), (err) => (loadError = words(err)));
   });
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(UPDATE); // no clipboard (plain http): a TypeError, caught here
+      toast('Update command copied');
+    } catch {
+      if (command) getSelection()?.selectAllChildren(command);
+      toast('Couldn’t copy: the command is selected, copy it yourself', { tone: 'error' });
+    }
+  }
 
   async function toggle(e: Event & { currentTarget: HTMLInputElement }) {
     const box = e.currentTarget;
@@ -72,7 +88,7 @@
           {/each}
         {/if}
         <p>To update, run this on the computer loam runs on:</p>
-        <pre class="command">~/loam/update.sh</pre>
+        <div class="run"><pre class="command" bind:this={command}>{UPDATE}</pre><button type="button" class="btn quiet small" onclick={copy}>Copy</button></div>
       </div>
     {:else if r.check && r.repository && r.ok_at && !r.error}
       <p class="hint">This is the newest release. Checked {exact(r.ok_at, r.timezone)}.</p>
@@ -90,7 +106,7 @@
       <p class="hint" id="app-check-hint">loam asks GitHub (<code>api.github.com</code>) which release of {r.repository} is the newest. GitHub sees this computer’s address, and nothing else of yours.</p>
       {#if error}<p class="error" role="alert">Not saved: {error}</p>{/if}
     {:else}
-      <p class="hint">To update, run <code>~/loam/update.sh</code> on the computer loam runs on. loam doesn’t check for newer releases: its source, <code>LOAM_SOURCE_URL</code>, isn’t a repository on GitHub.</p>
+      <p class="hint">To update, run <code>{UPDATE}</code> on the computer loam runs on. loam doesn’t check for newer releases: its source, <code>LOAM_SOURCE_URL</code>, isn’t a repository on GitHub.</p>
     {/if}
   {/if}
 </section>
@@ -102,7 +118,8 @@
   .newer { max-width: 640px; color: var(--ink); overflow-wrap: anywhere; }
   .newer p, .newer ul { margin: 0 0 var(--s2); }
   .for { font-weight: 600; }
-  .command { margin: 0; padding: var(--s2) var(--s3); background: var(--surface); border-radius: var(--radius); font: var(--fs-sm) var(--mono); white-space: pre-wrap; }
+  .run { display: flex; align-items: center; gap: var(--s2); }
+  .command { flex: 1; margin: 0; padding: var(--s2) var(--s3); background: var(--surface); border-radius: var(--radius); font: var(--fs-sm) var(--mono); white-space: pre-wrap; }
   .warn { max-width: 640px; margin: var(--s2) 0; overflow-wrap: anywhere; }
   .check { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s4); min-height: 24px; }
   .hint { margin: var(--s1) 0 0; font-size: var(--fs-sm); color: var(--ink-3); max-width: 64ch; text-wrap: pretty; }

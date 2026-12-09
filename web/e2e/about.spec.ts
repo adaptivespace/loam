@@ -1,7 +1,8 @@
 // Settings → About's updates (loam.releases, ADR 0069). The specs' servers are checkouts (no LOAM_REVISION): About says
 // it follows main and updates with make deploy, and asks GitHub nothing. A release install's answers are stood in for
 // by the page's own route: a newer release with its steps (text, never markup) and the command that updates; a failed
-// check, and when one last worked; and the switch that turns the check off.
+// check, and when one last worked; and the switch that turns the check off. Copy puts the command on the clipboard, or,
+// with no clipboard for the page (plain http), selects it.
 import { type Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
@@ -25,7 +26,8 @@ test('a checkout follows main and checks nothing', async ({ page }) => {
   await expect(page.getByLabel('Check for a newer release once a day')).toHaveCount(0);
 });
 
-test('a newer release: its page, the steps for each version after this one, as text, and the command that updates', async ({ page }) => {
+test('a newer release: its page, the steps for each version after this one, as text, and the command that updates', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await release(page, { ...RELEASE, newer: NEWER });
   await page.goto('/#/settings/version');
   await expect(page.getByText('loam 2026.12.1 is out.')).toBeVisible();
@@ -35,7 +37,19 @@ test('a newer release: its page, the steps for each version after this one, as t
   await expect(updates(page).getByRole('listitem')).toHaveText(['Run <b>this</b> once.', 'Then that.', 'One more.']);
   await expect(updates(page).locator('b')).toHaveCount(0); // GitHub's text is never markup
   await expect(updates(page).locator('pre')).toHaveText('~/loam/update.sh');
+  await updates(page).getByRole('button', { name: 'Copy' }).click();
+  await expect(page.getByText('Update command copied')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('~/loam/update.sh');
   await expect(page.getByLabel('Check for a newer release once a day')).toBeChecked();
+});
+
+test('no clipboard (plain http): Copy selects the command instead, and says so', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined }));
+  await release(page, { ...RELEASE, newer: NEWER });
+  await page.goto('/#/settings/version');
+  await updates(page).getByRole('button', { name: 'Copy' }).click();
+  await expect(page.getByText('Couldn’t copy: the command is selected, copy it yourself')).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('~/loam/update.sh');
 });
 
 test('the newest release, and a failed check saying when one last worked', async ({ page }) => {
