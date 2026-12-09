@@ -1,0 +1,22 @@
+# 0069 — A daily check for a newer release, from a release install only, which you can switch off
+
+- **Context:** Settings → About should say when a newer release is out, so you needn't watch GitHub (issue #43). Until now loam made no outbound call of its own: every one was to a service you connected. A release is a GitHub Release tagged `YYYY.MM.N` ([ADR 0047](0047-releases.md)); it may carry `actions.txt`, the steps a version needs by hand, cumulative, newest first (#42). A quick install updates with `~/loam/update.sh`; a checkout with `make deploy`.
+- **Facing:**
+  - **Nothing leaves loam you didn't choose:** what loam sends, and to whom, is plain and can be stopped.
+  - **Nothing from outside is trusted:** GitHub's answer is shown to you, so it must never become markup or a link loam didn't make.
+  - **Never in the way:** a check that fails or hangs blocks no request, start or update.
+- **We decided for:**
+  - **A release install only** (`LOAM_REVISION` a version), of a repository on github.com (`LOAM_SOURCE_URL`), asks: once a day, from the scheduler, in a thread of its own. A checkout follows `main` and asks nothing.
+  - **Unauthenticated, two downloads at most:** `api.github.com/repos/<owner>/<name>/releases/latest`, then, when its assets list one, the release's `actions.txt` from `github.com/<owner>/<name>/releases/download/<version>/actions.txt`, the second through GitHub's redirect to its download host. 10 s to connect and to read, at most 1 MB and 64 KB. GitHub sees loam's address and its user agent, nothing else. GitHub's rate limit for unauthenticated requests (60 an hour an address) answering 403 or 429 is said as such, and tried again the next day.
+  - **Only GitHub's answers count:** after any redirect, the first answer must come over https from `api.github.com`, the second from `github.com` or `*.githubusercontent.com`; else the check fails ("redirected off GitHub") and keeps the last good result. That stops loam trusting what a redirect off GitHub answers, but the redirect's bodiless GET has been sent by then: `core.HttpClient` follows redirects itself, and refusing the hop would need a redirect-host predicate there, which isn't worth it for one GET that carries nothing of yours.
+  - **Read strictly:** the tag must be a version; `actions.txt` must be blocks that each start with one, newest first, or the check fails. The release page's link is made from `LOAM_SOURCE_URL` and the version, never taken from the answer. Steps are text, shown as text.
+  - **A failed check keeps what the last good one found,** and About says what went wrong and when the check last worked. A malformed `actions.txt` fails the check rather than show an update without its steps.
+  - **On by default, a checkbox on About turns it off.** Off, nothing is asked and nothing found is shown.
+  - **The owner only:** `/ui/api/release`, never `/api/v1` or MCP. How far behind an instance is says which known flaws it has; no agent needs that, and none can update loam.
+- **And neglected:**
+  - **No check, a link to the releases page:** you'd still have to look, and wouldn't see the steps for your jump.
+  - **Off by default:** most installs would never hear of a fix; one call a day to the host that serves the release anyway is a small cost, and the docs say how to stop it.
+  - **The Atom feed `releases.atom`:** no asset list, and XML to parse for one field.
+  - **A check at each start, or from the browser:** restarts would ask again, and a browser would tell GitHub each time someone opens About.
+- **To achieve:** you learn of a release, and what to do for it, on About; nothing GitHub says can run or redirect in loam; turning it off is one click.
+- **Accepting that:** GitHub learns once a day that an instance runs at an address; a check that fails waits a day for the next; forks on another forge get no check; `releases.VERSION` repeats `scripts/release.py`'s, held equal by a test, as the image doesn't ship `scripts/`.

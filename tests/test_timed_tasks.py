@@ -312,7 +312,7 @@ def test_series_assigned_before_the_migration_get_their_pick_up(tmp_path):
                       "desk_fetch", "desk_draft", "desk_event", "desk_story", "desk_edition", "desk_code", "desk_spark", "briefing_trial", "briefing_one_off",
                       "briefing_template", "reader_newsletter", "chat_context", "chat_anchor", "memory_conclusion", "github_read", "backup",
                       "github_allowance", "private_rule", "refusal_dismissal", "password_reset", "webhook_delivery", "webhook_target",
-                      "hook_goal", "hook_call", "hook_allowance"):  # migrations 140 and 141
+                      "hook_goal", "hook_call", "hook_allowance", "release_check"):  # migrations 140, 141 and 144
             conn.execute(f"DROP TABLE {table}")
         conn.execute("ALTER TABLE login_attempt DROP COLUMN recovery")  # 105
         conn.execute("ALTER TABLE agent DROP COLUMN can_reading")

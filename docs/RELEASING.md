@@ -8,7 +8,7 @@ For maintainers ([ADR 0047](adr/0047-releases.md)). Running your own instance is
 A release's version is its tag, by date: `YYYY.MM.N`, N counting that month's releases from 0 (`2026.11.0`,
 `2026.11.1`, then `2026.12.0`). loam ships features, not an API with compatibility promises, so the version says when,
 not what. It is the image's `LOAM_REVISION`: Settings → About shows it and links to the source at that tag, and
-`/health` answers it (`{"version": "2026.11.0"}`; a checkout's image answers its commit).
+`/health` answers it (`{"version": "2026.11.0"}`; a checkout's image answers its commit). A release install's About also says when a newer release is out, once a day from GitHub's latest release, with the steps of its `actions.txt` for every version after its own ([ADR 0069](adr/0069-a-daily-check-for-a-newer-release.md)).
 
 ## Cutting a release
 

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, mcp, password_reset, memory, notes, passage, private_rules, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
+from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, mcp, password_reset, memory, notes, passage, private_rules, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
 from loam.config import Settings
 from loam.http import ApiError, install_error_handlers
 from loam.integrations import api as integrations_api, engine, push, scheduler, store as integration_store
@@ -169,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(secrets_api.owner_router, prefix="/ui/api", dependencies=owner_only)  # Settings → Secrets (ADR 0061): yours alone, write-only
     app.include_router(agent_setup.owner_router, prefix="/ui/api", dependencies=owner_only)  # Setup's Agents: whether a subscription is there, never a value
     app.include_router(backups.owner_router, prefix="/ui/api", dependencies=owner_only)  # Settings → Backups: yours alone
+    app.include_router(releases.owner_router, prefix="/ui/api", dependencies=owner_only)  # Settings → About's updates: yours alone (ADR 0069)
     app.include_router(targets.owner_router, prefix="/ui/api", dependencies=owner_only)  # Settings → Sources' targets: yours alone, never on /api/v1
     app.include_router(unplanned.owner_router, prefix="/ui/api", dependencies=owner_only)  # your Inbox: yours alone, never on /api/v1
     app.include_router(hook_calls.owner_router, prefix="/ui/api", dependencies=owner_only)  # a hook's calls for an agent: yours alone
