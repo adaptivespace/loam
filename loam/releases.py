@@ -279,7 +279,8 @@ def ask_update(request: Request, body: UpdateIn, conn: Annotated[sqlite3.Connect
         if newer["steps"]:
             raise ApiError(409, "needs_terminal", "This update needs a terminal: do its steps by hand, then run ~/loam/update.sh")
         if about["update"]["running"]:
-            raise ApiError(409, "running", "An update is running: loam restarts when it's done")
+            raise ApiError(409, "running", "The computer loam runs on took an update in the last hour: if it failed, its log"
+                           " is ~/loam/update.log there, and ~/loam/update.sh tries again")
         if not about["update"]["one_click"]:
             raise ApiError(409, "no_watcher", "The computer loam runs on hasn't looked for updates lately: run ~/loam/update.sh there")
         auth.claim_step(conn, step)

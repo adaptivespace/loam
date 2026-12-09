@@ -8,8 +8,9 @@
   // selects the command instead, to copy by hand. One click in its place (ADR 0070) while the computer loam runs on looks
   // for updates and the newer release needs no step by hand: "Update to X", for the 6-digit code, asks that computer's
   // watcher, which says how it goes in a status line (text, as GitHub's). A refusal (the watcher stopped looking, or the
-  // release changed meanwhile) reads About again, so the command takes the button's place; while the update runs, About
-  // says so, with no button.
+  // release changed meanwhile) reads About again, so the command takes the button's place. For an hour after the watcher
+  // took a request, About says so, with the command and no button: loam can't tell how the update ended (a rollback
+  // restores the data from before it), so the words hold whatever happened, and the status line says which.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import { exact } from '../lib/format';
@@ -135,29 +136,27 @@
           {/each}
         {/if}
         {#if r.update.running}
-          <p id="app-update-running" role="status">loam is updating on the computer it runs on. It restarts when it’s done, and is back within minutes.</p>
-        {:else}
-          {#if r.update.asked && r.update.asked_at}
-            <p id="app-update-asked" role="status">You asked for loam {r.update.asked}, {exact(r.update.asked_at, r.timezone)}. The computer loam runs on starts it within 5 minutes; loam then restarts, and is back within minutes.</p>
+          <p id="app-update-running" role="status">The computer loam runs on took your update. loam restarts when it’s done, and is back within minutes. If the line below says it failed or was refused, its log is <code>~/loam/update.log</code> on that computer, and running the command below there tries again.</p>
+        {:else if r.update.asked && r.update.asked_at}
+          <p id="app-update-asked" role="status">You asked for loam {r.update.asked}, {exact(r.update.asked_at, r.timezone)}. The computer loam runs on starts it within 5 minutes; loam then restarts, and is back within minutes.</p>
+        {/if}
+        {#if r.update.one_click && !r.update.asked}
+          {#if asking}
+            <form class="ask" onsubmit={ask} bind:this={form}>
+              <p>loam backs itself up first, then restarts on the new version.</p>
+              <CodeField bind:code={gate.code} said={gate.asked} tries={gate.tries} />
+              {#if askError}<p class="error" role="alert">{askError}</p>{/if}
+              <div class="run">
+                <button class="btn primary" disabled={saving}>{saving ? 'Asking…' : `Update to ${r.newer.version}`}</button>
+                <button type="button" class="btn quiet" onclick={close}>Cancel</button>
+              </div>
+            </form>
+          {:else}
+            <button type="button" class="btn primary" onclick={open}>Update to {r.newer.version}</button>
           {/if}
-          {#if r.update.one_click && !r.update.asked}
-            {#if asking}
-              <form class="ask" onsubmit={ask} bind:this={form}>
-                <p>loam backs itself up first, then restarts on the new version.</p>
-                <CodeField bind:code={gate.code} said={gate.asked} tries={gate.tries} />
-                {#if askError}<p class="error" role="alert">{askError}</p>{/if}
-                <div class="run">
-                  <button class="btn primary" disabled={saving}>{saving ? 'Asking…' : `Update to ${r.newer.version}`}</button>
-                  <button type="button" class="btn quiet" onclick={close}>Cancel</button>
-                </div>
-              </form>
-            {:else}
-              <button type="button" class="btn primary" onclick={open}>Update to {r.newer.version}</button>
-            {/if}
-          {:else if !r.update.one_click}
-            <p>To update, run this on the computer loam runs on:</p>
-            <div class="run"><pre class="command" bind:this={command}>{UPDATE}</pre><button type="button" class="btn quiet small" onclick={copy}>Copy</button></div>
-          {/if}
+        {:else if !r.update.one_click}
+          <p>To update, run this on the computer loam runs on:</p>
+          <div class="run"><pre class="command" bind:this={command}>{UPDATE}</pre><button type="button" class="btn quiet small" onclick={copy}>Copy</button></div>
         {/if}
       </div>
     {:else if r.check && r.repository && r.ok_at && !r.error}
@@ -181,7 +180,7 @@
     {:else}
       <p class="hint">To update, run <code>{UPDATE}</code> on the computer loam runs on. loam doesn’t check for newer releases: its source, <code>LOAM_SOURCE_URL</code>, isn’t a repository on GitHub.</p>
     {/if}
-          {/if}
+  {/if}
 </section>
 
 <style>

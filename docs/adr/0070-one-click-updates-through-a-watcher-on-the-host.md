@@ -107,8 +107,10 @@ before it is built.
   and runs of white space become one space, cut at 300 characters. Exit 0; 1 when nothing is left of it, or on failure.
   About shows it as text.
 - **Fresh:** the heartbeat within 11 minutes of loam's clock (`releases.FRESH`): one missed 5-minute run keeps the
-  button, two take it away. **Running:** for an hour after a request was taken (`releases.ASKED_FOR`, `taken_at`),
-  About says the update runs, with its status, and shows neither the button nor the command.
+  button, two take it away. **Taken:** for an hour after a request was taken (`releases.ASKED_FOR`, `taken_at`),
+  About shows no button, but the command, and says the host took the update and where its log is if the status line
+  says it failed or was refused. loam can't tell how a run ended (a rollback restores `taken_at` with the data; a
+  refused run sets it too), so the words hold in every outcome; a terminal's `update.sh` waits at the host's lock.
 - **Down after a click:** the browser keeps the click for an hour (`loam-update-asked` in localStorage); while loam
   doesn't answer, the cached shell's "Can't reach loam" and "Needs a connection" pages say it may be updating, that the
   log is `~/loam/update.log` by default and to run `~/loam/update.sh` if it doesn't come back.

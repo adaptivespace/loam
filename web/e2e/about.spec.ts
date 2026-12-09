@@ -137,13 +137,14 @@ test('a wrong code asks again with the field focused; a refusal reads About agai
   await expect(code).toHaveCount(0);
 });
 
-test('while the update runs: it says so, with the status, and no button or command', async ({ page }) => {
+test('after the watcher took it: what may have happened, with the status and the command, and no button', async ({ page }) => {
   await release(page, { ...RELEASE, newer: { ...NEWER, steps: [] }, update: { ...UPDATE, running: true, status: 'Backing up loam', status_at: '2026-12-09T11:06:00.000Z' } });
   await page.goto('/#/settings/version');
-  await expect(page.locator('#app-update-running')).toHaveText('loam is updating on the computer it runs on. It restarts when it’s done, and is back within minutes.');
+  await expect(page.locator('#app-update-running')).toHaveText('The computer loam runs on took your update. loam restarts when it’s done, and is back within'
+    + ' minutes. If the line below says it failed or was refused, its log is ~/loam/update.log on that computer, and running the command below there tries again.');
   await expect(page.locator('#app-update-status')).toHaveText(/: Backing up loam$/);
   await expect(updates(page).getByRole('button', { name: /^Update to/ })).toHaveCount(0);
-  await expect(updates(page).locator('pre')).toHaveCount(0);
+  await expect(updates(page).locator('pre')).toHaveText('~/loam/update.sh'); // a terminal's waits at the host's lock
 });
 
 test('steps by hand: a terminal’s, with the command and no button', async ({ page }) => {
