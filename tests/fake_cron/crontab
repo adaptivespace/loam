@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Stand-in for crontab in tests/test_install.py, in a folder of its own that a test takes off PATH (a host without cron).
+# The user's crontab is the file $FAKE_DATA/../crontab, and there's none while it's missing. crontab -l prints it, or
+# fails as cron's does when there's none; with crontab-denied there, it fails as when cron.allow leaves the user out.
+# crontab - replaces it with what it reads. Every call is appended to crontab.log.
+set -euo pipefail
+root=$(dirname "$FAKE_DATA")
+echo "crontab $*" >>"$root/crontab.log"
+if [ -e "$root/crontab-denied" ]; then
+  echo "You ($(id -un)) are not allowed to use this program (crontab)" >&2
+  exit 1
+fi
+case ${1:-} in
+  -l) if [ -e "$root/crontab" ]; then cat "$root/crontab"; else echo "no crontab for $(id -un)" >&2 && exit 1; fi ;;
+  -) cat >"$root/crontab" ;;
+  *) echo "fake crontab: $* isn't faked" >&2 && exit 1 ;;
+esac

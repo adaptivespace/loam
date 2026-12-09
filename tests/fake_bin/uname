@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stand-in for uname in tests/test_install.py: with $FAKE_UNAME, "<name> <release>" (Darwin 24.1.0, or WSL's Linux
+# 5.15.153.1-microsoft-standard-WSL2), uname -s and -r say those; anything else is the real uname's.
+case "${FAKE_UNAME:+set} ${1:-}" in
+  "set -s") echo "${FAKE_UNAME%% *}" ;;
+  "set -r") echo "${FAKE_UNAME#* }" ;;
+  *) exec /usr/bin/uname "$@" ;;
+esac

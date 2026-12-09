@@ -34,6 +34,7 @@
 # The runner image's label loam.runtimes is the RUNTIMES its last build had (--build-arg, or runner/Dockerfile's
 # default), kept in runner-runtimes; with no such file it has none, as an image built earlier. A compose up gives
 # loam's environment the LOAM_RUNNER_RUNTIMES it was run with (in runner-runtimes-told).
+# For install/*.sh (tests/test_install.py): context show is $FAKE_DOCKER_CONTEXT (default without it).
 # For install/*.sh (tests/test_install.py): version is $FAKE_DOCKER_VERSION's Engine (27.3.1 without it), compose version
 # $FAKE_COMPOSE_VERSION's (2.29.7); pull fails while pull-fails is there; image inspect of the runner image's label
 # loam.runtimes is runner-runtimes, and no image without it; logs of loam are loam.log. A compose up of the
@@ -447,6 +448,7 @@ done}"
     rm -f "$root/no-image" # the build made it
     ;;
   logs) if [ "${!#}" = loam ] && [ -e "$root/loam.log" ]; then cat "$root/loam.log"; fi ;;
+  context) echo "${FAKE_DOCKER_CONTEXT:-default}" ;; # context show: the context docker uses
   pull)
     [ ! -e "$root/pull-fails" ] || { echo "Error response from daemon: manifest unknown" >&2; exit 1; }
     if [ -e "$root/on-pull" ]; then bash "$root/on-pull"; fi

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Remove loam from this computer (docs/INSTALL.md, Quick install), in the folder install.sh made: run it from anywhere.
-# It stops and removes loam's containers and its networks. Your data (loam's Docker volume), this folder (with .env and
+# It stops one-click updates (the line in your crontab, or the LaunchAgent, install.sh set up) and removes loam's
+# containers and its networks. Your data (loam's Docker volume), this folder (with .env and
 # its LOAM_TOTP_KEY) and your backups stay, so install.sh brings loam back as it was.
 # With --delete-data, after asking, it also deletes the volume with all of loam's data, the agent runner's images and
 # loam's files here, .env with them, and then this folder if nothing else is in it. The backups are never deleted:
@@ -254,6 +255,38 @@ summed() { # summed <folder> <asset>...: each of those downloads in <folder> has
   done
 }
 # --- The end of the lines they share ---
+# One-click updates' watcher (ADR 0070), which install.sh sets up and uninstall.sh removes (the same lines in both)
+WATCH_MARK="# loam: one-click updates, from install.sh" # ends its line in your crontab, on Linux
+WATCH_LABEL=loam.update # its LaunchAgent's, on macOS
+WATCH_AGENT=$HOME/Library/LaunchAgents/$WATCH_LABEL.plist
+
+unwatch() { # removes the watcher install.sh set up, if there is one: nothing runs update.sh --request any more
+  local tab kept
+  if command -v launchctl >/dev/null; then # loaded even when its file is gone
+    launchctl bootout "gui/$(id -u)/$WATCH_LABEL" >/dev/null 2>&1 || true # fails when it isn't loaded
+  fi
+  if [ -e "$WATCH_AGENT" ]; then
+    rm -f "$WATCH_AGENT"
+    echo "  One-click updates are off: $WATCH_AGENT is removed."
+  fi
+  command -v crontab >/dev/null || return 0
+  if ! tab=$(crontab -l 2>/dev/null); then
+    case $(crontab -l 2>&1) in
+      *[Nn]o\ crontab* | *[Nn]o\ such\ file*) ;; # none at all
+      *) echo "  Your crontab couldn't be read (crontab -l failed), so the line of one-click updates may still be in it: crontab -e, and delete the line that ends in $WATCH_MARK." ;;
+    esac
+    return 0
+  fi
+  [[ $tab == *"$WATCH_MARK"* ]] || return 0
+  # Your other lines, byte for byte (LC_ALL=C: a line that isn't UTF-8 is no binary file to grep); grep's 1 is none
+  # left, and an empty crontab is fine; anything else an error, which leaves the crontab as it is
+  if kept=$(printf '%s\n' "$tab" | { LC_ALL=C grep -vF -- "$WATCH_MARK" || [ $? = 1 ]; }) &&
+    { if [ -n "$kept" ]; then printf '%s\n' "$kept"; fi; } | crontab -; then
+    echo "  One-click updates are off: their line in your crontab is removed."
+  else
+    echo "  Its line in your crontab, for one-click updates, is still there (error above): crontab -e, and delete the line that ends in $WATCH_MARK."
+  fi
+}
 
 delete="" yes=""
 while [ $# -gt 0 ]; do
@@ -288,7 +321,8 @@ EOF
   fi
 fi
 
-step "Stop and remove loam's containers"
+step "Stop one-click updates, and remove loam's containers"
+unwatch
 # Every profile: the orchestrator and the runner side too, whatever this host started
 docker compose --profile core --profile runners --profile orchestrator down --remove-orphans ${delete:+--volumes}
 if [ -z "$delete" ]; then

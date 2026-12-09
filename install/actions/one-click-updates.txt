@@ -1,0 +1,1 @@
+To turn on one-click updates in Settings → About (on Linux and macOS), run the install command from this release's notes once more, on the computer loam runs on: it keeps loam and your data as they are. If loam isn't in the loam folder of your home, put --dir and its folder at the very end of that command (if you piped it into bash, after bash -s --).
