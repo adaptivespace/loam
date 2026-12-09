@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Update loam to another release (docs/INSTALL.md, Quick install), in the folder install.sh made: run it from anywhere.
-#   1. finds the release: the one you name, else the newest; at the version installed already, it changes nothing
+#   1. finds the release: the one you name, else the newest; at the version installed already, it changes nothing.
+#      Then the steps an update to it needs from you, of every release since the one installed (its actions.txt): it
+#      shows them and asks whether they're done, before it changes anything
 #   2. downloads its compose.yml, update.sh, uninstall.sh, reset-totp.sh, reset-password.sh, unlock.sh and runner/, and
 #      pulls its image; if any of that fails, nothing has changed
 #   3. starts loam if it's down, and backs up its database to LOAM_BACKUP_DIR (.env) as
@@ -15,10 +17,12 @@
 #      loam-before-restore-<time>.db in loam's volume (loam-damaged-<time>.db* if it isn't a whole database). Anything
 #      written to loam since the backup is lost then
 #
-# Usage: update.sh [--version VERSION] [--repo OWNER/NAME]
+# Usage: update.sh [--version VERSION] [--repo OWNER/NAME] [--steps-done]
 #        update.sh --restore FILE [--yes]
 #   --version   the release to move to, e.g. 2026.12.0 (default: the newest); never an older one than installed
 #   --repo      the GitHub repository it comes from, OWNER/NAME (default: this script's own)
+#   --steps-done  the steps the update needs from you are done: it doesn't ask (without a terminal, it's needed
+#                 when there are any)
 #   --restore   only put back the database from FILE, a backup this or loam made, on the version installed, and start
 #               loam: what a rollback does, for when its own try failed. Then the attachments it refers to that loam
 #               lacks or has damaged, from the attachments folder beside FILE, each checked against its sha256. It asks first
@@ -203,11 +207,12 @@ latest() { # sets LATEST: the newest release's version, where github.com/$REPO/r
 }
 # --- The end of the lines they share ---
 
-target="" restore="" yes=""
+target="" restore="" yes="" steps_done=""
 while [ $# -gt 0 ]; do
   case $1 in
     -h | --help) usage ;;
     --yes | -y) yes=1 ;;
+    --steps-done) steps_done=1 ;;
     --version | --repo | --restore)
       [ -n "${2:-}" ] || fail "$1 needs a value (see $ME --help)"
       case $1 in
@@ -346,10 +351,43 @@ fi
 [ "$(numbered "$target")" -gt "$(numbered "$current")" ] ||
   fail "loam $current is installed, and $target is older: its code may not read the data $current migrated. Nothing was changed"
 echo "  From loam $current to $target, from github.com/$REPO."
-
-step "2. Download loam $target"
 # Beside .env, so that moving runner/ in and out is a rename, never a copy that could stop half-way
 stage=$(mktemp -d .loam-update.XXXXXX)
+
+# The steps an update needs from you (docs/RELEASING.md): $target's actions.txt holds those of every release up to it,
+# newest first, a block each: its version, then a step a line. Every release from 2026.12.1 on has one; at most 1 MB.
+"${CURL[@]}" --max-filesize 1048576 -o "$stage/actions.txt" "https://github.com/$REPO/releases/download/$target/actions.txt" ||
+  fail "couldn't download actions.txt of loam $target from https://github.com/$REPO/releases (error above). Nothing was changed"
+steps="" block="" version=""
+while IFS= read -r line || [ -n "$line" ]; do
+  [[ $line != *[[:cntrl:]]* ]] || fail "loam $target's actions.txt isn't plain text. Nothing was changed"
+  if [ -z "$line" ]; then # a block ends: the oldest release's steps come first, as they were made in that order
+    steps=$block$steps block="" version=""
+  elif [ -z "$version" ]; then
+    [[ $line =~ $VERSION_RE ]] || fail "loam $target's actions.txt has '$line' where a version should be. Nothing was changed"
+    version=$line
+    if [ "$(numbered "$version")" -gt "$(numbered "$current")" ] && [ "$(numbered "$version")" -le "$(numbered "$target")" ]; then
+      block="  From loam $version:"$'\n'
+    fi
+  elif [[ $line =~ $VERSION_RE ]]; then
+    fail "loam $target's actions.txt has a version where a step should be (a blank line missing?). Nothing was changed"
+  elif [ -n "$block" ]; then
+    block+="  - $line"$'\n'
+  fi
+done <"$stage/actions.txt"
+steps=$block$steps
+if [ -n "$steps" ]; then
+  echo
+  echo "  The update needs these steps from you first, which no script can take for you:"
+  printf '%s' "$steps"
+  if [ -z "$steps_done" ]; then
+    [ -t 0 ] || fail "the update to loam $target needs the steps above from you: do them, then run $ME again with --steps-done. Nothing was changed"
+    read -r -p "Done, or not needed for you? [y/N] " answer
+    case $answer in y | Y | yes | YES) ;; *) fail "not updated: do the steps above, then run $ME again. Nothing was changed" ;; esac
+  fi
+fi
+
+step "2. Download loam $target"
 for asset in compose.yml update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh runner.tar.gz; do fetch "$target" "$asset" "$stage/$asset"; done
 tar -xzf "$stage/runner.tar.gz" -C "$stage"
 [ -f "$stage/runner/Dockerfile" ] || fail "runner.tar.gz of loam $target holds no runner/Dockerfile. Nothing was changed"

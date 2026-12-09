@@ -12,7 +12,7 @@ root = Path(os.environ["FAKE_GITHUB"])
 args, out, written, url = sys.argv[1:], None, None, ""
 i = 0
 while i < len(args):
-    if args[i] in ("-o", "-w", "--retry", "--proto", "--connect-timeout", "--max-time"):
+    if args[i] in ("-o", "-w", "--retry", "--proto", "--connect-timeout", "--max-time", "--max-filesize"):
         out = args[i + 1] if args[i] == "-o" else out
         written = args[i + 1] if args[i] == "-w" else written
         i += 2
