@@ -35,9 +35,9 @@
 #   --request   what the host's watcher runs every 5 minutes for the update button in Settings → About (ADR 0070),
 #               alone: it takes the version a click asked for from loam, if any, and updates to exactly that one,
 #               from this script's own repository, saying how it goes in About and all of it in update.log here. It
-#               refuses a version that failed here before (--version still tries it) and one with steps by hand
-#               (they need a terminal); and takes nothing while another update.sh runs, or a killed one left
-#               .loam-update.* here
+#               refuses a version whose update failed here before (--version still tries it), one with steps by
+#               hand (they need a terminal), and any while a killed update's .loam-update.* is here; and takes
+#               nothing while another update.sh runs
 set -euo pipefail
 
 REPO="" # the release workflow writes its repository here (OWNER/NAME): where these scripts download a release from
@@ -308,28 +308,24 @@ done
 [ -z "$request" ] || [ "$given" = 1 ] || fail "--request goes alone. Nothing was changed"
 in_install
 need docker curl tar "${SUMS[0]}"
-current=$(env_get LOAM_VERSION) || fail ".env has no LOAM_VERSION: it isn't install.sh's"
-backups=$(env_get LOAM_BACKUP_DIR) || backups=$HOME/loam-backups
-runtimes=$(runner_runtimes) # the agent runner's, if agents are set up here
-
-numbered() { # numbered <version>: YYYY.MM.N as one number, for comparing
-  local year month n
-  IFS=. read -r year month n <<<"$1"
-  echo $((year * 100000000 + 10#$month * 1000000 + n))
-}
 
 stage=""
 held="" # set while the stage holds the only copy of $current's compose.yml and runner/: never deleted then
 locked="" # set while this one holds .loam-lock
 asked="" # request mode: the version a click asked for, once it's taken
+backup="" # where step 3 puts the database's backup, once it's that far: something may have changed from there
 finished="" # set once $target runs (or ran already): a request for it didn't fail
 # shellcheck disable=SC2317 # the EXIT trap calls it
 cleanup() {
   if [ -n "$stage" ] && [ -z "$held" ]; then rm -rf "$stage"; fi
   if [ -n "$stage" ] && [ -n "$held" ]; then echo "loam $current's compose.yml and runner/ are kept in $PWD/$stage" >&2; fi
-  # A click's version that failed is kept here, on the host, never in loam (which a rollback restores, and which could
-  # erase it): a click never asks for it again here, so loam can't loop an update and its rollback
-  if [ -n "$asked" ] && [ -z "$finished" ] && ! grep -qxF "$asked" .loam-failed 2>/dev/null; then echo "$asked" >>.loam-failed; fi
+  # A click's version that failed once it got to the backup (a rollback, say) is kept here, on the host, never in loam
+  # (which a rollback restores, and which could erase it): a click never asks for it again here, so loam can't loop an
+  # update and its rollback. One that stopped before it changed nothing (Sigstore out of reach, steps by hand): a click
+  # tries it again
+  if [ -n "$asked" ] && [ -z "$finished" ] && [ -n "$backup" ] && ! grep -qxF "$asked" .loam-failed 2>/dev/null; then
+    echo "$asked" >>.loam-failed
+  fi
   # Last, so after a rollback's restore, which put back a database without the status lines before
   if [ -n "$asked" ] && { [ -z "$finished" ] || [ -n "$_failed" ]; }; then say "it stopped: ${_failed:-the error is in the log}"; fi
   if [ -n "$locked" ]; then rm -rf .loam-lock; fi
@@ -338,7 +334,7 @@ cleanup() {
 say() { # say <text>: in request mode, the update's status line in Settings → About, after the log's path (loam keeps
   # 300 characters). Best-effort: a push that fails or takes more than 20 s never stops or holds up the update
   [ -n "$request" ] || return 0
-  bounded 20 docker exec "$CONTAINER" loam update-status -- "Update to loam $target (log: $PWD/update.log): $1" >/dev/null ||
+  bounded 20 docker exec "$CONTAINER" loam update-status -- "Update to loam $target (log: $PWD/update.log): $1" >/dev/null 2>&1 ||
     echo "  loam didn't take that as the update's status line."
 }
 
@@ -377,17 +373,19 @@ lock() { # one update.sh at a time here: .loam-lock, a folder holding the proces
   echo "$$" >.loam-lock/pid
 }
 
+# The lock before anything is read: a run that waited reads what the one before it left (its LOAM_VERSION), and no
+# docker call before it can hold up the watcher's runs, which then pile up behind one another
 lock
+current=$(env_get LOAM_VERSION) || fail ".env has no LOAM_VERSION: it isn't install.sh's"
+backups=$(env_get LOAM_BACKUP_DIR) || backups=$HOME/loam-backups
+runtimes=$(runner_runtimes) # the agent runner's, if agents are set up here
+killed="" # a stage an update that was killed left: it may hold the only copy of the version before, for a person to sort out
+for f in .loam-update.*; do if [ -e "$f" ]; then killed=$PWD/$f; fi; done
+
 if [ -n "$request" ]; then
-  # Before the take, all that stops it: the click waits for a run that can go on
+  # Before the take, what stops it while no click waits: the click waits for a run that can go on
   need_repo # this script's own: a click never names one
   [ "$(state)" = running ] || exit 0 # a loam that doesn't run has nothing to ask
-  for left in .loam-update.*; do
-    [ ! -e "$left" ] || {
-      to_log
-      fail "$PWD/$left is left by an update that was killed: it may hold the only copy of loam $current's compose.yml and runner/. Until a person sorts it out and removes it, no click updates loam. Nothing was done"
-    }
-  done
   # loam's answer, limited to 20 s (the exec ended then) and to 64 bytes: one line, YYYY.MM.N, or nothing at all
   rc=0
   took=$(bounded 20 docker exec "$CONTAINER" loam update-take | head -c 64) || rc=$?
@@ -397,7 +395,17 @@ if [ -n "$request" ]; then
   [[ $took =~ $VERSION_RE ]] || fail "loam answered update-take with something that isn't a version like 2026.11.0. Nothing was done"
   asked=$took target=$took
   echo "  A click in loam asked for loam $target."
+  [ -z "$killed" ] ||
+    fail "$killed is left by an update that was killed: it may hold the only copy of loam $current's compose.yml and runner/. Until a person sorts it out and removes it, no click updates loam. Nothing was changed"
+elif [ -n "$killed" ]; then
+  echo "Note: $killed is left by an update that was killed, maybe with the only copy of a version's compose.yml and runner/: one-click updates stay off until you've looked at it and removed it."
 fi
+
+numbered() { # numbered <version>: YYYY.MM.N as one number, for comparing
+  local year month n
+  IFS=. read -r year month n <<<"$1"
+  echo $((year * 100000000 + 10#$month * 1000000 + n))
+}
 
 restore_db() { # restore_db <file>: the database from that backup, by `loam restore --offline` (ADR 0056) in a
   # throwaway container on loam's volume (loam stopped). Of the version .env names: the one this update.sh came with, so
@@ -570,17 +578,25 @@ if [ ! -e "$backups" ]; then # as install.sh makes it: loam backs itself up into
   chmod 1777 "$backups"
 fi
 backup="$backups/loam-$(date +%Y-%m-%d-%H%M%S)-before-$target.db"
+copy="$stage/${backup##*/}"
 # loam backup checks the copy (integrity_check) before it puts it in place, in the container; the one here must match it.
 # Limited in time, generously: a large database takes a while
 bounded 3600 docker exec "$CONTAINER" loam backup /data/backup/loam.db >/dev/null || fail "loam backup failed (error above). Nothing was updated"
-docker cp "$CONTAINER:/data/backup/loam.db" "$backup" >/dev/null
-# docker cp copies a symlink as one: never read through one loam made, to a file of this computer's
-{ [ -f "$backup" ] && [ ! -L "$backup" ]; } || fail "the backup copied here, $backup, isn't a file of its own. Nothing was updated"
+# Into the stage, which loam can't write, never straight into the backup folder, which loam writes (mounted at /backups):
+# docker cp writes through a symlink at its destination, which loam could have made there, at the name this backup gets,
+# to a file of this computer's (update.sh). It copies one loam made in its volume as a symlink: never read through that
+bounded 3600 docker cp "$CONTAINER:/data/backup/loam.db" "$copy" >/dev/null || fail "couldn't copy the backup out of loam (error above). Nothing was updated"
+{ [ -f "$copy" ] && [ ! -L "$copy" ]; } || fail "the backup copied out of loam isn't a file of its own. Nothing was updated"
 made=$(bounded 60 docker exec "$CONTAINER" sh -c 'wc -c < /data/backup/loam.db' | head -c 32 | tr -dc 0-9) || made=""
-copied=$(wc -c <"$backup" | tr -dc 0-9)
+copied=$(wc -c <"$copy" | tr -dc 0-9)
 if [ -z "$made" ] || [ "$made" = 0 ] || [ "$made" != "$copied" ]; then
   fail "the backup copied here, $backup, has ${copied:-no} bytes, and the one in loam ${made:-none}: a full disk? Nothing was updated"
 fi
+# staff-engineer: a loam that makes a symlink there between this check and the mv could still have the mv follow it,
+# if it leads to a folder (the backup then lands in that folder, under its own name); no tool every host has renames
+# without that (mv -T is GNU's). The way out of that is a backup folder loam can't write.
+{ [ ! -e "$backup" ] && [ ! -L "$backup" ]; } || fail "$backup is there already: not this update's backup, so it isn't replaced. Nothing was updated"
+mv "$copy" "$backup"
 echo "  Saved $backup ($copied bytes)."
 
 next_step "4. The agent runner"
