@@ -59,6 +59,9 @@ ASSET_MAX = 64 * 1024  # actions.txt: a few lines a release
 # The host's watcher runs `loam update-take` every 5 minutes (ADR 0070): fresh while it ran in the last 11, so one missed
 # run keeps the button and two take it away.
 FRESH = timedelta(minutes=11)
+# A request is handed out for an hour after the click, never later (a watcher back from a sleeping Mac, a restored
+# backup); and for an hour after the watcher took one, About shows it running, not the button.
+ASKED_FOR = timedelta(hours=1)
 STATUS_MAX = 300  # characters of a status line: update.sh's are a short sentence and a path
 
 
@@ -209,17 +212,20 @@ def release_json(conn: sqlite3.Connection, settings: Settings) -> dict:
     owner/name on github.com, None when LOAM_SOURCE_URL is elsewhere (no check); `check`: whether it's on; the last
     check (`checked_at`, `error`, None when it worked) and the last that worked (`ok_at`); `newer`, while the check is on
     and found one: its version, its release page and the steps of each version since this one's. `update` (ADR 0070):
-    `one_click` when the newer one needs no step by hand and the host's watcher looked in the last 11 minutes; the
-    request waiting for it (`asked`, `asked_at`), and the last status line it pushed (`status`, `status_at`)."""
+    `running` for an hour after the watcher took a request; `one_click` when the newer one needs no step by hand, the
+    host's watcher looked in the last 11 minutes and no update runs; the request waiting for it (`asked`, `asked_at`),
+    and the last status line it pushed (`status`, `status_at`)."""
     row, repo, up = _row(conn), repository(settings.source_url), _update(conn)
     release = version(settings.revision) is not None
     newer = None
     if release and repo and row["enabled"] and version(row["latest"]) and version(row["latest"]) > version(settings.revision):
         newer = {"version": row["latest"], "url": f"https://github.com/{repo}/releases/tag/{row['latest']}",
                  "steps": between(json.loads(row["actions"]), settings.revision, row["latest"])}
-    seen = up["heartbeat_at"] and abs(datetime.now(UTC) - datetime.fromisoformat(up["heartbeat_at"])) < FRESH
-    update = {"one_click": bool(newer and not newer["steps"] and seen), "asked": up["asked"], "asked_at": up["asked_at"],
-              "status": up["status"], "status_at": up["status_at"]}
+    now = datetime.now(UTC)
+    seen = _within(up["heartbeat_at"], now, FRESH)
+    running = _within(up["taken_at"], now, ASKED_FOR)
+    update = {"one_click": bool(newer and not newer["steps"] and seen and not running), "running": running,
+              "asked": up["asked"], "asked_at": up["asked_at"], "status": up["status"], "status_at": up["status_at"]}
     return {"release": release, "repository": repo, "check": bool(row["enabled"]), "checked_at": row["checked_at"],
             "error": row["error"], "ok_at": row["ok_at"], "newer": newer, "update": update, "timezone": settings.timezone}
 
@@ -241,7 +247,12 @@ def put_release(request: Request, body: ReleaseIn, conn: Annotated[sqlite3.Conne
 
 
 def _update(conn: sqlite3.Connection) -> sqlite3.Row:
-    return conn.execute("SELECT asked, asked_at, heartbeat_at, status, status_at FROM release_update WHERE id = 1").fetchone()
+    return conn.execute("SELECT asked, asked_at, heartbeat_at, taken_at, status, status_at FROM release_update WHERE id = 1").fetchone()
+
+
+def _within(at: str | None, now: datetime, span: timedelta) -> bool:
+    """`at` (ISO-8601) less than `span` before `now`, or after it by less: a clock set back ends it within `span` too."""
+    return at is not None and abs(now - datetime.fromisoformat(at)) < span
 
 
 class UpdateIn(BaseModel):
@@ -253,7 +264,8 @@ class UpdateIn(BaseModel):
 @owner_router.post("/release/update")
 def ask_update(request: Request, body: UpdateIn, conn: Annotated[sqlite3.Connection, Depends(get_db)]) -> dict:
     """About's button: asks the host's watcher to install `version`, for a fresh 6-digit code. Only the newer release
-    About shows, on a release install, with no step by hand between, while the watcher looks (409 otherwise, in words);
+    About shows, on a release install, with no step by hand between, while the watcher looks and no update runs (409
+    otherwise, in words);
     it replaces any request still waiting. The code's step is claimed in the same write, so a refusal leaves it usable."""
     settings = request.app.state.settings
     step = auth.fresh_code(conn, request, body.code, "An update")
@@ -266,6 +278,8 @@ def ask_update(request: Request, body: UpdateIn, conn: Annotated[sqlite3.Connect
             raise ApiError(409, "not_newer", f"{body.version} isn't the newer release: reload the page")
         if newer["steps"]:
             raise ApiError(409, "needs_terminal", "This update needs a terminal: do its steps by hand, then run ~/loam/update.sh")
+        if about["update"]["running"]:
+            raise ApiError(409, "running", "An update is running: loam restarts when it's done")
         if not about["update"]["one_click"]:
             raise ApiError(409, "no_watcher", "The computer loam runs on hasn't looked for updates lately: run ~/loam/update.sh there")
         auth.claim_step(conn, step)
@@ -276,13 +290,17 @@ def ask_update(request: Request, body: UpdateIn, conn: Annotated[sqlite3.Connect
 
 def take(conn: sqlite3.Connection, settings: Settings, now: datetime) -> str | None:
     """`loam update-take`, the watcher's look: the heartbeat touched and the waiting request taken, in one write, so it's
-    read once, and a click meanwhile waits for the write lock and lands after it, never lost. None when none waits, or
-    when it isn't newer than this loam (updated by hand since)."""
+    read once, and a click meanwhile waits for the write lock and lands after it, never lost. None when none waits, when
+    it was asked for an hour ago or more (ASKED_FOR), or when it isn't newer than this loam (updated by hand since):
+    dropped all the same."""
     with db.write(conn):
-        asked = _update(conn)["asked"]
+        up = _update(conn)
+        asked, running = version(up["asked"]), version(settings.revision)
+        ok = bool(asked and running and asked > running and _within(up["asked_at"], now, ASKED_FOR))
         conn.execute("UPDATE release_update SET heartbeat_at = ?, asked = NULL, asked_at = NULL WHERE id = 1", (_iso(now),))
-    running = version(settings.revision)
-    return asked if running and version(asked) and version(asked) > running else None
+        if ok:
+            conn.execute("UPDATE release_update SET taken_at = ? WHERE id = 1", (_iso(now),))
+    return up["asked"] if ok else None
 
 
 def set_status(conn: sqlite3.Connection, text: str, now: datetime) -> None:

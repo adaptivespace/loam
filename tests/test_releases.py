@@ -230,7 +230,7 @@ def test_about_shows_a_newer_release_its_page_and_the_steps_since_this_one(app, 
     assert owner.get("/ui/api/release").json() == {
         "release": True, "repository": "adaptivespace/loam", "check": True, "checked_at": None, "error": None, "ok_at": None,
         "newer": None, "timezone": "Europe/Berlin",
-        "update": {"one_click": False, "asked": None, "asked_at": None, "status": None, "status_at": None}}
+        "update": {"one_click": False, "running": False, "asked": None, "asked_at": None, "status": None, "status_at": None}}
     releases.check(conn, settings, NOW, GitHub().http())
     newer = owner.get("/ui/api/release").json()["newer"]
     assert newer == {"version": "2026.12.1", "url": "https://github.com/adaptivespace/loam/releases/tag/2026.12.1",
@@ -278,7 +278,7 @@ def watcher_looked(conn, settings, minutes_ago: float = 0) -> str | None:
 def test_the_button_shows_only_for_a_newer_release_with_no_steps_while_the_watcher_looks(app, owner, conn, settings):
     releases.check(conn, settings, NOW, GitHub(actions=None).http())
     update = owner.get("/ui/api/release").json()["update"]
-    assert update == {"one_click": False, "asked": None, "asked_at": None, "status": None, "status_at": None}  # never looked
+    assert update == {"one_click": False, "running": False, "asked": None, "asked_at": None, "status": None, "status_at": None}  # never looked
     for minutes, fresh in ((0, True), (10.5, True), (11.5, False)):  # every 5 minutes: one missed run keeps it, two don't
         assert watcher_looked(conn, settings, minutes) is None
         assert owner.get("/ui/api/release").json()["update"]["one_click"] is fresh, minutes
@@ -313,12 +313,30 @@ def test_a_click_asks_for_a_fresh_code_and_the_watcher_takes_it_once(app, owner,
     capsys.readouterr()
     assert cli.main(["update-take"]) == 0 and capsys.readouterr().out == "2026.12.1\n"
     assert cli.main(["update-take"]) == 0 and capsys.readouterr().out == ""
-    assert owner.get("/ui/api/release").json()["update"]["asked"] is None
+    update = owner.get("/ui/api/release").json()["update"]
+    assert update["asked"] is None and (update["running"], update["one_click"]) == (True, False)  # no button while it runs
+    said = owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
+    assert said.status_code == 409 and said.json()["error"]["code"] == "running"
+    with db.write(conn):  # the update took an hour or more: it's over, whatever became of it
+        conn.execute("UPDATE release_update SET taken_at = ?", (releases._iso(datetime.now(UTC) - releases.ASKED_FOR),))
+    assert owner.get("/ui/api/release").json()["update"]["one_click"] is True
     # A request no longer newer than this loam (updated by hand since) is dropped, not handed out
     owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
     monkeypatch.setenv("LOAM_REVISION", "2026.12.1")
     assert cli.main(["update-take"]) == 0 and capsys.readouterr().out == ""
     assert conn.execute("SELECT asked FROM release_update").fetchone()[0] is None
+
+
+def test_a_request_is_handed_out_for_an_hour_after_the_click_never_later(app, owner, conn, settings):
+    releases.check(conn, settings, NOW, GitHub(actions=None).http())
+    watcher_looked(conn, settings)
+    asked_at = datetime.fromisoformat(owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()}).json()["update"]["asked_at"])
+    assert releases.take(conn, settings, asked_at + releases.ASKED_FOR) is None  # a watcher back after a sleep: dropped
+    update = owner.get("/ui/api/release").json()["update"]
+    assert (update["asked"], update["running"]) == (None, False)
+    watcher_looked(conn, settings)  # the one above looked an hour ahead
+    assert owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()}).status_code == 200
+    assert releases.take(conn, settings, datetime.now(UTC) + timedelta(minutes=59)) == "2026.12.1"
 
 
 def test_a_click_is_refused_without_a_watcher_with_steps_or_on_a_checkout(app, owner, conn, settings):

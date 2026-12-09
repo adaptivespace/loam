@@ -7,7 +7,7 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
-const UPDATE = { one_click: false, asked: null, asked_at: null, status: null, status_at: null };
+const UPDATE = { one_click: false, running: false, asked: null, asked_at: null, status: null, status_at: null };
 const RELEASE = { release: true, repository: 'adaptivespace/loam', check: true, checked_at: '2026-12-09T11:00:00.000Z', error: null,
   ok_at: '2026-12-09T11:00:00.000Z', newer: null, update: UPDATE, timezone: 'Europe/Berlin' };
 const NEWER = { version: '2026.12.1', url: 'https://github.com/adaptivespace/loam/releases/tag/2026.12.1',
@@ -107,6 +107,43 @@ test('one click while the watcher looks: Update to X asks for the code, then say
   await expect(page.locator('#app-update-asked')).toHaveText(/^You asked for loam 2026\.12\.1, .+\. The computer loam runs on starts it within 5 minutes/);
   await expect(updates(page).getByRole('button', { name: /^Update to/ })).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loam-update-asked')!).version)).toBe('2026.12.1');
+});
+
+test('a wrong code asks again with the field focused; a refusal reads About again, and the command takes the button’s place', async ({ page }) => {
+  const newer = { ...NEWER, steps: [] };
+  let about: object = { ...RELEASE, newer, update: { ...UPDATE, one_click: true } };
+  await page.route((url) => url.pathname === '/ui/api/release', (route) => route.fulfill({ json: about }));
+  const answers = [
+    { status: 400, json: { error: { code: 'invalid_code', message: 'That code doesn’t match. Enter the 6-digit code your authenticator shows now.' } } },
+    { status: 409, json: { error: { code: 'no_watcher', message: 'The computer loam runs on hasn’t looked for updates lately: run ~/loam/update.sh there' } } },
+  ];
+  await page.route((url) => url.pathname === '/ui/api/release/update', (route) => route.fulfill(answers.shift()!));
+  await page.goto('/#/settings/version');
+  await updates(page).getByRole('button', { name: 'Update to 2026.12.1' }).click();
+  const code = page.getByLabel('The 6-digit code your authenticator shows now');
+  await expect(code).toBeFocused();
+  await expect(updates(page).getByRole('alert')).toHaveCount(0); // nothing announced on open
+  await code.fill('111111');
+  await code.press('Enter');
+  await expect(updates(page).getByRole('alert')).toHaveText('That code doesn’t match. Enter the 6-digit code your authenticator shows now.');
+  await expect(code).toBeFocused();
+  await expect(code).toHaveValue('');
+
+  about = { ...RELEASE, newer, update: { ...UPDATE, one_click: false } }; // the watcher stopped meanwhile
+  await code.fill('222222');
+  await code.press('Enter');
+  await expect(page.getByText('The computer loam runs on hasn’t looked for updates lately: run ~/loam/update.sh there')).toBeVisible();
+  await expect(updates(page).locator('pre')).toHaveText('~/loam/update.sh');
+  await expect(code).toHaveCount(0);
+});
+
+test('while the update runs: it says so, with the status, and no button or command', async ({ page }) => {
+  await release(page, { ...RELEASE, newer: { ...NEWER, steps: [] }, update: { ...UPDATE, running: true, status: 'Backing up loam', status_at: '2026-12-09T11:06:00.000Z' } });
+  await page.goto('/#/settings/version');
+  await expect(page.locator('#app-update-running')).toHaveText('loam is updating on the computer it runs on. It restarts when it’s done, and is back within minutes.');
+  await expect(page.locator('#app-update-status')).toHaveText(/: Backing up loam$/);
+  await expect(updates(page).getByRole('button', { name: /^Update to/ })).toHaveCount(0);
+  await expect(updates(page).locator('pre')).toHaveCount(0);
 });
 
 test('steps by hand: a terminal’s, with the command and no button', async ({ page }) => {
