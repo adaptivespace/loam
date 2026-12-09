@@ -89,5 +89,23 @@
   - **An `uninstall.sh` from before this leaves the watcher behind:** with the folder gone, its runs fail and change
     nothing; INSTALL.md says how to remove the crontab line or the LaunchAgent by hand.
 
-Status: accepted (the owner, 2026-12-09, issue #49); not implemented. It depends on verified releases (#48) and on
-Action-needed steps and `--steps-done` (#45); each OS's watcher is spiked before it is built.
+Status: accepted (the owner, 2026-12-09, issue #49); loam's side implemented, request mode and the watchers not yet. It
+depends on verified releases (#48) and on Action-needed steps and `--steps-done` (#45); each OS's watcher is spiked
+before it is built.
+
+**Implementation (loam's side, #49 part 1).** In `loam/releases.py`, one row in `release_update` (migration 145):
+- **The click:** `POST /ui/api/release/update` `{version, code}`, owner session only, a fresh code whose step is claimed
+  in the write that stores the request. 409 `checkout`, `not_newer` (not the version About shows), `needs_terminal`
+  (Action-needed steps between) or `no_watcher` (heartbeat not fresh); otherwise it replaces any request waiting.
+- **`loam update-take`** (`docker exec <container> loam update-take`): touches the heartbeat and takes the request in
+  one write transaction (`BEGIN IMMEDIATE`: a concurrent click waits and lands after it). Prints `YYYY.MM.N` and a
+  newline, or nothing: none waits, or it isn't newer than the running `LOAM_REVISION` (dropped). Exit 0 either way;
+  1, with a line on stderr, only on its own failure; 2 from a loam that predates the command (argparse).
+- **`loam update-status <text>`:** stores one line with its time, the newest in place of the last; control characters
+  and runs of white space become one space, cut at 300 characters. Exit 0; 1 when nothing is left of it, or on failure.
+  About shows it as text.
+- **Fresh:** the heartbeat within 11 minutes of loam's clock (`releases.FRESH`): one missed 5-minute run keeps the
+  button, two take it away.
+- **Down after a click:** the browser keeps the click for an hour (`loam-update-asked` in localStorage); while loam
+  doesn't answer, the cached shell's "Can't reach loam" and "Needs a connection" pages say it may be updating, that the
+  log is `~/loam/update.log` by default and to run `~/loam/update.sh` if it doesn't come back.

@@ -2,12 +2,14 @@
 // it follows main and updates with make deploy, and asks GitHub nothing. A release install's answers are stood in for
 // by the page's own route: a newer release with its steps (text, never markup) and the command that updates; a failed
 // check, and when one last worked; and the switch that turns the check off. Copy puts the command on the clipboard, or,
-// with no clipboard for the page (plain http), selects it.
+// with no clipboard for the page (plain http), selects it. One click (ADR 0070): while the host's watcher looks, the
+// button in the command's place, for the 6-digit code; the update's status as text; and loam down after a click.
 import { type Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
+const UPDATE = { one_click: false, asked: null, asked_at: null, status: null, status_at: null };
 const RELEASE = { release: true, repository: 'adaptivespace/loam', check: true, checked_at: '2026-12-09T11:00:00.000Z', error: null,
-  ok_at: '2026-12-09T11:00:00.000Z', newer: null, timezone: 'Europe/Berlin' };
+  ok_at: '2026-12-09T11:00:00.000Z', newer: null, update: UPDATE, timezone: 'Europe/Berlin' };
 const NEWER = { version: '2026.12.1', url: 'https://github.com/adaptivespace/loam/releases/tag/2026.12.1',
   steps: [{ version: '2026.12.0', steps: ['Run <b>this</b> once.', 'Then that.'] }, { version: '2026.12.1', steps: ['One more.'] }] };
 
@@ -84,4 +86,41 @@ test('the check is yours to turn off, on the real server too', async ({ page }) 
     return [off.check, on.check, on.release];
   });
   expect(saved).toEqual([false, true, false]);
+});
+
+test('one click while the watcher looks: Update to X asks for the code, then says it’s asked, and the status is text', async ({ page }) => {
+  const newer = { ...NEWER, steps: [] };
+  await release(page, { ...RELEASE, newer, update: { ...UPDATE, one_click: true, status: '<b>Updated</b> to 2026.11.1', status_at: '2026-12-01T09:00:00.000Z' } });
+  const asked = { ...RELEASE, newer, update: { ...UPDATE, one_click: true, asked: '2026.12.1', asked_at: '2026-12-09T11:05:00.000Z' } };
+  await page.route((url) => url.pathname === '/ui/api/release/update', (route) => route.fulfill({ json: asked }));
+  await page.goto('/#/settings/version');
+  await expect(page.locator('#app-update-status')).toHaveText(/^The last update said, .+: <b>Updated<\/b> to 2026\.11\.1$/);
+  await expect(updates(page).locator('b')).toHaveCount(0);
+  await expect(updates(page).locator('pre')).toHaveCount(0); // no command: the button in its place
+  await updates(page).getByRole('button', { name: 'Update to 2026.12.1' }).click();
+  const code = page.getByLabel('The 6-digit code your authenticator shows now');
+  await expect(code).toBeFocused();
+  await code.fill('123456');
+  const post = page.waitForRequest((r) => r.url().endsWith('/ui/api/release/update'));
+  await code.press('Enter');
+  expect((await post).postDataJSON()).toEqual({ version: '2026.12.1', code: '123456' });
+  await expect(page.locator('#app-update-asked')).toHaveText(/^You asked for loam 2026\.12\.1, .+\. The computer loam runs on starts it within 5 minutes/);
+  await expect(updates(page).getByRole('button', { name: /^Update to/ })).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loam-update-asked')!).version)).toBe('2026.12.1');
+});
+
+test('steps by hand: a terminal’s, with the command and no button', async ({ page }) => {
+  await release(page, { ...RELEASE, newer: NEWER, update: { ...UPDATE, one_click: false } });
+  await page.goto('/#/settings/version');
+  await expect(page.getByText('This update needs a terminal. Do these by hand, for each version after yours:')).toBeVisible();
+  await expect(updates(page).locator('pre')).toHaveText('~/loam/update.sh');
+  await expect(updates(page).getByRole('button', { name: /^Update to/ })).toHaveCount(0);
+});
+
+test('loam down within the hour after a click: the page says it may be updating, where the log is and what to run', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('loam-update-asked', JSON.stringify({ version: '2026.12.1', at: Date.now() })));
+  await page.route((url) => url.pathname.startsWith('/ui/api/'), (route) => route.abort());
+  await page.goto('/#/settings/version');
+  await expect(page.locator('#update-running')).toHaveText('If loam is updating to 2026.12.1, it’s back within minutes. The update’s log is on the computer'
+    + ' loam runs on, in loam’s folder: ~/loam/update.log by default. If loam doesn’t come back, run ~/loam/update.sh there.');
 });

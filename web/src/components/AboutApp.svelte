@@ -5,18 +5,23 @@
   // command that updates, and the daily check's switch; on a checkout, that it follows main. What GitHub said is text
   // here, never HTML: Svelte's {…} escapes it, and the release's link is the server's own, made from LOAM_SOURCE_URL.
   // Copy puts the command on the clipboard as shown; where the browser has no clipboard for this page (plain http), it
-  // selects the command instead, to copy by hand.
+  // selects the command instead, to copy by hand. One click in its place (ADR 0070) while the computer loam runs on looks
+  // for updates and the newer release needs no step by hand: "Update to X", for the 6-digit code, asks that computer's
+  // watcher, which says how it goes in a status line (text, as GitHub's).
   import { onMount } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import { exact } from '../lib/format';
   import { session } from '../lib/session.svelte';
   import { toast } from '../lib/toasts.svelte';
+  import { remember } from '../lib/updating';
+  import CodeField from './CodeField.svelte';
   import SettingsHead from './SettingsHead.svelte';
 
   type Newer = { version: string; url: string; steps: { version: string; steps: string[] }[] };
+  type Update = { one_click: boolean; asked: string | null; asked_at: string | null; status: string | null; status_at: string | null };
   type Release = {
     release: boolean; repository: string | null; check: boolean; checked_at: string | null; error: string | null;
-    ok_at: string | null; newer: Newer | null; timezone: string;
+    ok_at: string | null; newer: Newer | null; update: Update; timezone: string;
   };
 
   // A commit as git shows it short; a release's tag as it is.
@@ -29,6 +34,9 @@
 
   const UPDATE = '~/loam/update.sh';
   let command = $state<HTMLElement>();
+  let asking = $state(false); // the 6-digit code's form, after "Update to X"
+  let code = $state('');
+  let askError = $state('');
 
   const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
 
@@ -43,6 +51,24 @@
     } catch {
       if (command) getSelection()?.selectAllChildren(command);
       toast('Couldn’t copy: the command is selected, copy it yourself', { tone: 'error' });
+    }
+  }
+
+  async function ask(e: SubmitEvent) {
+    e.preventDefault();
+    const version = r?.newer?.version;
+    if (!version) return;
+    saving = true;
+    askError = '';
+    try {
+      r = await api.post<Release>('/release/update', { version, code });
+      remember(version);
+      asking = false;
+    } catch (err) {
+      askError = words(err);
+    } finally {
+      code = '';
+      saving = false;
     }
   }
 
@@ -81,14 +107,32 @@
         <p><strong>loam {r.newer.version} is out.</strong> <a href={r.newer.url} target="_blank" rel="noopener noreferrer">What’s new in {r.newer.version}</a></p>
         {#if r.newer.steps.length}
           <h3>Action needed</h3>
-          <p>Do these by hand, for each version after yours:</p>
+          <p>This update needs a terminal. Do these by hand, for each version after yours:</p>
           {#each r.newer.steps as v (v.version)}
             <p class="for">{v.version}</p>
             <ul>{#each v.steps as step, i (i)}<li>{step}</li>{/each}</ul>
           {/each}
         {/if}
-        <p>To update, run this on the computer loam runs on:</p>
-        <div class="run"><pre class="command" bind:this={command}>{UPDATE}</pre><button type="button" class="btn quiet small" onclick={copy}>Copy</button></div>
+        {#if r.update.asked && r.update.asked_at}
+          <p id="app-update-asked" role="status">You asked for loam {r.update.asked}, {exact(r.update.asked_at, r.timezone)}. The computer loam runs on starts it within 5 minutes; loam then restarts, and is back within minutes.</p>
+        {/if}
+        {#if r.update.one_click && !r.update.asked}
+          {#if asking}
+            <form class="ask" onsubmit={ask}>
+              <CodeField bind:code said="loam backs itself up first, then restarts on the new version." tries={1} />
+              {#if askError}<p class="error" role="alert">{askError}</p>{/if}
+              <div class="run">
+                <button class="btn primary" disabled={saving}>{saving ? 'Asking…' : `Update to ${r.newer.version}`}</button>
+                <button type="button" class="btn quiet" onclick={() => ([asking, askError] = [false, ''])}>Cancel</button>
+              </div>
+            </form>
+          {:else}
+            <button type="button" class="btn primary" onclick={() => (asking = true)}>Update to {r.newer.version}</button>
+          {/if}
+        {:else if !r.update.one_click}
+          <p>To update, run this on the computer loam runs on:</p>
+          <div class="run"><pre class="command" bind:this={command}>{UPDATE}</pre><button type="button" class="btn quiet small" onclick={copy}>Copy</button></div>
+        {/if}
       </div>
     {:else if r.check && r.repository && r.ok_at && !r.error}
       <p class="hint">This is the newest release. Checked {exact(r.ok_at, r.timezone)}.</p>
@@ -100,6 +144,9 @@
         The last check for a newer release failed, {exact(r.checked_at, r.timezone)}: {r.error}.
         {r.ok_at ? `It last worked ${exact(r.ok_at, r.timezone)}.` : 'It hasn’t worked yet.'}
       </p>
+    {/if}
+    {#if r.update.status && r.update.status_at}
+      <p class="hint" id="app-update-status">The last update said, {exact(r.update.status_at, r.timezone)}: {r.update.status}</p>
     {/if}
     {#if r.repository}
       <label class="check"><input type="checkbox" checked={r.check} disabled={saving} onchange={toggle} aria-describedby="app-check-hint" /> Check for a newer release once a day</label>
@@ -119,6 +166,7 @@
   .newer p, .newer ul { margin: 0 0 var(--s2); }
   .for { font-weight: 600; }
   .run { display: flex; align-items: center; gap: var(--s2); }
+  .ask { display: grid; gap: var(--s2); }
   .command { flex: 1; margin: 0; padding: var(--s2) var(--s3); background: var(--surface); border-radius: var(--radius); font: var(--fs-sm) var(--mono); white-space: pre-wrap; }
   .warn { max-width: 640px; margin: var(--s2) 0; overflow-wrap: anywhere; }
   .check { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s4); min-height: 24px; }
