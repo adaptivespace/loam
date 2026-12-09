@@ -69,9 +69,10 @@ done
 step "Copy new attachments to $BACKUP_DIR/attachments"
 mkdir -p "$BACKUP_DIR/attachments"
 rows=$(sqlite3 "$target" "SELECT id, sha256 FROM attachment;") || fail "can't list the attachments in $target"
-copied=0 uncopied=""
+copied=0 uncopied="" refused=""
 while IFS='|' read -r id sha; do
   [ -n "$id" ] || continue
+  is_attachment_id "$id" || { refused="$refused $id"; continue; } # the database is loam's: an id is never a path here
   copy="$BACKUP_DIR/attachments/$id"
   [ ! -f "$copy" ] || continue # files never change: the copy it has is the file
   if docker cp "$CONTAINER:/data/attachments/$id" "$copy.partial" >/dev/null 2>&1 && [ "$(sha256_of "$copy.partial")" = "$sha" ]; then
@@ -87,9 +88,10 @@ echo "$copied new attachments copied, each matching its sha256."
 # The folder grows with everything ever attached; prune it by hand if that ever matters.
 
 bad=$(bad_attachments)
-if [ -n "$bad$uncopied" ]; then
+if [ -n "$bad$uncopied$refused" ]; then
   [ -z "$bad" ] || printf '%s\n' "$bad" | sed 's/^/  /'
   [ -z "$uncopied" ] || echo "  not copied, as loam's file doesn't match its sha256:$uncopied"
+  [ -z "$refused" ] || echo "  not copied, as these aren't attachment ids (a ULID each):$refused"
   fail "backed up to $target, but attachments are missing or damaged in loam (above). scripts/restore.sh --attachments puts back those $BACKUP_DIR/attachments has a good copy of"
 fi
 ok "backed up to $target ($deleted older copies deleted, $copied new attachments)"

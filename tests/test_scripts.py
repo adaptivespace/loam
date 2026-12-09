@@ -617,6 +617,48 @@ def test_restore_puts_back_the_attachments_the_restored_data_refers_to_and_clean
     assert last_line(box.run("restore.sh", "--cleanup", "--yes")) == "OK: no kept copies or unused attachment files to delete"
 
 
+def test_restore_reads_no_file_of_yours_into_loam_whatever_ids_loam_lists(box):
+    """As update.sh --restore (tests/test_install.py): an id from loam that isn't a ULID (../../secret) and a copy
+    that's a symlink are counted as lost, never read; the drill's test attachment is checked the same way."""
+    secret = box.tmp / "home" / "secret"  # loam-backups/attachments/../../secret
+    secret.write_text("a private key")
+    traversal, link = "../../secret", goals.new_ulid()
+    (box.backups / "attachments").mkdir(parents=True)
+    (box.backups / "attachments" / link).symlink_to(secret)
+    taken = box.tmp / "taken"
+    shim = box.tmp / "shim" / "loam"
+    shim.parent.mkdir()
+    box.env["PATH"] = f"{shim.parent}{os.pathsep}{box.env['PATH']}"
+
+    def loam(command: str, answer: str, rc: int) -> None:  # a loam that answers `command` as it likes, and takes whatever it's given
+        shim.write_text('#!/usr/bin/env bash\n'
+                        f'if [ "${{1:-}}" = {command} ]; then printf "%s\\n" {answer}; exit {rc}; fi\n'
+                        f'if [ "${{1:-}}" = attachment-put ]; then cat >>"{taken}"; exit 0; fi\n'
+                        f'exec "{FAKE_BIN / "loam"}" "$@"\n')
+        shim.chmod(0o755)
+
+    loam("attachments-check", f'"{traversal}\tmissing" "{link}\tmissing"', 1)
+    result = box.run("restore.sh", "--attachments")
+    assert_failed(result, f"these attachments are missing or damaged in loam, and {box.backups}/attachments has no good copy of them: {traversal} {link}")
+    loam("drill-attachment", f'"{traversal}"', 0)
+    assert_failed(box.run("restore-drill.sh", "--yes"), f"the backup has no copy of the test attachment {traversal}")
+    assert not taken.exists()
+
+
+def test_backup_names_no_file_by_an_id_that_isnt_one_of_loams(box):
+    """The ids backup.sh copies by are in loam's database: one that isn't a ULID (../../evil) is never a path, so a
+    broken-into loam can't have it write a file of its choosing outside the backup folder."""
+    attachment = add_attachment(box, b"evil")
+    with closing(db.connect(str(box.volume / "loam.db"))) as conn:
+        conn.execute("UPDATE attachment SET id = '../../evil' WHERE id = ?", (attachment,))
+        conn.commit()
+    (box.volume / "attachments" / attachment).rename(box.tmp / "evil")  # volume/attachments/../../evil: it matches
+    result = box.run("backup.sh")
+    assert_failed(result, f"backed up to {daily(box)}, but attachments are missing or damaged in loam")
+    assert "not copied, as these aren't attachment ids (a ULID each): ../../evil" in result.stdout
+    assert not (box.tmp / "home" / "evil").exists() and not (box.tmp / "home" / "evil.partial").exists()
+
+
 def test_export_writes_todays_json(box):
     attachment = add_attachment(box, b"%PDF-1.4 not in the export")
     assert_ok(box.run("export.sh"))

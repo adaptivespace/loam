@@ -459,6 +459,21 @@ bad_attachments() { # the attachments whose file in loam is missing or damaged, 
   printf '%s' "$out"
 }
 
+is_attachment_id() { # is_attachment_id <id>: true if <id> has the form of loam's attachment ids, a ULID (loam.goals):
+  # a name, never a path (../../.ssh/id_ed25519). An id comes from loam, its database or its container, so a script
+  # checks it before it names a file on this computer with it. The characters listed, not A-Z: in some locales a range
+  # takes in a-z too.
+  case $1 in *[!0123456789ABCDEFGHJKMNPQRSTVWXYZ]*) return 1 ;; esac
+  [ ${#1} = 26 ]
+}
+
+backup_copy() { # backup_copy <folder> <id>: true if <folder>/<id> may be read as attachment <id>'s copy: <id> one of
+  # loam's, and the file a regular one, not a symlink, as loam writes the backup folder (mounted at /backups).
+  # staff-engineer: a loam that swaps a symlink in between this check and the read could still win; no tool every host
+  # has opens a file without following one (O_NOFOLLOW). The way out of that is a backup folder loam can't write.
+  is_attachment_id "$2" && [ -f "$1/$2" ] && [ ! -L "$1/$2" ]
+}
+
 # --- Secrets: Infisical (project from infisical_config's file, env prod), or .env ----------------------
 # The helpers name Infisical's folders: SECRET_ROOT, with integrations and agents in it. Without Infisical all of them are
 # one file, .env in the checkout: mode 600, one NAME='value' line each, read by docker compose too (compose.yml).

@@ -270,6 +270,16 @@ start() { # compose up, the egress proxies restarted on runner/'s lists if agent
   wait_healthy
 }
 
+backup_copy() { # backup_copy <folder> <id>: true if <folder>/<id> may be read as attachment <id>'s copy. The id comes
+  # from inside loam, and loam writes the backup folder (mounted at /backups): so only an id of the form of loam's (a
+  # ULID, loam.goals), a name and never a path (../../.ssh/id_ed25519), and a regular file, not a symlink. The
+  # characters listed, not A-Z: in some locales a range takes in a-z too.
+  # staff-engineer: a loam that swaps a symlink in between this check and the read could still win; no tool every host
+  # has opens a file without following one (O_NOFOLLOW). The way out of that is a backup folder loam can't write.
+  case $2 in *[!0123456789ABCDEFGHJKMNPQRSTVWXYZ]*) return 1 ;; esac
+  [ ${#2} = 26 ] && [ -f "$1/$2" ] && [ ! -L "$1/$2" ]
+}
+
 put_back() { # put_back <folder>: the attachments the database loam runs on refers to that are missing or damaged in loam,
   # from <folder> (a backup's attachments/, beside it, as loam and scripts/backup.sh keep them), each checked against its
   # sha256 by `loam attachment-put`; fails naming those it has no good copy of
@@ -280,7 +290,7 @@ put_back() { # put_back <folder>: the attachments the database loam runs on refe
   fi
   while IFS=$'\t' read -r id _; do
     [ -n "$id" ] || continue
-    if [ -f "$1/$id" ] && docker exec -i "$CONTAINER" loam attachment-put "$id" <"$1/$id" >/dev/null; then
+    if backup_copy "$1" "$id" && docker exec -i "$CONTAINER" loam attachment-put "$id" <"$1/$id" >/dev/null; then
       n=$((n + 1))
     else
       lost="$lost $id"
