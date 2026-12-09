@@ -16,6 +16,10 @@
   when the check last worked. A malformed actions.txt fails it too: About must never suggest an update without the
   steps it needs.
 
+One-click updates (ADR 0070): About's button, owner only and for a fresh 6-digit code, stores one request, the newer
+version About shows; the host's watcher takes it through `docker exec` (`loam update-take`, which is its heartbeat too)
+and pushes status lines back (`loam update-status`). loam only asks: it never runs the update.
+
 Only you see it (owner_router, /ui/api): how far behind this loam is says which known flaws it still has, which no
 agent needs, and none could act on it.
 """
@@ -29,11 +33,11 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from loam import db
+from loam import auth, db
 from loam.config import Settings
-from loam.http import get_db
+from loam.http import ApiError, get_db
 from loam.integrations import core
 
 log = logging.getLogger("loam")
@@ -52,6 +56,13 @@ TIMEOUT = 10.0  # seconds, each of connecting and reading: a check holds no one 
 # ever matters, a deadline over the whole read (as reading_images.TOTAL_S) is the upgrade.
 RELEASE_MAX = 1024 * 1024  # a release's JSON: its notes are at most 125,000 characters, its assets a few
 ASSET_MAX = 64 * 1024  # actions.txt: a few lines a release
+# The host's watcher runs `loam update-take` every 5 minutes (ADR 0070): fresh while it ran in the last 11, so one missed
+# run keeps the button and two take it away.
+FRESH = timedelta(minutes=11)
+# A request is handed out for an hour after the click, never later (a watcher back from a sleeping Mac, a restored
+# backup); and for an hour after the watcher took one, About shows it running, not the button.
+ASKED_FOR = timedelta(hours=1)
+STATUS_MAX = 300  # characters of a status line: update.sh's are a short sentence and a path
 
 
 def version(text: object) -> tuple[int, int, int] | None:
@@ -200,15 +211,23 @@ def release_json(conn: sqlite3.Connection, settings: Settings) -> dict:
     """What About says of updates. `release`: a release install (else a checkout, which follows main); `repository`:
     owner/name on github.com, None when LOAM_SOURCE_URL is elsewhere (no check); `check`: whether it's on; the last
     check (`checked_at`, `error`, None when it worked) and the last that worked (`ok_at`); `newer`, while the check is on
-    and found one: its version, its release page and the steps of each version since this one's."""
-    row, repo = _row(conn), repository(settings.source_url)
+    and found one: its version, its release page and the steps of each version since this one's. `update` (ADR 0070):
+    `running` for an hour after the watcher took a request; `one_click` when the newer one needs no step by hand, the
+    host's watcher looked in the last 11 minutes and no update runs; the request waiting for it (`asked`, `asked_at`),
+    and the last status line it pushed (`status`, `status_at`)."""
+    row, repo, up = _row(conn), repository(settings.source_url), _update(conn)
     release = version(settings.revision) is not None
     newer = None
     if release and repo and row["enabled"] and version(row["latest"]) and version(row["latest"]) > version(settings.revision):
         newer = {"version": row["latest"], "url": f"https://github.com/{repo}/releases/tag/{row['latest']}",
                  "steps": between(json.loads(row["actions"]), settings.revision, row["latest"])}
+    now = datetime.now(UTC)
+    seen = _within(up["heartbeat_at"], now, FRESH)
+    running = _within(up["taken_at"], now, ASKED_FOR)
+    update = {"one_click": bool(newer and not newer["steps"] and seen and not running), "running": running,
+              "asked": up["asked"], "asked_at": up["asked_at"], "status": up["status"], "status_at": up["status_at"]}
     return {"release": release, "repository": repo, "check": bool(row["enabled"]), "checked_at": row["checked_at"],
-            "error": row["error"], "ok_at": row["ok_at"], "newer": newer, "timezone": settings.timezone}
+            "error": row["error"], "ok_at": row["ok_at"], "newer": newer, "update": update, "timezone": settings.timezone}
 
 
 @owner_router.get("/release")
@@ -222,3 +241,74 @@ def put_release(request: Request, body: ReleaseIn, conn: Annotated[sqlite3.Conne
     with db.write(conn):
         conn.execute("UPDATE release_check SET enabled = ? WHERE id = 1", (int(body.check),))
     return release_json(conn, request.app.state.settings)
+
+
+# --- One-click updates (ADR 0070) --------------------------------------------------------------------------------------
+
+
+def _update(conn: sqlite3.Connection) -> sqlite3.Row:
+    return conn.execute("SELECT asked, asked_at, heartbeat_at, taken_at, status, status_at FROM release_update WHERE id = 1").fetchone()
+
+
+def _within(at: str | None, now: datetime, span: timedelta) -> bool:
+    """`at` (ISO-8601) less than `span` before `now`, or after it by less: a clock set back ends it within `span` too."""
+    return at is not None and abs(now - datetime.fromisoformat(at)) < span
+
+
+class UpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: Annotated[str, Field(max_length=16)]
+    code: auth.Code
+
+
+@owner_router.post("/release/update")
+def ask_update(request: Request, body: UpdateIn, conn: Annotated[sqlite3.Connection, Depends(get_db)]) -> dict:
+    """About's button: asks the host's watcher to install `version`, for a fresh 6-digit code. Only the newer release
+    About shows, on a release install, with no step by hand between, while the watcher looks and no update runs (409
+    otherwise, in words);
+    it replaces any request still waiting. The code's step is claimed in the same write, so a refusal leaves it usable."""
+    settings = request.app.state.settings
+    step = auth.fresh_code(conn, request, body.code, "An update")
+    with db.write(conn):
+        about = release_json(conn, settings)
+        newer = about["newer"]
+        if not about["release"]:
+            raise ApiError(409, "checkout", "This loam runs from a copy of the repository: make deploy updates it")
+        if not (newer and newer["version"] == body.version):
+            raise ApiError(409, "not_newer", f"{body.version} isn't the newer release: reload the page")
+        if newer["steps"]:
+            raise ApiError(409, "needs_terminal", "This update needs a terminal: do its steps by hand, then run ~/loam/update.sh")
+        if about["update"]["running"]:
+            raise ApiError(409, "running", "The computer loam runs on took an update in the last hour: if it failed, its log"
+                           " is ~/loam/update.log there, and ~/loam/update.sh tries again")
+        if not about["update"]["one_click"]:
+            raise ApiError(409, "no_watcher", "The computer loam runs on hasn't looked for updates lately: run ~/loam/update.sh there")
+        auth.claim_step(conn, step)
+        conn.execute("UPDATE release_update SET asked = ?, asked_at = ? WHERE id = 1", (body.version, _iso(datetime.now(UTC))))
+    log.warning("Update to %s asked for (ip=%s)", body.version, auth.client_ip(request))
+    return release_json(conn, settings)
+
+
+def take(conn: sqlite3.Connection, settings: Settings, now: datetime) -> str | None:
+    """`loam update-take`, the watcher's look: the heartbeat touched and the waiting request taken, in one write, so it's
+    read once, and a click meanwhile waits for the write lock and lands after it, never lost. None when none waits, when
+    it was asked for an hour ago or more (ASKED_FOR), or when it isn't newer than this loam (updated by hand since):
+    dropped all the same."""
+    with db.write(conn):
+        up = _update(conn)
+        asked, running = version(up["asked"]), version(settings.revision)
+        ok = bool(asked and running and asked > running and _within(up["asked_at"], now, ASKED_FOR))
+        conn.execute("UPDATE release_update SET heartbeat_at = ?, asked = NULL, asked_at = NULL WHERE id = 1", (_iso(now),))
+        if ok:
+            conn.execute("UPDATE release_update SET taken_at = ? WHERE id = 1", (_iso(now),))
+    return up["asked"] if ok else None
+
+
+def set_status(conn: sqlite3.Connection, text: str, now: datetime) -> None:
+    """`loam update-status`: one line, in place of the last, its control characters and runs of spaces made one space,
+    cut at STATUS_MAX. ValueError when nothing is left."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in text).split())[:STATUS_MAX]
+    if not line:
+        raise ValueError("a status needs some text")
+    with db.write(conn):
+        conn.execute("UPDATE release_update SET status = ?, status_at = ? WHERE id = 1", (line, _iso(now)))
