@@ -45,7 +45,10 @@ The push starts [release.yml](../.github/workflows/release.yml), on GitHub's run
    run cosign as its image pinned by digest, then check each download against the sums, and refuse a release they
    can't check (Sigstore out of reach included). That identity is a contract with every installed `update.sh`
    (`tests/test_install.py`): renaming the workflow, releasing from another ref or moving the repository makes every
-   install refuse the releases after it.
+   install refuse the releases after it. So is cosign's version: an install that hasn't updated verifies with the
+   cosign its scripts pin (`COSIGN` in `install/`), so the bundles release.yml's cosign (`COSIGN_VERSION`) writes must
+   stay verifiable by the oldest of those still in use. Bump either with care, the scripts' first, and the signer only
+   once their cosign reads its bundles.
 
 The workflow asks for nothing it doesn't use: no permission by default; the image job may read the code, write
 packages and get an OIDC token for cosign; the release job may write the Release, read packages and get an OIDC
@@ -100,11 +103,12 @@ cosign verify ghcr.io/adaptivespace/loam:latest --certificate-identity-regexp '^
 docker buildx imagetools inspect ghcr.io/adaptivespace/loam:latest --format '{{ json .SBOM }}'
 ```
 
-A release's assets, every one downloaded beside its `SHA256SUMS` and `SHA256SUMS.sigstore.json` (its notes give the
-command for its tag):
+A release's assets, every one downloaded beside its `SHA256SUMS` and `SHA256SUMS.sigstore.json`, with `v` set to that
+release's version: the identity names its tag exactly, as `install.sh` and `update.sh` check it, so another release's
+signed sums don't pass (its notes give the command with its version in place):
 
 ```bash
-cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json --certificate-identity-regexp '^https://github.com/adaptivespace/loam/[.]github/workflows/release[.]yml@refs/tags/' --certificate-oidc-issuer https://token.actions.githubusercontent.com && shasum -a 256 -c SHA256SUMS
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/adaptivespace/loam/.github/workflows/release.yml@refs/tags/$v" --certificate-oidc-issuer https://token.actions.githubusercontent.com && shasum -a 256 -c SHA256SUMS
 ```
 
 ## Licence notices

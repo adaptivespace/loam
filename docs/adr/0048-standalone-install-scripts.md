@@ -43,17 +43,23 @@ SHA256SUMS.sigstore.json`, `id-token: write` on that job) and verifies it before
 scripts check. In the shared block, `signed` downloads both and runs cosign as its image pinned by digest (the version
 release.yml signs with), the files copied into its container, not mounted, so neither Docker Desktop's shared folders
 nor SELinux stand in the way; the identity is exactly
-`https://github.com/$REPO/.github/workflows/release.yml@refs/tags/<version>`, the issuer GitHub Actions'. `summed` then
-checks each download (`shasum -a 256 -c`, or coreutils' `sha256sum` where perl's `shasum` isn't installed). `update.sh`
-checks before it reads anything of the release, `actions.txt` included; `install.sh` before its first download, and
-only when it downloads. Both pull `<image>:<version>@<digest>`, as compose names it. Fail closed: a wrong signature, a
-release without one, a cosign image that can't be pulled and a Sigstore out of reach all stop it, with nothing changed;
-there is no flag that skips it, and ADR 0070's request mode is to reuse it. Neglected: cosign installed on the host
-(one more thing to install, at a version nobody pins); a bind mount into cosign's container (above); `--ignore-missing`
-for the subset each script downloads (an option an older `shasum` may lack; a line per asset needs none); verifying the image's own signature on the host (`SHA256SUMS` signs `compose.yml`, which pins the digest the
-image job signed, so one signature check covers both). Accepted: workflow path, tag ref form and repository stamping
-are a contract with every installed `update.sh` (`tests/test_install.py`); `2026.12.0`'s `update.sh` doesn't verify, so
-an install's first update is unchecked, and `install.sh --version 2026.12.0` is refused; an install needs `ghcr.io`
-and Sigstore reachable from a container; and none of it ran on Docker or Sigstore when written (no Docker in the
-development container): `tests/fake_bin/docker` stands in for cosign's container, its bundle three lines checked as
-cosign checks identity, issuer and blob.
+`https://github.com/$REPO/.github/workflows/release.yml@refs/tags/<version>`, the issuer GitHub Actions'. `docker pull`
+of cosign's image (only when it isn't there) and its run are each limited in time by `bounded` (a watched background
+job: macOS has no `timeout`), and its container is `--rm` and removed by the EXIT trap too, so neither a hang nor Ctrl-C
+leaves one. `summed` then checks each download (`shasum -a 256 -c`, or coreutils' `sha256sum` where perl's `shasum`
+isn't installed). `update.sh` checks before it reads anything of the release, `actions.txt` included; `install.sh`
+before its first download, and only when it downloads. Both pull `<image>:<version>@<digest>`, as compose names it;
+`install.sh` run again on a `2026.12.0` install whose image is gone pulls it by tag, as its own `compose.yml` names it
+(compose would anyway). Fail closed: a wrong signature, a release without one, a cosign image that can't be pulled and a
+Sigstore out of reach all stop it, with nothing changed; there is no flag that skips it, and ADR 0070's request mode is
+to reuse it. Neglected: cosign installed on the host (one more thing to install, at a version nobody pins); a bind mount
+into cosign's container (above); `--ignore-missing` for the subset each script downloads (an option an older `shasum`
+may lack; a line per asset needs none); verifying the image's own signature on the host (`SHA256SUMS` signs
+`compose.yml`, which pins the digest the image job signed, so one signature check covers both). Accepted: workflow path,
+tag ref form and repository stamping are a contract with every installed `update.sh` (`tests/test_install.py`);
+`2026.12.0`'s `update.sh` doesn't verify, so an install's first update is unchecked, and `install.sh --version
+2026.12.0` is refused; an install that hasn't updated keeps the cosign its scripts pin, so the signer's bundles must
+stay verifiable by the oldest one in use (RELEASING.md); an install needs `ghcr.io` and Sigstore reachable from a
+container; and none of it ran on Docker or Sigstore when written (no Docker in the development container):
+`tests/fake_bin/docker` stands in for cosign's container, its bundle three lines checked as cosign checks identity,
+issuer and blob.

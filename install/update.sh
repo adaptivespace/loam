@@ -46,6 +46,7 @@ for _name in $(compgen -v LOAM_); do unset "$_name"; done
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
 _failed=""
 _env_tmp="" # .env as env_set writes it, beside it
+_cosign="" # cosign's container while signed checks a release with it
 if [ -t 1 ]; then _bold=$'\033[1m' _red=$'\033[31m' _green=$'\033[32m' _off=$'\033[0m'; else _bold="" _red="" _green="" _off=""; fi
 step() { printf '\n%s==> %s%s\n' "$_bold" "$*" "$_off"; }
 ok() { printf '%sOK: %s%s\n' "$_green" "$*" "$_off"; }
@@ -57,6 +58,7 @@ _on_exit() {
   local rc=$?
   cleanup || true
   if [ -n "$_env_tmp" ]; then rm -f "$_env_tmp"; fi
+  if [ -n "$_cosign" ]; then docker rm -f "$_cosign" >/dev/null 2>&1 || true; fi
   if [ "$rc" -ne 0 ] && [ -z "$_failed" ]; then
     printf '%sFAILED: %s stopped (exit %s); the error is above%s\n' "$_red" "$ME" "$rc" "$_off" >&2
   fi
@@ -220,22 +222,44 @@ digest_of() { # digest_of <compose.yml>: the digest its loam service's image is 
 COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d
 SUMS=(shasum -a 256) # macOS has no sha256sum; a Linux without perl's shasum has coreutils' sha256sum, which reads the same
 command -v shasum >/dev/null || SUMS=(sha256sum)
+bounded() { # bounded <seconds> <command>...: the command, ended (TERM) once it has run that long; its status. In the
+  # background and watched, as macOS has no timeout: no download or check of a release waits for ever
+  local pid ticks=0
+  "${@:2}" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$ticks" -ge $(($1 * 5)) ]; then
+      kill "$pid" 2>/dev/null || true
+      echo "  $2 $3 took more than $1 s; stopped." >&2
+      break
+    fi
+    sleep 0.2
+    ticks=$((ticks + 1))
+  done
+  wait "$pid"
+}
 signed() { # signed <version> <folder>: that release's SHA256SUMS into <folder>, once cosign found it signed by
   # github.com/$REPO's .github/workflows/release.yml at the tag <version> (a contract tests/test_install.py pins)
-  local id rc=0
+  local rc=0
   { "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS" "https://github.com/$REPO/releases/download/$1/SHA256SUMS" &&
     "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS.sigstore.json" "https://github.com/$REPO/releases/download/$1/SHA256SUMS.sigstore.json"; } ||
     fail "couldn't download loam $1's signed sums (SHA256SUMS and SHA256SUMS.sigstore.json) from https://github.com/$REPO/releases (error above): a release from before they were signed has none. Nothing was changed"
   chmod 644 "$2/SHA256SUMS" "$2/SHA256SUMS.sigstore.json" # readable by cosign's own user in its container
-  # Copied in, not mounted: a bind mount fails where Docker doesn't share the folder, or SELinux labels it; a copy doesn't
-  id=$(docker create "$COSIGN" verify-blob --bundle /home/nonroot/SHA256SUMS.sigstore.json \
+  if ! docker image inspect "$COSIGN" >/dev/null 2>&1; then
+    bounded 600 docker pull -q "$COSIGN" >/dev/null ||
+      fail "couldn't pull cosign ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  fi
+  # Copied in, not mounted: a bind mount fails where Docker doesn't share the folder, or SELinux labels it; a copy
+  # doesn't. --rm, and _cosign for the EXIT trap: no container left behind by Ctrl-C, nor once it ran
+  _cosign=$(docker create --rm --pull never "$COSIGN" verify-blob --bundle /home/nonroot/SHA256SUMS.sigstore.json \
     --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$1" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com /home/nonroot/SHA256SUMS) ||
-    fail "couldn't get cosign ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
-  { docker cp "$2/SHA256SUMS" "$id:/home/nonroot/SHA256SUMS" >/dev/null &&
-    docker cp "$2/SHA256SUMS.sigstore.json" "$id:/home/nonroot/SHA256SUMS.sigstore.json" >/dev/null &&
-    docker start -a "$id"; } || rc=$?
-  docker rm -f "$id" >/dev/null 2>&1 || true
+    fail "couldn't make cosign's container ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  { docker cp "$2/SHA256SUMS" "$_cosign:/home/nonroot/SHA256SUMS" >/dev/null &&
+    docker cp "$2/SHA256SUMS.sigstore.json" "$_cosign:/home/nonroot/SHA256SUMS.sigstore.json" >/dev/null &&
+    bounded 120 docker start -a "$_cosign"; } || rc=$?
+  docker rm -f "$_cosign" >/dev/null 2>&1 || true
+  _cosign=""
   [ "$rc" = 0 ] ||
     fail "loam $1's SHA256SUMS isn't signed by github.com/$REPO's release workflow at $1, or the signature couldn't be checked (error above; Sigstore out of reach?), so nothing of it is used. Nothing was changed"
   echo "  loam $1 is signed by github.com/$REPO's release workflow at its tag; each download must match its SHA256SUMS."

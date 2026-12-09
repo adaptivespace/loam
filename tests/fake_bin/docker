@@ -133,17 +133,29 @@ case $cmd in
     fi
     ;;
 esac
-# cosign in a container of its image by digest (install/'s signed): create keeps its arguments (cosign-pull-fails: its
-# image can't be pulled), cp puts a file of the host into it, start -a runs verify-blob, rm -f removes it. A bundle, as
-# tests/test_install.py signs a release, is three lines: the certificate's identity, its issuer, and the sha256 of the
-# blob it signs. sigstore-down: Sigstore's trust root is out of reach.
-if [ "$cmd" = create ] && [[ ${1:-} == ghcr.io/sigstore/cosign/cosign:*@sha256:* ]]; then
-  [ ! -e "$root/cosign-pull-fails" ] || { echo "Error response from daemon: Get \"https://ghcr.io/v2/\": dial tcp: lookup ghcr.io: no such host" >&2; exit 1; }
-  id=cosign-$RANDOM
-  mkdir -p "$root/cosign/$id"
-  printf '%s\n' "${@:2}" >"$root/cosign/$id/args"
-  echo "$id"
-  exit 0
+# cosign in a container of its image by digest (install/'s signed). Its image is here once pulled (cosign-pulled), which
+# fails while cosign-pull-fails is there; create (--rm --pull never) needs it here, and keeps its arguments; cp puts a
+# file of the host into it, start -a runs verify-blob, rm -f removes it. A bundle, as tests/test_install.py signs a
+# release, is three lines: the certificate's identity, its issuer, and the sha256 of the blob it signs. sigstore-down:
+# Sigstore's trust root is out of reach.
+if [[ " $* " == *" ghcr.io/sigstore/cosign/cosign:"*@sha256:* ]]; then
+  case $cmd in
+    image) [ -e "$root/cosign-pulled" ] || { echo "Error: No such image: ${!#}" >&2; exit 1; }; exit 0 ;;
+    pull)
+      [ ! -e "$root/cosign-pull-fails" ] || { echo "Error response from daemon: Get \"https://ghcr.io/v2/\": dial tcp: lookup ghcr.io: no such host" >&2; exit 1; }
+      touch "$root/cosign-pulled"
+      exit 0
+      ;;
+    create)
+      [[ " $* " == *" --pull never "* && -e "$root/cosign-pulled" ]] || { echo "fake docker: create of cosign that would pull it" >&2; exit 1; }
+      while [[ $1 != ghcr.io/sigstore/cosign/cosign:* ]]; do shift; done
+      id=cosign-$RANDOM
+      mkdir -p "$root/cosign/$id"
+      printf '%s\n' "${@:2}" >"$root/cosign/$id/args"
+      echo "$id"
+      exit 0
+      ;;
+  esac
 fi
 if [ "$cmd" = cp ] && [[ ${2:-} == cosign-*:/* ]]; then exec cp "$1" "$root/cosign/${2%%:*}/${2##*/}"; fi
 if [ "$cmd" = rm ] && [[ ${!#} == cosign-* ]]; then rm -rf "$root/cosign/${!#}" && exit 0; fi

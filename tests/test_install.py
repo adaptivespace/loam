@@ -371,9 +371,11 @@ def test_a_fresh_install_with_flags_writes_its_folder_and_env_before_loam_first_
 
     calls = host.docker_calls()
     assert f"docker pull {pinned(FIRST)}\n" in calls  # by the digest its compose.yml pins, once cosign checked the sums
-    assert calls.index(" create ghcr.io/sigstore/cosign/cosign:") < calls.index(" pull ") and not any((host.tmp / "cosign").iterdir())
+    assert calls.index(" pull -q ghcr.io/sigstore/cosign/cosign:") < calls.index(" create --rm --pull never ghcr.io/sigstore/cosign/cosign:")
+    assert calls.index(" create --rm --pull never ghcr.io/sigstore/cosign/cosign:") < calls.index(f" pull {IMAGE}")
+    assert not any((host.tmp / "cosign").iterdir())  # its container removed
     assert "docker compose --profile core up -d\n" in calls and "build" not in calls and "--profile runners" not in calls
-    assert calls.index(" pull ") < calls.index(" up -d")
+    assert calls.index(f" pull {IMAGE}") < calls.index(" up -d")
     assert host.state() == "running" and host.volumes() == ["loam_loam_data"]
     assert "docker exec loam loam setup-link\n" in calls and calls.index(" up -d") < calls.index("setup-link")
     assert [m[0] for m in LINK.findall(result.stdout)] == [url]  # the link for the browser, from the container
@@ -592,7 +594,7 @@ def test_behind_a_proxy_of_yours_it_writes_the_address_before_the_first_start_an
     assert (env["LOAM_PUBLIC_URL"], env["LOAM_HTTPS"], env["LOAM_TRUSTED_PROXY"]) == (PROXIED, "off", "traefik.edge")
     assert override.read_text() == TRAEFIK and not (host.loam / "loam-root.crt").exists()
     calls = host.docker_calls()
-    assert calls.index(" pull ") < calls.index(" up -d")  # .env written before it
+    assert calls.index(f" pull {IMAGE}") < calls.index(" up -d")  # .env written before it
     assert f"  Ports {host.port} are free.\n" in result.stdout  # loam's own port only: no 80 and 443
     assert "(https: off, through your proxy traefik.edge)" in result.stdout
     assert [m[0] for m in LINK.findall(result.stdout)] == [PROXIED]
@@ -811,7 +813,8 @@ def test_with_internal_it_waits_30_s_at_most_for_loams_root(host, orchestrated, 
     sleep.chmod(0o755)
     result = host.install("--address", "loam.local", "--agents", "claude-code")
     assert_ok(result, f"loam {FIRST} runs at https://loam.local, installed in {host.loam}")
-    assert slept.read_text().split() == ["2"] * 15 + ["3"]  # and the orchestrator's 3 s, after it
+    waits = lambda: [s for s in slept.read_text().split() if s != "0.2"]  # bounded's, watching cosign, apart
+    assert waits() == ["2"] * 15 + ["3"]  # and the orchestrator's 3 s, after it
     assert ("  loam's certificate authority has no root it can read yet, after 30s: Caddy makes it as it starts (docker"
             " logs loam says why it didn't). Run this again in a minute to export it.") in result.stdout
     assert not list(host.loam.glob("*.crt")) and not list(host.loam.glob(".loam-*")) and host.state() == "running"
@@ -821,7 +824,7 @@ def test_with_internal_it_waits_30_s_at_most_for_loams_root(host, orchestrated, 
     sleep.write_text(f'#!/bin/sh\necho "$1" >>"{slept}"\nprintf "%s" "{pem.decode()}" >"{made}"\n')  # Caddy's, meanwhile
     result = host.install()
     assert_ok(result)
-    assert slept.read_text().split() == ["2", "3"] and (host.loam / "loam-root.crt").read_bytes() == pem
+    assert waits() == ["2", "3"] and (host.loam / "loam-root.crt").read_bytes() == pem
 
 
 def test_agents_build_the_runner_here_and_need_docker_engine_26(host, orchestrated):
@@ -1013,7 +1016,7 @@ def test_install_refuses_a_port_in_use(host):
 @pytest.mark.parametrize("break_it, reason", [
     ("sigstore-down", "loam {v}'s SHA256SUMS isn't signed by github.com/example/loam's release workflow at {v}, or the"
                       " signature couldn't be checked (error above; Sigstore out of reach?)"),
-    ("cosign-pull-fails", "couldn't get cosign (ghcr.io/sigstore/cosign/cosign:"),
+    ("cosign-pull-fails", "couldn't pull cosign (ghcr.io/sigstore/cosign/cosign:"),
     ("another-tag", "loam {v}'s SHA256SUMS isn't signed by github.com/example/loam's release workflow at {v}"),
     ("another-repository", "loam {v}'s SHA256SUMS isn't signed by github.com/example/loam's release workflow at {v}"),
     ("changed", "compose.yml isn't the one loam's signed SHA256SUMS lists: a download cut short, or a file changed since the release"),
@@ -1042,7 +1045,7 @@ def test_install_uses_nothing_of_a_release_it_cant_verify(host, break_it, reason
             host.sign(v)
     result = host.install()
     assert_failed(result, reason.format(v=v))
-    assert not host.loam.exists() and " pull " not in host.docker_calls() and host.state() == "missing"
+    assert not host.loam.exists() and f" pull {IMAGE}" not in host.docker_calls() and host.state() == "missing"
     assert not any((host.tmp / "cosign").glob("*")) and "Nothing was changed" in result.stderr
 
 
@@ -1393,21 +1396,44 @@ def test_a_backup_folder_with_a_colon_is_refused_as_compose_couldnt_mount_it(hos
     assert not host.loam.exists()
 
 
-@pytest.mark.parametrize("break_it", ["sigstore-down", "actions.txt", "runner.tar.gz"])
-def test_update_uses_nothing_of_a_release_it_cant_verify(host, break_it):
+NOT_SIGNED = f"loam {NEXT}'s SHA256SUMS isn't signed by github.com/{OWNER_REPO}'s release workflow at {NEXT}"
+
+
+@pytest.mark.parametrize("break_it, reason", [
+    ("sigstore-down", NOT_SIGNED),
+    ("another-tag", NOT_SIGNED),
+    ("another-repository", NOT_SIGNED),
+    ("cosign-pull-fails", "couldn't pull cosign (ghcr.io/sigstore/cosign/cosign:"),
+    ("actions.txt", "actions.txt isn't the one loam's signed SHA256SUMS lists"),
+    ("runner.tar.gz", "runner.tar.gz isn't the one loam's signed SHA256SUMS lists"),
+    ("unpinned", f"loam {NEXT}'s compose.yml names no image of loam's by its digest"),
+])
+def test_update_uses_nothing_of_a_release_it_cant_verify(host, break_it, reason):
     """update.sh checks the signature before it reads anything of the release, its steps included, and each download
-    against the signed sums: what fails leaves the install as it was, without a pull."""
+    against the signed sums: what fails leaves the install as it was, without a pull of loam."""
     assert_ok(host.install())
     folder = publish_next(host, f"{NEXT}\nSet A.\n")
     env = (host.loam / ".env").read_bytes()
-    if break_it == "sigstore-down":
-        (host.tmp / "sigstore-down").touch()
-    else:
-        (folder / break_it).write_bytes((folder / break_it).read_bytes() + b"\n")
+    match break_it:
+        case "sigstore-down":
+            (host.tmp / "sigstore-down").touch()
+        case "cosign-pull-fails":  # gone since the install, and out of reach now
+            (host.tmp / "cosign-pulled").unlink()
+            (host.tmp / "cosign-pull-fails").touch()
+        case "another-tag":  # this workflow's real signature of the sums, made for another release
+            host.sign(NEXT, identity=signer(FIRST))
+        case "another-repository":  # a fork's release workflow, signing these very sums
+            host.sign(NEXT, identity=signer(NEXT, repo="someone/loam"))
+        case "unpinned":  # signed, but naming its image by tag only, as 2026.12.0's compose.yml does
+            (folder / "compose.yml").write_text((folder / "compose.yml").read_text().replace(f"@{digest(NEXT)}", ""))
+            host.sign(NEXT)
+        case _:
+            (folder / break_it).write_bytes((folder / break_it).read_bytes() + b"\n")
     result = host.run(host.loam / "update.sh", "--steps-done")
-    assert_failed(result, f"{break_it} isn't the one loam's signed SHA256SUMS lists" if "." in break_it else
-                  f"loam {NEXT}'s SHA256SUMS isn't signed by github.com/{OWNER_REPO}'s release workflow at {NEXT}")
-    assert ("Set A." in result.stdout) == (break_it == "runner.tar.gz")  # steps only from an actions.txt that's verified
+    assert_failed(result, reason)
+    # steps only from an actions.txt that's verified
+    assert ("Set A." in result.stdout) == (break_it in ("runner.tar.gz", "unpinned")), result.stdout
+    assert not any((host.tmp / "cosign").glob("*"))  # no cosign container left
     assert (host.loam / ".env").read_bytes() == env and not list(host.loam.glob(".loam-*"))
     assert f" pull {IMAGE}:{NEXT}" not in host.docker_calls() and host.dotenv()["LOAM_VERSION"] == FIRST
 
@@ -1653,6 +1679,40 @@ def test_env_set_leaves_env_as_it_was_when_it_cant_write_the_new_one(tmp_path, n
     quoted = subprocess.run(["bash", "-c", 'set -euo pipefail; eval "$1"; cd "$2"; env_set LOAM_X "it\'s"', "env_set", block, str(tmp_path)],
                             capture_output=True, text=True, timeout=30)
     assert quoted.returncode != 0 and "LOAM_X can't hold a ' or a line break; .env is unchanged" in quoted.stderr
+
+
+def test_sums_are_checked_with_sha256sum_where_there_is_no_shasum(tmp_path):
+    """A Linux without perl's shasum: the shared block takes coreutils' sha256sum, which reads SHA256SUMS the same."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for tool in ("sha256sum", "awk", "basename"):  # what the block and summed need, and no shasum
+        (tools / tool).symlink_to(shutil.which(tool))
+    (tmp_path / "compose.yml").write_text("services: {}\n")
+    sums = hashlib.sha256((tmp_path / 'compose.yml').read_bytes()).hexdigest() + '  compose.yml\n'
+    (tmp_path / "SHA256SUMS").write_text(sums)
+    block = shared((INSTALL / "install.sh").read_text())
+    run = lambda: subprocess.run([shutil.which("bash"), "-c", 'set -euo pipefail; eval "$1"; echo "${SUMS[*]}"; summed "$2" compose.yml',
+                                  "summed", block, str(tmp_path)], env={"PATH": str(tools)}, capture_output=True, text=True, timeout=30)
+    ok = run()
+    assert ok.returncode == 0 and ok.stdout == "sha256sum\n", ok.stderr
+    (tmp_path / "compose.yml").write_text("services: {changed: true}\n")
+    changed = run()
+    assert changed.returncode != 0 and "compose.yml isn't the one loam's signed SHA256SUMS lists" in changed.stderr
+
+
+def test_bounded_stops_a_command_that_runs_too_long(tmp_path):
+    """No timeout on macOS: bounded watches the command in the background, and ends it (TERM) once its time is up, as
+    signed does with cosign's pull and its check."""
+    block = shared((INSTALL / "update.sh").read_text())
+    run = lambda *args: subprocess.run(["bash", "-c", 'set -euo pipefail; eval "$1"; shift; bounded "$@" && echo done', "bounded", block, *args],
+                                       capture_output=True, text=True, timeout=30)
+    started = time.monotonic()
+    slow = run("1", "sleep", "20")
+    assert slow.returncode != 0 and "sleep 20 took more than 1 s; stopped." in slow.stderr and time.monotonic() - started < 10
+    quick = run("5", "true")
+    assert quick.returncode == 0 and quick.stdout == "done\n"
+    failing = run("5", "false")
+    assert failing.returncode != 0 and failing.stdout == ""
 
 
 def test_the_scripts_share_their_helpers_word_for_word_and_follow_the_rules(host):
