@@ -58,25 +58,27 @@ A step's file keeps its name once it's merged: renamed, it would be a new step o
 its release shipped; a later change to it ships with no release.
 
 Nothing is needed at release time. The release job checks out every tag, and `scripts/release.py actions` gives each
-step to the first release whose tag has its file: in that tag's tree, and not in the tree of the version before. It
+step to the first release whose tag has its file: in that tag's tree, and in no earlier version's. It
 writes the Release's `actions.txt`, which holds the steps of every release up to this one, so one download says what
 an update across skipped releases needs:
 
 ```text
+2026.12.3
+…
+
 2026.12.1
 If Cloudflare sits in front of a reverse proxy of yours …
-
-2026.11.3
-…
 ```
 
 A block per release with steps, newest first, separated by one empty line: the version, then a step a line. A release
-without steps has no block, and one from before `actions.txt` (`2026.12.0`) has no such asset. This release's own steps
-are also the top of its notes, under **Action needed**.
+without steps has no block, so a release with none at all ships an empty `actions.txt`; only `2026.12.0`, from before
+it, has no such asset. A step is never a line that is a version, which would read as the next block's. This release's
+own steps are also the top of its notes, under **Action needed**.
 
 `update.sh` reads the `actions.txt` of the release it moves to, shows the steps of every release after the one installed
 up to it, the oldest first, and asks whether they're done before it changes anything. Without a terminal it stops,
-unless `--steps-done` says they are.
+unless `--steps-done` says they are. An install of `2026.12.0` runs the `update.sh` it had at its first update, which
+doesn't show them: hence "from 2026.12.1 on" in the notes.
 
 ## Checking a release
 

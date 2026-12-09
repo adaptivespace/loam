@@ -66,7 +66,7 @@ need a step no script can take (#36: `,cloudflare` at the end of `LOAM_TRUSTED_P
 miss. Facing: no manual work at release time, and an update across skipped releases that still shows every step. We
 decided for a file per step in `install/actions/`, one line, added by the pull request that needs it; the release job
 checks out every tag and `scripts/release.py actions` gives each file to the first release whose tag has it (in its
-tree, not in the version before's), then writes the asset `actions.txt` with the steps of every release up to this
+tree, in no earlier version's), then writes the asset `actions.txt` with the steps of every release up to this
 one, newest first, a block each (its version, then a step a line), and this release's at the top of its notes under
 **Action needed**. `update.sh` (ADR 0048) reads the target's `actions.txt` before it changes anything, shows the steps
 of the releases after the installed one, and asks; without a terminal it stops unless `--steps-done` is given.
@@ -74,5 +74,6 @@ Settings → About is to read the same asset (#43). Neglected: one file of steps
 step at release time, and the version isn't known while the pull request is open); the release notes alone (a script
 can't read them, and skipped releases' notes go unseen); `git log` between tags per file (the tags' trees say the same
 with nothing to parse). Accepted: a step's file keeps its name once merged (renamed, it would show again), and its
-text is its release's; an install of `2026.12.0` sees its first update's steps only in the notes, as it runs the
-`update.sh` it had; the steps are plain text from the release, trusted as its scripts are.
+text is its release's; an install of `2026.12.0` sees its first update's steps only in the notes (or the target's
+`actions.txt`), as it runs the `update.sh` it had, and the notes say so; after a rollback to it, `,cloudflare` comes
+off `LOAM_TRUSTED_PROXY` until the next update, as `2026.12.0` can't read it; the steps are plain text from the release, trusted as its scripts are.

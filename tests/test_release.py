@@ -90,6 +90,8 @@ def test_every_step_is_one_line_of_plain_text():
     for wrong in ("", "\n", "Two\nlines\n", "A tab\there"):
         with pytest.raises(ValueError, match="must be one line of plain text"):
             release.step("x.txt", wrong)
+    with pytest.raises(ValueError, match="x.txt is a version, not a step"):  # update.sh and loam would read a block
+        release.step("x.txt", "2026.12.1\n")
 
 
 def test_actions_gives_each_step_to_the_first_release_whose_tag_has_it(tmp_path, monkeypatch, capsys):
@@ -115,7 +117,7 @@ def test_actions_gives_each_step_to_the_first_release_whose_tag_has_it(tmp_path,
     commit("not-a-version", **{"c.txt": "Set C.\n"})
     commit("2026.12.0", **{"b.txt": None})  # gone later: its release still has it
     commit("2026.12.1", **{"d.txt": "Set D.\n"})
-    commit("2026.12.2")
+    commit("2026.12.2", **{"b.txt": "Set B again.\n"})  # back after it was gone: its first release keeps it
 
     for tag in ("2026.12.2", "2026.12.1"):
         assert release.actions(tmp_path, tag) == (
@@ -126,8 +128,9 @@ def test_actions_gives_each_step_to_the_first_release_whose_tag_has_it(tmp_path,
     assert release.main(["actions", "2026.11.1", str(tmp_path / "assets")]) == 0
     assert (tmp_path / "assets" / "actions.txt").read_text() == release.actions(tmp_path, "2026.11.1")[0]
     assert capsys.readouterr().out == ("**Action needed** before you update to loam 2026.11.1 (update.sh shows these and"
-                                       " asks):\n\n- Set A.\n- Set B.\n\n")
+                                       " asks, from 2026.12.1 on):\n\n- Set A.\n- Set B.\n\n")
     assert release.main(["actions", "2026.11.2", str(tmp_path / "assets")]) == 0 and capsys.readouterr().out == ""
+    assert release.actions(tmp_path, "2026.12.2")[1] == []
     with pytest.raises(ValueError, match="this checkout has no tag 2026.12.3"):
         release.actions(tmp_path, "2026.12.3")
     commit("2026.12.3", **{"e.txt": "Two\nlines\n"})

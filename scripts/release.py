@@ -18,8 +18,8 @@ Usage:
 
 actions.txt (update.sh prints it; loam reads it too, #43): a block per release that has steps, newest first, blocks
 separated by one empty line. A block's first line is the version, each line after it one step. A step is a file of
-install/actions/, one line of plain text, and belongs to the first release whose tag has it: in the tag's tree, not in
-the tree of the version before.
+install/actions/, one line of plain text that isn't a version, and belongs to the first release whose tag has it: in
+the tag's tree, and in no earlier version's.
 """
 
 import re
@@ -80,6 +80,8 @@ def step(name: str, text: str) -> str:
     line = text.strip()
     if not line or not line.isprintable():
         raise ValueError(f"{name} must be one line of plain text: the step, as update.sh prints it")
+    if VERSION.fullmatch(line):  # read as the next block's version; in a tag, it would break every later actions.txt
+        raise ValueError(f"{name} is a version, not a step")
     return line
 
 
@@ -91,17 +93,17 @@ def steps_at(repo: Path, tag: str) -> dict[str, str]:
 
 def actions(repo: Path, tag: str) -> tuple[str, list[str]]:
     """actions.txt of the release `tag`, and its own steps. A release's steps are the files of install/actions/ its tag
-    has and the version before it hadn't, in the order of their names, as its tag has them."""
+    has and no version before it had, in the order of their names, as its tag has them."""
     upto = version(tag)
     tags = sorted((t for t in git(repo, "tag", "--list").split() if VERSION.fullmatch(t) and version(t) <= upto), key=version)
     if not tags or tags[-1] != tag:
         raise ValueError(f"this checkout has no tag {tag}")
-    blocks, before = {}, {}
+    blocks, seen = {}, set()
     for t in tags:
         now = steps_at(repo, t)
-        if new := [now[p] for p in sorted(now.keys() - before.keys())]:
+        if new := [now[p] for p in sorted(now.keys() - seen)]:
             blocks[t] = new
-        before = now
+        seen |= now.keys()
     text = "\n\n".join("\n".join([t, *blocks[t]]) for t in reversed(blocks))
     return text + "\n" if text else "", blocks.get(tag, [])
 
@@ -110,8 +112,7 @@ def main(argv: list[str]) -> int:
     try:
         match argv:
             case ["next"]:
-                tags = subprocess.run(["git", "-C", str(ROOT), "tag", "--list"], capture_output=True, text=True, check=True)
-                print(following(tags.stdout.split(), datetime.now(UTC)))
+                print(following(git(ROOT, "tag", "--list").split(), datetime.now(UTC)))
             case ["check", tag, owner, *out] if len(out) <= 1:
                 version(tag)
                 name = image(owner)
@@ -124,13 +125,16 @@ def main(argv: list[str]) -> int:
                 Path(out).mkdir(parents=True, exist_ok=True)
                 (Path(out) / "actions.txt").write_text(text)
                 if own:  # the top of the Release's notes
-                    print(f"**Action needed** before you update to loam {tag} (update.sh shows these and asks):\n")
+                    print(f"**Action needed** before you update to loam {tag} (update.sh shows these and asks, from"
+                          " 2026.12.1 on):\n")
                     print("".join(f"- {s}\n" for s in own))
             case _:
                 print(__doc__.split("Usage:\n", 1)[1], file=sys.stderr)
                 return 2
     except (ValueError, subprocess.CalledProcessError) as e:
-        print(f"release: {e}", getattr(e, "stderr", "") or "", file=sys.stderr)  # git's own words, when it failed
+        print(f"release: {e}", file=sys.stderr)
+        if isinstance(e, subprocess.CalledProcessError):
+            print(e.stderr, end="", file=sys.stderr)  # git's own words
         return 1
     return 0
 

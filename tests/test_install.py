@@ -102,6 +102,7 @@ class Host:
                        env={**os.environ, "GITHUB_REPOSITORY": OWNER_REPO, "TAG": version, "dir": str(folder)})
         text = release_compose((ROOT / "compose.yml").read_text(), version)
         (folder / "compose.yml").write_text(text.replace('"127.0.0.1:8484:8484"', f'"127.0.0.1:{self.port}:8484"'))
+        (folder / "actions.txt").write_text("")  # as scripts/release.py writes it for a release without steps
         if latest:
             (folder.parent / "latest").write_text(version + "\n")
         return folder
@@ -161,7 +162,7 @@ def test_the_release_workflow_publishes_what_the_scripts_download():
         fetched = re.search(r"^for asset in ([^;]*); do", (INSTALL / script).read_text(), re.M)[1].split()
         assert fetched == [*FILES, "runner.tar.gz"] and set(fetched) < set(assets)
     assert "install.sh" in assets and "actions.txt" in assets  # update.sh's steps (scripts/release.py writes it)
-    assert '/releases/download/$target/actions.txt")' in (INSTALL / "update.sh").read_text()
+    assert '-o "$stage/actions.txt" "https://github.com/$REPO/releases/download/$target/actions.txt" ||' in (INSTALL / "update.sh").read_text()
 
 
 @pytest.fixture
@@ -983,7 +984,7 @@ def test_update_backs_up_moves_to_the_newest_release_and_rebuilds_the_runner(hos
     release = publish_next(host)
 
     result = host.run(host.loam / "update.sh")
-    assert f"loam {NEXT} ships no actions.txt: no steps from you." in result.stdout  # a release from before it
+    assert "steps from you" not in result.stdout  # its actions.txt is empty
     backups = list((host.tmp / "backups").glob(f"loam-*-before-{NEXT}.db"))
     assert len(backups) == 1 and titles(backups[0]) == {"Before"}
     assert_ok(result, f"loam runs {NEXT}, updated from {FIRST}; the database from before is {backups[0]}")
@@ -1027,7 +1028,7 @@ def test_update_shows_the_steps_of_every_release_since_the_installed_one_and_ask
     assert_failed(result, f"the update to loam {later} needs the steps above from you: do them, then run update.sh again"
                           " with --steps-done. Nothing was changed")
     code, out = in_terminal(host, "update.sh", "n\n")
-    assert code == 1 and "Are they done? [y/N]" in out and "FAILED: not updated: do the steps above" in out, out
+    assert code == 1 and "Done, or not needed for you? [y/N]" in out and "FAILED: not updated: do the steps above" in out, out
     assert host.downloads()[-1] == f"https://github.com/{OWNER_REPO}/releases/download/{later}/actions.txt"  # nothing after it
     assert (host.loam / ".env").read_bytes() == env and not list(host.loam.glob(".loam-*")) and f" pull {IMAGE}:{later}" not in host.docker_calls()
 
@@ -1041,6 +1042,16 @@ def test_update_shows_the_steps_of_every_release_since_the_installed_one_and_ask
     host.publish("2026.12.1").joinpath("actions.txt").write_text("Set D.\n")
     assert_failed(host.run(host.loam / "update.sh", "--steps-done"),
                   "loam 2026.12.1's actions.txt has 'Set D.' where a version should be. Nothing was changed")
+    host.publish("2026.12.2").joinpath("actions.txt").write_text("2026.12.2\nSet E.\n2026.12.1\nSet D.\n")
+    assert_failed(host.run(host.loam / "update.sh", "--steps-done"), "loam 2026.12.2's actions.txt has a version where a"
+                                                                      " step should be (a blank line missing?). Nothing was changed")
+    host.publish("2026.12.3").joinpath("actions.txt").write_text("2026.12.3\nSet \033[2Jit.\n")
+    escaped = host.run(host.loam / "update.sh", "--steps-done")
+    assert_failed(escaped, "loam 2026.12.3's actions.txt isn't plain text. Nothing was changed")
+    assert "\033" not in escaped.stdout + escaped.stderr
+    (host.release("2026.12.3") / "actions.txt").unlink()  # every release from 2026.12.1 on has one: a download like any
+    assert_failed(host.run(host.loam / "update.sh", "--steps-done"), "couldn't download actions.txt of loam 2026.12.3")
+    assert host.dotenv()["LOAM_VERSION"] == later
 
 
 def test_update_stops_at_a_backup_that_didnt_arrive_whole(host):
@@ -1245,7 +1256,7 @@ def test_update_refuses_an_older_release_and_changes_nothing_when_a_download_fai
     assert_ok(host.install(version=NEXT))
     env = (host.loam / ".env").read_bytes()
     assert_failed(host.run(host.loam / "update.sh", "--version", FIRST), f"loam {NEXT} is installed, and {FIRST} is older")
-    assert_failed(host.run(host.loam / "update.sh", "--version", "2026.11.2"), "couldn't download compose.yml of loam 2026.11.2")
+    assert_failed(host.run(host.loam / "update.sh", "--version", "2026.11.2"), "couldn't download actions.txt of loam 2026.11.2")
     (host.tmp / "pull-fails").touch()
     host.publish("2026.12.0")
     assert_failed(host.run(host.loam / "update.sh"), f"couldn't pull {IMAGE}:2026.12.0 (error above). Nothing was changed")
