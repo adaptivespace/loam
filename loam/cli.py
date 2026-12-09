@@ -9,7 +9,8 @@ ChatGPT subscription and `loam openai-models` for the models it offers (docs/OPE
 and `loam granola-login` to connect Granola (docs/OPERATIONS.md O), `loam outlook-mail-login` to sign an Outlook.com account in
 (docs/OPERATIONS.md I8), `loam skill-import | skills | skills-check` for your skill library (docs/OPERATIONS.md P), and `loam integration
 add-mattermost` for an agent's own Mattermost account (docs/OPERATIONS.md Q), and `loam snipd-login` and `loam snipd-check` for scripts/snipd-login.sh and
-scripts/snipd-check.sh (docs/OPERATIONS.md J12), and `loam github act-check` for scripts/github-act-check.sh (docs/OPERATIONS.md R5)."""
+scripts/snipd-check.sh (docs/OPERATIONS.md J12), `loam github act-check` for scripts/github-act-check.sh (docs/OPERATIONS.md R5),
+and `loam update-take | update-status <text>` for the host's update watcher (ADR 0070)."""
 
 import argparse
 import csv
@@ -37,7 +38,7 @@ import pyotp
 import segno
 from cryptography.fernet import Fernet
 
-from loam import agents, attachments, auth, briefing, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, runs, search, secrets, skills, tokens
+from loam import agents, attachments, auth, briefing, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, releases, runs, search, secrets, skills, tokens
 from loam.backups import backup, database_file  # `loam backup`'s copy, loam's scheduled backups' too
 from loam.config import Settings
 from loam.errors import NotFound
@@ -242,6 +243,19 @@ def _cmd_unlock(conn: sqlite3.Connection, settings: Settings, args: argparse.Nam
 
 def _cmd_backup(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
     print(f"Backed up to {backup(conn, args.path)} (integrity_check: ok).")
+    return 0
+
+
+def _cmd_update_take(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
+    """The host's watcher, every 5 minutes (ADR 0070): the heartbeat touched, and the update About's button asked for
+    taken, printed as one line `YYYY.MM.N`, or nothing when none waits. Exit 0 either way."""
+    if asked := releases.take(conn, settings, datetime.now(UTC)):
+        print(asked)
+    return 0
+
+
+def _cmd_update_status(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
+    releases.set_status(conn, args.path, datetime.now(UTC))
     return 0
 
 
@@ -2178,6 +2192,9 @@ COMMANDS = {
     "backup": (_cmd_backup, "copy the database to PATH and check the copy (safe while loam runs)"),
     "restore": (_cmd_restore, "replace the data with the backup at PATH (restart loam afterwards); --offline only with loam stopped. Exit"
                 " 3: the backup was refused (not loam's, damaged, or from a newer loam), nothing changed; 1: the restore failed"),
+    "update-take": (_cmd_update_take, "the host's update watcher looked (ADR 0070): take the update About's button asked for and"
+                                      " print its version, YYYY.MM.N, or nothing when none waits"),
+    "update-status": (_cmd_update_status, "show TEXT in Settings → About as the update's status, in place of the one before"),
     "export": (_cmd_export, "print goals, occurrences, tags, comments and attachments (not their content) as JSON"),
     "attachments-check": (_cmd_attachments_check, "list each attachment whose file is missing or doesn't match its sha256"),
     "attachment-put": (_cmd_attachment_put, "put back attachment ID's file from stdin, if its sha256 matches"),
@@ -2220,7 +2237,7 @@ COMMANDS = {
 PATHS = {"backup": "where to write the copy, e.g. /data/backup/loam.db", "restore": "a file made by `loam backup` (with --offline,"
          " - reads it from stdin)",
          "run-now": "the agent's id, as `loam agents` lists it", "runs": "the agent's id, as `loam agents` lists it",
-         "attachment-put": "the attachment's id",
+         "attachment-put": "the attachment's id", "update-status": "one line of plain text, e.g. 'Backing up loam'",
          "briefing-task": "the agent's name, e.g. assistant", "briefing-now": "the agent's name, e.g. assistant",
          "memory-review-task": "the agent's name, e.g. assistant",
          "main-address": "one of your own email addresses, e.g. you@example.org"}

@@ -32,10 +32,13 @@ test('offline, a reload opens loam’s own page from the cached build, and onlin
     const req = indexedDB.deleteDatabase('loam-offline');
     req.onsuccess = req.onerror = done;
   }));
+  // An update asked for in About a moment ago (ADR 0070): the cached page says what to do if loam doesn't come back.
+  await page.evaluate(() => localStorage.setItem('loam-update-asked', JSON.stringify({ version: '2026.12.1', at: Date.now() })));
   // Offline for the service worker's own requests too (playwright.config.ts): it falls back to its cache.
   await context.setOffline(true);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Can’t reach loam' })).toBeVisible();
+  await expect(page.locator('#update-running')).toContainText('~/loam/update.log');
   await expect(page.locator('.offline').filter({ hasText: 'Offline' })).toBeVisible();
   // The page is the cached one, with the nonce it was cached with (its CSP header's too: cspGuard sees no violation).
   expect(await page.locator('meta[name="csp-nonce"]').getAttribute('content')).toBe(nonceOf(index));
