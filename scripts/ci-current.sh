@@ -57,8 +57,9 @@ runtime=$(gh api "repos/{owner}/{repo}/actions/workflows/runtime-check.yml/runs?
   --jq '.workflow_runs[0] // empty | "\(.id) \(.status) \(.conclusion // "")"')
 if [ -n "$runtime" ]; then
   read -r rid rstatus rconclusion <<<"$runtime"
-  [ "$rstatus" = completed ] && [ "$rconclusion" = success ] ||
+  if [ "$rstatus" != completed ] || [ "$rconclusion" != success ]; then
     fail "runtime-check isn't green: run $rid for ${sha:0:7} is $rstatus${rconclusion:+, $rconclusion}; wait for it, or rerun its failed job if it flaked"
+  fi
 fi
 
 # Which commit of the base the run merged the branch into: its gate says so (the "Tested on" step), as no API does.
