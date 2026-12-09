@@ -46,6 +46,13 @@ TOKEN = re.compile(r"(?:loam|titan)orch_[A-Za-z0-9]{32}")  # loam.tokens.SHAPES[
 # The runner's container (ADR 0004; tests/test_orchestrator.py pins it). scripts/runner-check.sh starts its runner with spec too.
 RUNNER_IMAGE = "loam-agent-runner:local"
 RUNNER_LOAM_URL = "http://loam:8484"  # loam as a runner reaches it, on its runner network
+RUNNER_CPUS = 2  # at most: Docker refuses a limit above the host's CPUs, so a smaller host gets all of its own
+
+
+def runner_nano_cpus() -> int:
+    """The runner's CPU limit: RUNNER_CPUS, or the host's count when it has fewer. The orchestrator runs on the host whose
+    Docker starts the runner, with no CPU limit of its own, so its count is the host's."""
+    return min(RUNNER_CPUS, os.cpu_count() or 1) * 10**9
 NETWORKS = {"opencode": "loam-runners-openai", "codex": "loam-runners-openai", "claude-code": "loam-runners"}  # Codex shares OpenCode's (ADR 0051)
 NO_NETWORK = "no-network-for-this-runtime"  # an unknown runtime: the create fails, and the run ends failed
 LABEL = "loam.run"  # the run id, on its runner container
@@ -69,7 +76,7 @@ def spec(run_id: int, run_token: str, runtime: str) -> dict:
             "Binds": [],
             "Memory": 2147483648,
             "MemorySwap": 2147483648,
-            "NanoCpus": 2000000000,
+            "NanoCpus": runner_nano_cpus(),
             "PidsLimit": 512,
         },
     }

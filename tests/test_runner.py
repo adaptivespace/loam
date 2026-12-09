@@ -690,8 +690,16 @@ def test_the_runner_container_is_locked_down():
     tmp_mb = int(re.search(r"size=(\d+)m", host["Tmpfs"]["/tmp"])[1])
     assert 200 <= tasks_max and tmp_mb >= tasks_max + 512 and host["Memory"] >= (tmp_mb + 1024) * 1024**2
     assert not host["Privileged"] and host["Binds"] == [] and "Mounts" not in host and "CapAdd" not in host
-    assert host["Memory"] == host["MemorySwap"] == 2 * 1024**3 and host["NanoCpus"] == 2 * 10**9 and host["PidsLimit"] == 512
+    assert host["Memory"] == host["MemorySwap"] == 2 * 1024**3 and host["PidsLimit"] == 512
+    assert host["NanoCpus"] == min(2, os.cpu_count() or 1) * 10**9
     assert set(spec) == {"Image", "Env", "Labels", "HostConfig"} and spec["Labels"] == {"loam.run": "7"}  # no owner's name in it
+
+
+@pytest.mark.parametrize("cpus, nano", [(1, 10**9), (2, 2 * 10**9), (16, 2 * 10**9), (None, 10**9)])
+def test_the_runner_never_asks_for_more_cpus_than_the_host_has(monkeypatch, cpus, nano):
+    # Docker refuses a container whose limit is above the host's CPUs (400), so on a 1-vCPU host every run failed.
+    monkeypatch.setattr(orchestrator.os, "cpu_count", lambda: cpus)
+    assert orchestrator.spec(7, RUN_TOKEN, "codex")["HostConfig"]["NanoCpus"] == nano
 
 
 def an_opencode_bundle(url: str) -> dict:
