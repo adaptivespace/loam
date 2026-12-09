@@ -78,7 +78,7 @@ own steps are also the top of its notes, under **Action needed**.
 `update.sh` reads the `actions.txt` of the release it moves to, shows the steps of every release after the one installed
 up to it, the oldest first, and asks whether they're done before it changes anything. Without a terminal it stops,
 unless `--steps-done` says they are. An install of `2026.12.0` runs the `update.sh` it had at its first update, which
-doesn't show them: hence "from 2026.12.1 on" in the notes.
+doesn't show them: INSTALL.md says what it reads instead.
 
 ## Checking a release
 

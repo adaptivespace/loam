@@ -127,8 +127,7 @@ def test_actions_gives_each_step_to_the_first_release_whose_tag_has_it(tmp_path,
     monkeypatch.setattr(release, "ROOT", tmp_path)  # what release.yml runs: the asset, and the top of the notes
     assert release.main(["actions", "2026.11.1", str(tmp_path / "assets")]) == 0
     assert (tmp_path / "assets" / "actions.txt").read_text() == release.actions(tmp_path, "2026.11.1")[0]
-    assert capsys.readouterr().out == ("**Action needed** before you update to loam 2026.11.1 (update.sh shows these and"
-                                       " asks, from 2026.12.1 on):\n\n- Set A.\n- Set B.\n\n")
+    assert capsys.readouterr().out == "**Action needed** before you update to loam 2026.11.1:\n\n- Set A.\n- Set B.\n\n"
     assert release.main(["actions", "2026.11.2", str(tmp_path / "assets")]) == 0 and capsys.readouterr().out == ""
     assert release.actions(tmp_path, "2026.12.2")[1] == []
     with pytest.raises(ValueError, match="this checkout has no tag 2026.12.3"):

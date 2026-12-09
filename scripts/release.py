@@ -125,8 +125,7 @@ def main(argv: list[str]) -> int:
                 Path(out).mkdir(parents=True, exist_ok=True)
                 (Path(out) / "actions.txt").write_text(text)
                 if own:  # the top of the Release's notes
-                    print(f"**Action needed** before you update to loam {tag} (update.sh shows these and asks, from"
-                          " 2026.12.1 on):\n")
+                    print(f"**Action needed** before you update to loam {tag}:\n")
                     print("".join(f"- {s}\n" for s in own))
             case _:
                 print(__doc__.split("Usage:\n", 1)[1], file=sys.stderr)
