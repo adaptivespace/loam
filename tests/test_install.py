@@ -1245,6 +1245,52 @@ def test_restore_puts_back_a_backup_loam_took_with_the_attachments_beside_it(hos
                              " attachments-check in loam, exit 1)")
 
 
+def test_restore_reads_no_file_of_yours_into_loam_whatever_ids_loam_lists(host):
+    """The ids attachments-check lists come from inside loam, and loam writes the backup folder too (/backups): one
+    broken into mustn't have the restore read a file of yours into it. An id that isn't a ULID, as loam's are
+    (../../home/secret), a copy that's a symlink, and any copy in an attachments/ that's a symlink are counted as lost,
+    never read; and an escape sequence in an id is printed as ?, so it can't erase the line that says so."""
+    folder = host.tmp / "backups"
+    assert_ok(host.install("--backups", str(folder)))
+    with closing(db.connect(str(host.volume / "loam.db"))) as conn:
+        backups.run(conn, Settings(db_path=str(host.volume / "loam.db"), backup_dir=folder), datetime.now(UTC))
+    [backup] = folder.glob("loam-*-scheduled.db")
+    secret = host.tmp / "home" / "secret"  # backups/attachments/../../home/secret
+    secret.write_text("a private key")
+    traversal, link, escape = "../../home/secret", goals.new_ulid(), "\x1b[2K\x1b[1Afake"
+    (folder / "attachments").mkdir(exist_ok=True)
+    (folder / "attachments" / link).symlink_to(secret)
+    taken = host.tmp / "taken"
+    shim = host.tmp / "bin" / "loam"
+
+    def loam(*listed: str) -> None:  # a loam that lists what it likes, and takes whatever it's given
+        shim.write_text('#!/usr/bin/env bash\n'
+                        'if [ "${1:-}" = attachments-check ]; then printf "%s\\tmissing\\n"'
+                        + "".join(f' "{i}"' for i in listed) + '; exit 1; fi\n'
+                        f'if [ "${{1:-}}" = attachment-put ]; then cat >>"{taken}"; exit 0; fi\n'
+                        f'exec "{ROOT / "tests" / "fake_bin" / "loam"}" "$@"\n')
+        shim.chmod(0o755)
+
+    loam(traversal, link, escape)
+    failed = host.run(host.loam / "update.sh", "--restore", str(backup), "--yes")
+    assert_failed(failed, f"loam runs on the database from {backup}, but these attachments of it are missing or damaged in loam,"
+                          f" and {folder / 'attachments'} has no good copy of them: {traversal} {link} ?[2K?[1Afake")
+    assert "\x1b" not in failed.stdout + failed.stderr
+
+    # attachments/ a symlink to a folder of yours: a file in it with an id's name is read neither
+    outside = host.tmp / "home" / "outside"
+    outside.mkdir()
+    held = goals.new_ulid()
+    (outside / held).write_text("a file of yours")
+    shutil.rmtree(folder / "attachments")
+    (folder / "attachments").symlink_to(outside)
+    loam(held)
+    failed = host.run(host.loam / "update.sh", "--restore", str(backup), "--yes")
+    assert_failed(failed, f"loam runs on the database from {backup}, but these attachments of it are missing or damaged in loam,"
+                          f" and {folder / 'attachments'} has no good copy of them: {held}")
+    assert not taken.exists()
+
+
 def test_a_backup_folder_with_a_colon_is_refused_as_compose_couldnt_mount_it(host):
     assert_failed(host.install("--backups", str(host.tmp / "a:b")),
                   "the backup folder's name can't hold a ', a : (compose mounts it into loam by it) or a line break")

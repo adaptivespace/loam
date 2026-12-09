@@ -66,7 +66,7 @@ put_back() { # put_back <folder>: the attachments the data refers to that are mi
   bad=$(bad_attachments)
   while IFS=$'\t' read -r id problem; do
     [ -n "$id" ] || continue
-    if [ -f "$1/$id" ] && docker exec -i "$CONTAINER" loam attachment-put "$id" <"$1/$id" >/dev/null; then
+    if backup_copy "$1" "$id" && docker exec -i "$CONTAINER" loam attachment-put "$id" <"$1/$id" >/dev/null; then
       echo "  $id was $problem: put back from $1"
       PUT_BACK=$((PUT_BACK + 1))
     else

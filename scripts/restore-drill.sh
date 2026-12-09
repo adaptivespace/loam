@@ -25,15 +25,16 @@ need_url
 
 step "A test attachment"
 drill=$(docker exec "$CONTAINER" loam drill-attachment) || fail "loam drill-attachment failed (error above)"
+is_attachment_id "$drill" || fail "loam drill-attachment answered $(printable "$drill"), which isn't an attachment id"
 echo "Added $drill."
 wrote=$(mktemp) # where backup.sh says which file it wrote: past midnight, today's is another
 cleanup() { # that note; and a drill that stops before the restore put the file back: put it back from the backup
   rm -f "$wrote"
-  if [ "${lost:-0}" = 1 ]; then docker exec -i "$CONTAINER" loam attachment-put "$drill" <"$BACKUP_DIR/attachments/$drill" >/dev/null 2>&1 || true; fi
+  if [ "${lost:-0}" = 1 ] && backup_copy "$BACKUP_DIR/attachments" "$drill"; then docker exec -i "$CONTAINER" loam attachment-put "$drill" <"$BACKUP_DIR/attachments/$drill" >/dev/null 2>&1 || true; fi
 }
 scripts/backup.sh --dir "$BACKUP_DIR" --path-to "$wrote"
 backup=$(cat "$wrote")
-[ -f "$BACKUP_DIR/attachments/$drill" ] || fail "the backup has no copy of the test attachment $drill"
+backup_copy "$BACKUP_DIR/attachments" "$drill" || fail "the backup has no copy of the test attachment $drill"
 
 step "Lose the test attachment's file"
 lost=1

@@ -451,12 +451,33 @@ sha256_of() { # sha256_of <file>: its sha256 in hex (sha256sum on Linux, shasum 
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
 }
 
+printable() { # printable <text>: <text> with each character but a printable ASCII one, a space, a tab or a line break
+  # as ?. For what loam says, before a script prints it: an escape sequence in it can't erase a line or write an OK.
+  printf '%s' "$1" | LC_ALL=C tr -c '[:graph:][:blank:]\n' '?'
+}
+
 bad_attachments() { # the attachments whose file in loam is missing or damaged, one "<id><TAB>missing|damaged" per
-  # line. Only as `x=$(bad_attachments)`, so that its failure stops the script.
+  # line, printable (a loam id is, so none changes). Only as `x=$(bad_attachments)`, so that its failure stops the script.
   local out rc=0
   out=$(docker exec "$CONTAINER" loam attachments-check) || rc=$?
   [ "$rc" = 0 ] || [ -n "$out" ] || fail "loam attachments-check failed (error above)"
-  printf '%s' "$out"
+  printable "$out"
+}
+
+is_attachment_id() { # is_attachment_id <id>: true if <id> has the form of loam's attachment ids, a ULID (loam.goals):
+  # a name, never a path (../../.ssh/id_ed25519). An id comes from loam, its database or its container, so a script
+  # checks it before it names a file on this computer with it. The characters listed, not A-Z: in some locales a range
+  # takes in a-z too.
+  case $1 in *[!0123456789ABCDEFGHJKMNPQRSTVWXYZ]*) return 1 ;; esac
+  [ ${#1} = 26 ]
+}
+
+backup_copy() { # backup_copy <folder> <id>: true if <folder>/<id> may be read as attachment <id>'s copy: <id> one of
+  # loam's, and the file a regular one, not a symlink, in a folder that isn't one either, as loam writes the backup
+  # folder (mounted at /backups) and could make its attachments/ a symlink to a folder of yours.
+  # staff-engineer: a loam that swaps a symlink in between this check and the read could still win; no tool every host
+  # has opens a file without following one (O_NOFOLLOW). The way out of that is a backup folder loam can't write.
+  is_attachment_id "$2" && [ ! -L "$1" ] && [ -f "$1/$2" ] && [ ! -L "$1/$2" ]
 }
 
 # --- Secrets: Infisical (project from infisical_config's file, env prod), or .env ----------------------
