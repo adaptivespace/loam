@@ -25,11 +25,13 @@
     loam it touches a heartbeat, then takes the request atomically (it can't be read twice, nor lost to a click while
     it's read): one line, which must be a `YYYY.MM.N` version (`VERSION_RE`) or nothing is done. loam owns its data, so
     it could make the request a FIFO or a line without end: every `exec` request mode makes is limited in time and in
-    bytes read (bash 3.2's `read -t` and `-n`; macOS has no `timeout`). It installs exactly that version, never
-    "latest"; `REPO` is the stamped script's, never the request's; no flag comes from the request (`--steps-done`,
-    `--repo`, `--restore` never do). A version that failed is recorded in the install folder on the host, never in
-    loam's data (a compromised loam could erase it there, and a rollback's restore replaces the database), and a request
-    for it is refused, so loam can't loop a failing update and its rollback; a terminal's `update.sh` can try it again.
+    bytes read (bash 3.2's `read -t` and `-n`, and the `docker exec` itself ended when its time is up, not only the
+    read; macOS has no `timeout`). The limit on step 3's backup (`docker exec loam loam backup`) is generous, so a large
+    database isn't cut off. It installs exactly that version, never "latest"; `REPO` is the stamped script's, never the
+    request's; no flag comes from the request (`--steps-done`, `--repo`, `--restore` never do). A version that failed
+    is recorded in the install folder on the host, never in loam's data (a compromised loam could erase it there, and a
+    rollback's restore replaces the database), and a request for it is refused, so loam can't loop a failing update and
+    its rollback; a terminal's `update.sh` can try it again.
     About shows the button only while the heartbeat is fresh, otherwise the command.
   - **Action-needed steps refuse one-click:** when the target's `actions.txt` (#42) has a step for any release after
     the installed one up to the target, request mode stops with "needs a terminal" and the steps, read from the release
@@ -74,7 +76,7 @@
   update to a newer, verified release of the stamped repository with no steps by hand between, one at a time, and lie
   on its own About page. It can't choose the repository, an older version (`update.sh` refuses one), a version that
   failed, a flag, or anything the host runs; it can't hang a run or keep the lock held (every `exec` is limited); and
-  it reads or writes no file on the host.
+  it reads no file on the host and writes none but the update's backup, in the folder it backs up into already.
 - **Accepting that:**
   - **The heartbeat and status are only as true as loam:** a compromised loam can show a button that does nothing or a
     status that's false. `update.log` on the host is the record.
