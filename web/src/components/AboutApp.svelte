@@ -75,7 +75,7 @@
         <pre class="command">~/loam/update.sh</pre>
       </div>
     {:else if r.check && r.repository && r.ok_at && !r.error}
-      <p class="hint">This is the newest release. Checked {exact(r.checked_at ?? r.ok_at, r.timezone)}.</p>
+      <p class="hint">This is the newest release. Checked {exact(r.ok_at, r.timezone)}.</p>
     {:else if r.check && r.repository && !r.checked_at}
       <p class="hint">loam checks for a newer release once a day; the first check runs within a minute of loam starting.</p>
     {/if}

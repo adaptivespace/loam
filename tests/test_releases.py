@@ -106,7 +106,8 @@ def test_actions_txt_is_read_as_its_blocks_newest_first():
     assert releases.parse("\r\n2026.12.0\r\n  A step.  \r\n\r\n\r\n2026.11.0\r\n") == [("2026.12.0", ["A step."]), ("2026.11.0", [])]
     assert releases.parse("") == releases.parse("\n \n") == []
     for bad, said in (("A step first.\n2026.12.0", "doesn't start with a version"), ("2026.11.0\n\n2026.12.0", "newest first"),
-                      ("2026.12.0\na\n\n2026.12.0\nb", "newest first"), ("2026.12.0\n\nv2026.11.0\nx", "doesn't start with a version")):
+                      ("2026.12.0\na\n\n2026.12.0\nb", "newest first"), ("2026.12.0\n\nv2026.11.0\nx", "doesn't start with a version"),
+                      ("2026.12.1\nA step.\n2026.12.0\nAnother.", "an empty line is missing")):
         with pytest.raises(ValueError, match=said):
             releases.parse(bad)
 
@@ -143,7 +144,18 @@ def test_a_release_without_actions_txt_has_no_steps_and_isnt_asked_for_it(conn, 
 
 @pytest.mark.parametrize(("break_it", "said"), [
     (lambda g: g.answers.update({LATEST: (500, "")}), "api.github.com: HTTP 500"),
-    (lambda g: g.answers.update({LATEST: (403, '{"message": "API rate limit exceeded"}')}), "api.github.com: access refused (HTTP 403)"),
+    (lambda g: g.answers.update({LATEST: (403, '{"message": "API rate limit exceeded"}')}),
+     "GitHub's rate limit for this computer's address was reached (HTTP 403); loam tries again tomorrow"),
+    (lambda g: g.answers.update({LATEST: (429, "")}), "GitHub's rate limit for this computer's address was reached (HTTP 429)"),
+    # a redirect off GitHub: what it answers is never kept, however well-formed
+    (lambda g: g.answers.update({"https://release-assets.githubusercontent.com/actions.txt": (302, "http://169.254.169.254/latest/actions.txt"),
+                                 "http://169.254.169.254/latest/actions.txt": (200, "2026.12.1\nRun what the metadata says.")}),
+     "github.com: redirected off GitHub"),
+    (lambda g: g.answers.update({ASSET: (302, "https://github.com.evil.example/actions.txt"),
+                                 "https://github.com.evil.example/actions.txt": (200, "2026.12.1\nRun this.")}), "github.com: redirected off GitHub"),
+    (lambda g: g.answers.update({LATEST: (302, "https://evil.example/latest"),
+                                 "https://evil.example/latest": (200, json.dumps({"tag_name": "2099.01.0", "assets": []}))}),
+     "api.github.com: redirected off GitHub"),
     (lambda g: g.answers.update({LATEST: (404, "")}), "GitHub has no release of adaptivespace/loam"),
     (lambda g: g.answers.update({LATEST: httpx.ConnectTimeout("slow")}), "api.github.com: timed out after 10 s"),
     (lambda g: g.answers.update({LATEST: httpx.ConnectError("no route")}), "api.github.com: connect error"),
@@ -167,6 +179,12 @@ def test_a_failed_check_says_why_and_keeps_what_the_last_good_one_found(conn, se
     assert json.loads(kept["actions"]) == [["2026.12.0", ["A step."]]]
     releases.check(conn, settings, NOW + timedelta(days=2), GitHub().http())  # working again: the error goes
     assert (row(conn)["error"], row(conn)["latest"]) == (None, "2026.12.1")
+
+
+def test_a_check_of_a_source_off_github_asks_nothing_and_says_so(conn, settings):
+    github = GitHub()
+    releases.check(conn, dataclasses.replace(settings, source_url="https://codeberg.org/someone/loam"), NOW, github.http())
+    assert github.requests == [] and "isn't a repository on github.com" in row(conn)["error"]
 
 
 def test_a_check_is_due_once_a_day_on_a_release_install_of_a_github_repository_while_its_on(conn, settings):

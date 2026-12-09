@@ -1,4 +1,4 @@
-# 0069: A daily check for a newer release, from a release install only, which you can switch off
+# 0069 — A daily check for a newer release, from a release install only, which you can switch off
 
 - **Context:** Settings → About should say when a newer release is out, so you needn't watch GitHub (issue #43). Until now loam made no outbound call of its own: every one was to a service you connected. A release is a GitHub Release tagged `YYYY.MM.N` ([ADR 0047](0047-releases.md)); it may carry `actions.txt`, the steps a version needs by hand, cumulative, newest first (#42). A quick install updates with `~/loam/update.sh`; a checkout with `make deploy`.
 - **Facing:**
@@ -7,7 +7,8 @@
   - **Never in the way:** a check that fails or hangs blocks no request, start or update.
 - **We decided for:**
   - **A release install only** (`LOAM_REVISION` a version), of a repository on github.com (`LOAM_SOURCE_URL`), asks: once a day, from the scheduler, in a thread of its own. A checkout follows `main` and asks nothing.
-  - **Unauthenticated, two GETs at most:** `api.github.com/repos/<owner>/<name>/releases/latest`, then the release's `actions.txt` from `github.com/<owner>/<name>/releases/download/<version>/actions.txt` when its assets list one, following GitHub's redirect to its download host. 10 s to connect and to read, at most 1 MB and 64 KB. GitHub sees loam's address and its user agent, nothing else.
+  - **Unauthenticated, two downloads at most:** `api.github.com/repos/<owner>/<name>/releases/latest`, then, when its assets list one, the release's `actions.txt` from `github.com/<owner>/<name>/releases/download/<version>/actions.txt`, the second through GitHub's redirect to its download host. 10 s to connect and to read, at most 1 MB and 64 KB. GitHub sees loam's address and its user agent, nothing else. GitHub's rate limit for unauthenticated requests (60 an hour an address) answering 403 or 429 is said as such, and tried again the next day.
+  - **Only GitHub's answers count:** after any redirect, the first answer must come over https from `api.github.com`, the second from `github.com` or `*.githubusercontent.com`; else the check fails ("redirected off GitHub") and keeps the last good result. That stops loam trusting what a redirect off GitHub answers, but the redirect's bodiless GET has been sent by then: `core.HttpClient` follows redirects itself, and refusing the hop would need a redirect-host predicate there, which isn't worth it for one GET that carries nothing of yours.
   - **Read strictly:** the tag must be a version; `actions.txt` must be blocks that each start with one, newest first, or the check fails. The release page's link is made from `LOAM_SOURCE_URL` and the version, never taken from the answer. Steps are text, shown as text.
   - **A failed check keeps what the last good one found,** and About says what went wrong and when the check last worked. A malformed `actions.txt` fails the check rather than show an update without its steps.
   - **On by default, a checkbox on About turns it off.** Off, nothing is asked and nothing found is shown.

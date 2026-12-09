@@ -85,6 +85,8 @@ def parse(text: str) -> list[tuple[str, list[str]]]:
     for first, *steps in (b for b in blocks if b):
         if (v := version(first)) is None:
             raise ValueError(f"github.com: {ASSET} has a block that doesn't start with a version")
+        if any(version(step) for step in steps):  # two blocks run together: the second's steps would read as the first's
+            raise ValueError(f"github.com: {ASSET} has a version among a block's steps: an empty line is missing before it")
         if found and v >= version(found[-1][0]):
             raise ValueError(f"github.com: {ASSET} doesn't list its versions newest first, each once")
         found.append((first, steps))
@@ -116,10 +118,27 @@ def due(conn: sqlite3.Connection, settings: Settings, now: datetime) -> bool:
     return bool(row["enabled"]) and (row["checked_at"] is None or abs(now - datetime.fromisoformat(row["checked_at"])) >= EVERY)
 
 
+def _from_github(res, host: str, *, downloads: bool = False) -> None:
+    """ValueError unless the answer came, after any redirect, over https from `host`, or, for a download, from github.com or
+    GitHub's download hosts (*.githubusercontent.com).
+
+    staff-engineer: this stops loam trusting what a redirect off GitHub answers, but the hop's bodiless GET has been sent
+    by then (core.HttpClient follows redirects itself). Refusing the hop itself would need a redirect-host predicate in
+    core.HttpClient; not worth it now, for one unauthenticated GET that carries nothing of yours."""
+    url = res.request.url
+    ok = url.host == host or (downloads and (url.host == "github.com" or url.host.endswith(".githubusercontent.com")))
+    if url.scheme != "https" or not ok:
+        raise ValueError(f"{host}: redirected off GitHub")
+
+
 def _ask(http: core.HttpClient, repo: str) -> tuple[str, list[tuple[str, list[str]]]]:
     """The latest release's version and its actions.txt's blocks. ValueError or core's errors, in words naming a host."""
-    res = http.request("GET", f"{API}/repos/{repo}/releases/latest", timeout=TIMEOUT, limit=RELEASE_MAX,
+    res = http.request("GET", f"{API}/repos/{repo}/releases/latest", timeout=TIMEOUT, limit=RELEASE_MAX, own=(403, 429),
                        headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    _from_github(res, "api.github.com")
+    if res.status_code in (403, 429):  # unauthenticated, GitHub allows an address 60 requests an hour
+        raise ValueError(f"api.github.com: GitHub's rate limit for this computer's address was reached (HTTP {res.status_code});"
+                         " loam tries again tomorrow")
     if res.status_code == 404:  # a release install of a repository with none: LOAM_SOURCE_URL names another
         raise ValueError(f"api.github.com: GitHub has no release of {repo}: check LOAM_SOURCE_URL names this loam's repository")
     if res.status_code != 200:
@@ -136,6 +155,7 @@ def _ask(http: core.HttpClient, repo: str) -> tuple[str, list[tuple[str, list[st
         return tag, []
     # Its address made here, never the asset's URL GitHub sent: github.com answers it with a redirect to its download host
     res = http.request("GET", f"https://github.com/{repo}/releases/download/{tag}/{ASSET}", timeout=TIMEOUT, limit=ASSET_MAX)
+    _from_github(res, "github.com", downloads=True)
     if res.status_code != 200:
         raise ValueError(f"github.com: {ASSET} of {tag}: HTTP {res.status_code}")
     try:
@@ -148,7 +168,9 @@ def check(conn: sqlite3.Connection, settings: Settings, now: datetime, http: cor
     """Ask GitHub, and keep what it said, or what went wrong beside what the last good check found. Never raises."""
     error = None
     try:
-        latest, blocks = _ask(http, repository(settings.source_url) or "")
+        if (repo := repository(settings.source_url)) is None:  # `due` never lets it get here: never a request to a made-up path
+            raise ValueError("LOAM_SOURCE_URL isn't a repository on github.com, so loam doesn't check")
+        latest, blocks = _ask(http, repo)
     except (core.IntegrationError, ValueError) as exc:  # both name a host only, never more than GitHub's status
         error = str(exc)
     except Exception:  # noqa: BLE001: kept and shown, and tried again tomorrow
