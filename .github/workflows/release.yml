@@ -1,8 +1,9 @@
 # Releases (docs/RELEASING.md, ADR 0047): a pushed tag YYYY.MM.N publishes loam's image,
 # ghcr.io/<owner>/loam, for amd64 and arm64, signed keyless with cosign and with an SBOM; then a GitHub Release with
-# the release's compose.yml, its install scripts (ADR 0048), the image's licence notices and notes from the merged pull
-# requests. loam's image only: the agent runner is never published (owner, 2026-11-18, ADR 0045), each host builds its
-# own from runner/Dockerfile, which the Release carries as runner.tar.gz.
+# the release's compose.yml, its install scripts (ADR 0048), the steps an update needs from whoever updates
+# (actions.txt), the image's licence notices and notes from the merged pull requests. loam's image only: the agent
+# runner is never published (owner, 2026-11-18, ADR 0045), each host builds its own from runner/Dockerfile, which the
+# Release carries as runner.tar.gz.
 # GitHub's runners only: on a self-hosted one in a public repository, whatever a tag points at would run there, and the
 # cut-over's export refuses any other runs-on. Every action is pinned by its commit; no secret but the run's own token.
 name: release
@@ -138,10 +139,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # every tag, for actions.txt
 
-      # The release's compose.yml (its image pinned to this version); install/'s scripts stamped with this repository
-      # (and install.sh with this version) and runner/ as runner.tar.gz, as tests/test_install.py's STAMP, which its
-      # releases are made with (ADR 0048); and the licence notices out of the image as pushed.
+      # The release's compose.yml (its image pinned to this version); actions.txt, the steps of install/actions/ by the
+      # release whose tag first had each, and this one's at the top of its notes (docs/RELEASING.md); install/'s scripts
+      # stamped with this repository (and install.sh with this version) and runner/ as runner.tar.gz, as
+      # tests/test_install.py's STAMP, which its releases are made with (ADR 0048); and the licence notices out of the
+      # image as pushed.
       - name: Assets
         env:
           TAG: ${{ needs.image.outputs.version }}
@@ -153,6 +157,7 @@ jobs:
         run: |
           dir=$RUNNER_TEMP/assets
           python3 scripts/release.py check "$TAG" "$OWNER" "$dir" >/dev/null
+          python3 scripts/release.py actions "$TAG" "$dir" >"$RUNNER_TEMP/notes.md"
           for f in install.sh update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh; do
             sed -e "s|^REPO=\"\"|REPO=\"$GITHUB_REPOSITORY\"|" -e "s|^RELEASE=\"\"|RELEASE=\"$TAG\"|" "install/$f" >"$dir/$f"
           done
@@ -178,7 +183,7 @@ jobs:
           if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
-          cat >"$RUNNER_TEMP/notes.md" <<EOF
+          cat >>"$RUNNER_TEMP/notes.md" <<EOF
           To install it, with Docker alone (docs/INSTALL.md, Quick install):
           \`\`\`bash
           curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh && bash install.sh
@@ -194,7 +199,7 @@ jobs:
           Its SBOM: \`docker buildx imagetools inspect $IMAGE:$TAG --format '{{ json .SBOM }}'\`. Its licence notices: \`/usr/share/licenses/loam\` in the image, and \`loam-$TAG-licences.tar.gz\` below.
 
           EOF
-          assets=("$dir"/{compose.yml,install.sh,update.sh,uninstall.sh,reset-totp.sh,reset-password.sh,unlock.sh,runner.tar.gz} "$dir/loam-$TAG-licences.tar.gz")
+          assets=("$dir"/{compose.yml,actions.txt,install.sh,update.sh,uninstall.sh,reset-totp.sh,reset-password.sh,unlock.sh,runner.tar.gz} "$dir/loam-$TAG-licences.tar.gz")
           gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "loam $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

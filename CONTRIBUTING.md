@@ -38,6 +38,7 @@ The e2e servers get only a few variables from your shell (`PATH`, `HOME`, the XD
 
 - **The design rules** in [docs/DESIGN.md](docs/DESIGN.md), and the decisions in [docs/adr/](docs/adr). A significant decision gets an ADR of its own, in the form the others use (context, facing, we decided for, and neglected, to achieve, accepting that).
 - **Every manual step is a script.** A change that needs someone to do something by hand adds a script in `scripts/` for it, which takes its values as arguments and has `--help`, and a step in [docs/OPERATIONS.md](docs/OPERATIONS.md) that runs it. `tests/test_scripts.py` checks the scripts' rules and that the guides leave nothing to type by hand.
+- **A step an update needs from you,** one no script can take (a setting in `.env` to change first, say), is a file of its own in `install/actions/`, in the same pull request: one line of plain words. The release ships it and `update.sh` shows it ([RELEASING.md](docs/RELEASING.md#steps-an-update-needs-from-you)).
 - **Docs that match.** A new route or MCP tool is in [docs/API.md](docs/API.md) (the gate checks the tools); a new integration follows [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 - **Ids are never reused** (DESIGN.md), and a migration keeps its name and number once it has shipped.
 

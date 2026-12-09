@@ -34,8 +34,10 @@ The push starts [release.yml](../.github/workflows/release.yml), on GitHub's run
    stamped with the repository (and `install.sh` with this version), and `runner/` as `runner.tar.gz`, which those
    scripts download
    ([ADR 0048](adr/0048-standalone-install-scripts.md));
-   the image's licence notices (`loam-<version>-licences.tar.gz`); and notes generated from the pull requests merged
-   since the last release, under the command that installs it, the image's digest and how to verify it.
+   the image's licence notices (`loam-<version>-licences.tar.gz`); `actions.txt`, the steps an update needs from whoever
+   updates ([below](#steps-an-update-needs-from-you)); and notes generated from the pull requests merged since the last
+   release, under this release's steps (**Action needed**), the command that installs it, the image's digest and how to
+   verify it.
 
 The workflow asks for nothing it doesn't use: no permission by default; the image job may read the code, write
 packages and get an OIDC token for cosign; the release job may write the Release and read packages. No secret but the
@@ -45,6 +47,38 @@ images by digest.
 A failed run is safe to run again (Actions → the run → Re-run failed jobs): the image is pushed again under its
 version, and a draft Release it left is replaced. A published Release with that tag stops the run before it builds: a
 version is never released twice. To redo one, release the next version.
+
+## Steps an update needs from you
+
+Some updates need a step from whoever updates that no script can take for them: a setting in `.env` to change first,
+say. The pull request that makes such a step needed adds it, in the same pull request, as a file of its own in
+`install/actions/`: a short name for it, `.txt`, and the step in one line of plain words, written for someone who
+installed from a release (`~/loam/.env`), saying what to do and why. `tests/test_release.py` checks each is one line.
+A step's file keeps its name once it's merged: renamed, it would be a new step of the next release. Its text is the one
+its release shipped; a later change to it ships with no release.
+
+Nothing is needed at release time. The release job checks out every tag, and `scripts/release.py actions` gives each
+step to the first release whose tag has its file: in that tag's tree, and in no earlier version's. It
+writes the Release's `actions.txt`, which holds the steps of every release up to this one, so one download says what
+an update across skipped releases needs:
+
+```text
+2026.12.3
+…
+
+2026.12.1
+If Cloudflare sits in front of a reverse proxy of yours …
+```
+
+A block per release with steps, newest first, separated by one empty line: the version, then a step a line. A release
+without steps has no block, so a release with none at all ships an empty `actions.txt`; only `2026.12.0`, from before
+it, has no such asset. A step is never a line that is a version, which would read as the next block's. This release's
+own steps are also the top of its notes, under **Action needed**.
+
+`update.sh` reads the `actions.txt` of the release it moves to, shows the steps of every release after the one installed
+up to it, the oldest first, and asks whether they're done before it changes anything. Without a terminal it stops,
+unless `--steps-done` says they are. An install of `2026.12.0` runs the `update.sh` it had at its first update, which
+doesn't show them: INSTALL.md says what it reads instead.
 
 ## Checking a release
 
