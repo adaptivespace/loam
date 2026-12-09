@@ -367,6 +367,8 @@ To update, to the newest release or the one `--version` names:
 ```
 It downloads the release and pulls its image, backs up the database, rebuilds the agent runner if you have one, and starts the new version, with the orchestrator. An install with agents from a release before the orchestrator came to the quick install gets it by running `bash install.sh` again, or at its second update: the first one runs the `update.sh` it had. If that doesn't become healthy, or you stop it (Ctrl-C) while it waits, it goes back by itself: to the version before, and to the database as the backup has it, so anything written to loam in between is lost. What the new version left is kept in loam's volume as `loam-before-restore-<time>.db`, or as `loam-damaged-<time>.db*` if it isn't a whole database. If even that fails, it says so, and the one command that puts the backup back once the cause is fixed. You should see `OK: loam runs …, updated from …`.
 
+**Settings → About says when a newer release is out,** with a link to it, the steps it needs by hand, if any, and this command. For that, loam asks GitHub once a day which release is the newest (`api.github.com`), and downloads the release's list of steps from `github.com` when it has one. It sends nothing of yours: GitHub sees your address, as with any download. To stop it, untick **Check for a newer release once a day** on Settings → About. A copy of the repository never asks: it follows `main`, and About says so ([ADR 0069](adr/0069-a-daily-check-for-a-newer-release.md)).
+
 To remove loam:
 ```bash
 ~/loam/uninstall.sh
