@@ -80,6 +80,75 @@ def test_check_prints_the_outputs_and_a_wrong_tag_prints_nothing_the_workflow_wo
         assert wrong.returncode != 0 and wrong.stdout == "" and wrong.stderr, args
 
 
+# --- The steps an update needs from whoever updates: actions.txt ------------------------------------------------------
+
+def test_every_step_is_one_line_of_plain_text():
+    """install/actions/: a file per step, as update.sh prints it and Settings → About shows it. A bad one fails here,
+    in its pull request, not in the release."""
+    files = sorted((ROOT / release.ACTIONS).iterdir())
+    assert files and all(release.step(f.name, f.read_text()) for f in files)
+    for wrong in ("", "\n", "Two\nlines\n", "A tab\there"):
+        with pytest.raises(ValueError, match="must be one line of plain text"):
+            release.step("x.txt", wrong)
+
+
+def test_actions_gives_each_step_to_the_first_release_whose_tag_has_it(tmp_path, monkeypatch, capsys):
+    """A release's steps are the files of install/actions/ its tag has and the version before it hadn't, as its tag has
+    them; actions.txt holds those of every release up to it, newest first, and none of a release without steps."""
+    git = lambda *args: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.org",
+                                        "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], check=True,
+                                       capture_output=True)
+    steps = tmp_path / release.ACTIONS
+
+    def commit(tag: str, **files: str | None) -> None:
+        steps.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (steps / name).unlink() if text is None else (steps / name).write_text(text)
+        git("add", "-A")
+        git("commit", "--allow-empty", "-qm", tag)
+        git("tag", "-a", tag, "-m", tag) if tag[0].isdigit() else git("tag", tag)
+
+    git("init", "-q")
+    commit("2026.11.0", **{"first.txt": "Set 0.\n"})
+    commit("2026.11.1", **{"b.txt": "Set B.\n", "a.txt": "Set A.\n"})
+    commit("2026.11.2", **{"a.txt": "Set A, reworded.\n"})  # a step's text is its release's
+    commit("not-a-version", **{"c.txt": "Set C.\n"})
+    commit("2026.12.0", **{"b.txt": None})  # gone later: its release still has it
+    commit("2026.12.1", **{"d.txt": "Set D.\n"})
+    commit("2026.12.2")
+
+    for tag in ("2026.12.2", "2026.12.1"):
+        assert release.actions(tmp_path, tag) == (
+            "2026.12.1\nSet D.\n\n2026.12.0\nSet C.\n\n2026.11.1\nSet A.\nSet B.\n\n2026.11.0\nSet 0.\n",
+            [] if tag == "2026.12.2" else ["Set D."])
+    assert release.actions(tmp_path, "2026.11.1")[0] == "2026.11.1\nSet A.\nSet B.\n\n2026.11.0\nSet 0.\n"
+    monkeypatch.setattr(release, "ROOT", tmp_path)  # what release.yml runs: the asset, and the top of the notes
+    assert release.main(["actions", "2026.11.1", str(tmp_path / "assets")]) == 0
+    assert (tmp_path / "assets" / "actions.txt").read_text() == release.actions(tmp_path, "2026.11.1")[0]
+    assert capsys.readouterr().out == ("**Action needed** before you update to loam 2026.11.1 (update.sh shows these and"
+                                       " asks):\n\n- Set A.\n- Set B.\n\n")
+    assert release.main(["actions", "2026.11.2", str(tmp_path / "assets")]) == 0 and capsys.readouterr().out == ""
+    with pytest.raises(ValueError, match="this checkout has no tag 2026.12.3"):
+        release.actions(tmp_path, "2026.12.3")
+    commit("2026.12.3", **{"e.txt": "Two\nlines\n"})
+    with pytest.raises(ValueError, match="install/actions/e.txt must be one line of plain text"):
+        release.actions(tmp_path, "2026.12.3")
+
+
+def test_the_release_ships_actions_txt_and_its_own_steps_top_its_notes(tmp_path):
+    """release.yml: the release job checks out every tag, writes actions.txt beside the other assets and this release's
+    steps first into its notes, which the Release step then appends to."""
+    job = yaml.safe_load((WORKFLOWS / "release.yml").read_text())["jobs"]["release"]
+    assert job["steps"][0]["with"]["fetch-depth"] == 0
+    steps = {s.get("name"): s["run"] for s in job["steps"] if "run" in s}
+    assert 'python3 scripts/release.py actions "$TAG" "$dir" >"$RUNNER_TEMP/notes.md"\n' in steps["Assets"]
+    assert 'cat >>"$RUNNER_TEMP/notes.md" <<EOF\n' in steps["Release"] and ' >"$RUNNER_TEMP/notes.md"' not in steps["Release"]
+    assert "actions.txt" in re.search(r"^assets=\(.*$", steps["Release"], re.M)[0]
+    wrong = subprocess.run([sys.executable, str(ROOT / "scripts" / "release.py"), "actions", "2099.12.0", str(tmp_path)],
+                           capture_output=True, text=True)
+    assert wrong.returncode == 1 and wrong.stdout == "" and "this checkout has no tag 2099.12.0" in wrong.stderr
+
+
 # --- The notices -------------------------------------------------------------------------------------------------------
 
 def dist(site: Path, name: str, version: str, files: dict[str, str], licence: str = "MIT") -> None:

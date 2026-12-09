@@ -160,7 +160,8 @@ def test_the_release_workflow_publishes_what_the_scripts_download():
     for script in SCRIPTS[:2]:  # install.sh and update.sh download a release
         fetched = re.search(r"^for asset in ([^;]*); do", (INSTALL / script).read_text(), re.M)[1].split()
         assert fetched == [*FILES, "runner.tar.gz"] and set(fetched) < set(assets)
-    assert "install.sh" in assets
+    assert "install.sh" in assets and "actions.txt" in assets  # update.sh's steps (scripts/release.py writes it)
+    assert '/releases/download/$target/actions.txt")' in (INSTALL / "update.sh").read_text()
 
 
 @pytest.fixture
@@ -982,6 +983,7 @@ def test_update_backs_up_moves_to_the_newest_release_and_rebuilds_the_runner(hos
     release = publish_next(host)
 
     result = host.run(host.loam / "update.sh")
+    assert f"loam {NEXT} ships no actions.txt: no steps from you." in result.stdout  # a release from before it
     backups = list((host.tmp / "backups").glob(f"loam-*-before-{NEXT}.db"))
     assert len(backups) == 1 and titles(backups[0]) == {"Before"}
     assert_ok(result, f"loam runs {NEXT}, updated from {FIRST}; the database from before is {backups[0]}")
@@ -1006,6 +1008,39 @@ def test_update_backs_up_moves_to_the_newest_release_and_rebuilds_the_runner(hos
     calls = host.docker_calls().split(f"docker pull {IMAGE}:{later}\n", 1)[1]
     assert "docker compose --profile core --profile runners --profile orchestrator up -d\n" in calls and "orchestrator-token" not in calls
     assert host.dotenv()["LOAM_ORCHESTRATOR_TOKEN"] == new and orchestrator_tokens(host) == 2  # the first install's, and the update's
+
+
+def test_update_shows_the_steps_of_every_release_since_the_installed_one_and_asks_before_it_changes_anything(host):
+    """The actions.txt of the release it moves to holds the steps of every release up to it (scripts/release.py):
+    update.sh shows those after the one installed, a skipped release's too, the oldest first, and asks. Without a
+    terminal, it stops unless --steps-done says they're done."""
+    assert_ok(host.install())
+    later = "2026.12.0"
+    publish_next(host).joinpath("actions.txt").write_text(f"{NEXT}\nSet A.\n\n{FIRST}\nAt its install already.\n")
+    host.publish(later).joinpath("actions.txt").write_text(
+        f"{later}\nSet B.\nSet C.\n\n{NEXT}\nSet A.\n\n{FIRST}\nAt its install already.\n")
+    env = (host.loam / ".env").read_bytes()
+
+    result = host.run(host.loam / "update.sh")
+    assert f"\n  From loam {NEXT}:\n  - Set A.\n  From loam {later}:\n  - Set B.\n  - Set C.\n" in result.stdout
+    assert "At its install" not in result.stdout
+    assert_failed(result, f"the update to loam {later} needs the steps above from you: do them, then run update.sh again"
+                          " with --steps-done. Nothing was changed")
+    code, out = in_terminal(host, "update.sh", "n\n")
+    assert code == 1 and "Are they done? [y/N]" in out and "FAILED: not updated: do the steps above" in out, out
+    assert host.downloads()[-1] == f"https://github.com/{OWNER_REPO}/releases/download/{later}/actions.txt"  # nothing after it
+    assert (host.loam / ".env").read_bytes() == env and not list(host.loam.glob(".loam-*")) and f" pull {IMAGE}:{later}" not in host.docker_calls()
+
+    code, out = in_terminal(host, "update.sh", "y\n", args=("--version", NEXT))  # up to the one it moves to
+    assert code == 0 and f"OK: loam runs {NEXT}, updated from {FIRST}" in out and "Set B." not in out, out
+    result = host.run(host.loam / "update.sh", "--steps-done")  # from the one installed now
+    assert_ok(result)
+    assert f"\n  From loam {later}:\n  - Set B.\n  - Set C.\n" in result.stdout and "Set A." not in result.stdout
+    assert host.dotenv()["LOAM_VERSION"] == later
+
+    host.publish("2026.12.1").joinpath("actions.txt").write_text("Set D.\n")
+    assert_failed(host.run(host.loam / "update.sh", "--steps-done"),
+                  "loam 2026.12.1's actions.txt has 'Set D.' where a version should be. Nothing was changed")
 
 
 def test_update_stops_at_a_backup_that_didnt_arrive_whole(host):
