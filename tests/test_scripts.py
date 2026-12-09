@@ -3275,6 +3275,7 @@ def jobs(**conclusions) -> dict:
     return {"jobs": [{"id": 31 + k, "name": n, "conclusion": conclusions.get(n.replace("-", "_"), "success")}
                      for k, n in enumerate(names)]}
 PERSONAL_RUNS = "repos/{owner}/{repo}/actions/workflows/personal.yml/runs?event=pull_request&head_sha=%s&per_page=1"
+RUNTIME_RUNS = "repos/{owner}/{repo}/actions/workflows/runtime-check.yml/runs?event=pull_request&head_sha=%s&per_page=1"
 
 
 @pytest.fixture
@@ -3293,6 +3294,7 @@ def github(box):
     put("repos/{owner}/{repo}/pulls/476", {"head": {"sha": HEAD}, "base": {"ref": "main"}})
     put(RUNS % HEAD, {"workflow_runs": [{"id": 900, "status": "completed", "conclusion": "success", "created_at": RUN_CREATED}]})
     put(PERSONAL_RUNS % HEAD, {"workflow_runs": [{"id": 950, "status": "completed", "conclusion": "success"}]})
+    put(RUNTIME_RUNS % HEAD, {"workflow_runs": []})  # runtime-check runs only on some pull requests
     put(JOBS, jobs())
     put("repos/{owner}/{repo}/actions/jobs/31/logs",  # as GitHub serves a job's log: a BOM, a time stamp on each line
         "﻿2026-11-10T18:15:34.1305568Z Current runner version: '2.338.2'\n"
@@ -3356,6 +3358,21 @@ def test_ci_current_needs_the_personal_check_green_for_the_head(box, github):
     assert_failed(box.run("ci-current.sh", "476"), "the personal check isn't done: run 951 for 1111111 is in_progress")
     github(PERSONAL_RUNS % HEAD, {"workflow_runs": []})
     assert_failed(box.run("ci-current.sh", "476"), "no personal check: personal.yml hasn't run for #476's head 1111111")
+
+
+@pytest.mark.parametrize("status, conclusion, refused", [
+    ("in_progress", None, "runtime-check isn't green: run 970 for 1111111 is in_progress;"),
+    ("completed", "failure", "runtime-check isn't green: run 970 for 1111111 is completed, failure;"),
+    ("completed", "success", None)], ids=["running", "red", "green"])
+def test_ci_current_needs_runtime_check_green_when_it_ran_for_the_head(box, github, status, conclusion, refused):
+    """runtime-check.yml runs only on pull requests that change a runtime's pin or the code it checks: no run passes (the
+    fixture's), and one that ran must be green."""
+    github(RUNTIME_RUNS % HEAD, {"workflow_runs": [{"id": 970, "status": status, "conclusion": conclusion}]})
+    result = box.run("ci-current.sh", "476")
+    if refused:
+        assert_failed(result, refused)
+    else:
+        assert result.returncode == 0 and result.stdout.startswith("OK: current: run 900"), result.stderr
 
 
 @pytest.mark.parametrize("before", [["full"], [], ["test-py-1", "test-py-2", "e2e-1"]],
