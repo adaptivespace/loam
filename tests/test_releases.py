@@ -229,7 +229,8 @@ def test_the_scheduler_checks_when_its_due_and_a_checkout_never_asks(app, conn, 
 def test_about_shows_a_newer_release_its_page_and_the_steps_since_this_one(app, owner, conn, settings):
     assert owner.get("/ui/api/release").json() == {
         "release": True, "repository": "adaptivespace/loam", "check": True, "checked_at": None, "error": None, "ok_at": None,
-        "newer": None, "timezone": "Europe/Berlin"}
+        "newer": None, "timezone": "Europe/Berlin",
+        "update": {"one_click": False, "running": False, "asked": None, "asked_at": None, "status": None, "status_at": None}}
     releases.check(conn, settings, NOW, GitHub().http())
     newer = owner.get("/ui/api/release").json()["newer"]
     assert newer == {"version": "2026.12.1", "url": "https://github.com/adaptivespace/loam/releases/tag/2026.12.1",
@@ -262,3 +263,105 @@ def test_a_checkout_says_so_and_has_nothing_newer(app, owner, conn, settings):
     app.state.settings = dataclasses.replace(settings, revision="0123abc" * 5 + "01234")
     answer = owner.get("/ui/api/release").json()
     assert (answer["release"], answer["newer"]) == (False, None)
+
+
+# --- One-click updates (ADR 0070) ---------------------------------------------------------------------------------------
+
+UPDATE = "/ui/api/release/update"
+
+
+def watcher_looked(conn, settings, minutes_ago: float = 0) -> str | None:
+    """`loam update-take` as the host's watcher runs it, `minutes_ago`."""
+    return releases.take(conn, settings, datetime.now(UTC) - timedelta(minutes=minutes_ago))
+
+
+def test_the_button_shows_only_for_a_newer_release_with_no_steps_while_the_watcher_looks(app, owner, conn, settings):
+    releases.check(conn, settings, NOW, GitHub(actions=None).http())
+    update = owner.get("/ui/api/release").json()["update"]
+    assert update == {"one_click": False, "running": False, "asked": None, "asked_at": None, "status": None, "status_at": None}  # never looked
+    for minutes, fresh in ((0, True), (10.5, True), (11.5, False)):  # every 5 minutes: one missed run keeps it, two don't
+        assert watcher_looked(conn, settings, minutes) is None
+        assert owner.get("/ui/api/release").json()["update"]["one_click"] is fresh, minutes
+    watcher_looked(conn, settings)
+    releases.check(conn, settings, NOW, GitHub().http())  # steps by hand since this version: a terminal's
+    assert owner.get("/ui/api/release").json()["update"]["one_click"] is False
+    releases.check(conn, settings, NOW, GitHub(tag=RUNNING, actions=None).http())  # nothing newer
+    assert owner.get("/ui/api/release").json()["update"]["one_click"] is False
+
+
+def test_a_click_asks_for_a_fresh_code_and_the_watcher_takes_it_once(app, owner, conn, settings, mint, monkeypatch, capsys):
+    from loam import cli
+    releases.check(conn, settings, NOW, GitHub(actions=None).http())
+    watcher_looked(conn, settings)
+    assert owner.post(UPDATE, json={"version": "2026.12.1", "code": "000000"}).json()["error"]["code"] == "invalid_code"
+    code = owner.code()
+    refused = owner.post(UPDATE, json={"version": "2026.12.2", "code": code})  # only the version About shows
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "not_newer"
+    asked = owner.post(UPDATE, json={"version": "2026.12.1", "code": code})  # the refusal left the code usable
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["update"]["asked"] == "2026.12.1" and asked.json()["update"]["asked_at"]
+    assert owner.post(UPDATE, json={"version": "2026.12.1", "code": code}).json()["error"]["code"] == "invalid_code"  # used
+    assert owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()}).status_code == 200  # in place of the one before
+    for body in ({"version": "2026.12.1"}, {"version": "2026.12.1", "code": "123456", "repo": "evil/loam"}):
+        assert owner.post(UPDATE, json=body).status_code == 422, body
+    agent = bearer(app, mint("assistant", "read", "write")["token"])
+    assert agent.post("/api/v1/release/update", json={"version": "2026.12.1", "code": "000000"}).status_code == 404
+
+    # The watcher, through docker exec: one line, once; then nothing, exit 0 both times
+    monkeypatch.setenv("LOAM_DB", settings.db_path)
+    monkeypatch.setenv("LOAM_REVISION", RUNNING)
+    capsys.readouterr()
+    assert cli.main(["update-take"]) == 0 and capsys.readouterr().out == "2026.12.1\n"
+    assert cli.main(["update-take"]) == 0 and capsys.readouterr().out == ""
+    update = owner.get("/ui/api/release").json()["update"]
+    assert update["asked"] is None and (update["running"], update["one_click"]) == (True, False)  # no button while it runs
+    said = owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
+    assert said.status_code == 409 and said.json()["error"]["code"] == "running"
+    with db.write(conn):  # the update took an hour or more: it's over, whatever became of it
+        conn.execute("UPDATE release_update SET taken_at = ?", (releases._iso(datetime.now(UTC) - releases.ASKED_FOR),))
+    assert owner.get("/ui/api/release").json()["update"]["one_click"] is True
+    # A request no longer newer than this loam (updated by hand since) is dropped, not handed out
+    owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
+    monkeypatch.setenv("LOAM_REVISION", "2026.12.1")
+    assert cli.main(["update-take"]) == 0 and capsys.readouterr().out == ""
+    assert conn.execute("SELECT asked FROM release_update").fetchone()[0] is None
+
+
+def test_a_request_is_handed_out_for_an_hour_after_the_click_never_later(app, owner, conn, settings):
+    releases.check(conn, settings, NOW, GitHub(actions=None).http())
+    watcher_looked(conn, settings)
+    asked_at = datetime.fromisoformat(owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()}).json()["update"]["asked_at"])
+    assert releases.take(conn, settings, asked_at + releases.ASKED_FOR) is None  # a watcher back after a sleep: dropped
+    update = owner.get("/ui/api/release").json()["update"]
+    assert (update["asked"], update["running"]) == (None, False)
+    watcher_looked(conn, settings)  # the one above looked an hour ahead
+    assert owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()}).status_code == 200
+    assert releases.take(conn, settings, datetime.now(UTC) + timedelta(minutes=59)) == "2026.12.1"
+
+
+def test_a_click_is_refused_without_a_watcher_with_steps_or_on_a_checkout(app, owner, conn, settings):
+    releases.check(conn, settings, NOW, GitHub(actions=None).http())
+    watcher_looked(conn, settings, 12)
+    said = owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
+    assert said.status_code == 409 and said.json()["error"]["code"] == "no_watcher"
+    watcher_looked(conn, settings)
+    releases.check(conn, settings, NOW, GitHub().http())
+    said = owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
+    assert said.status_code == 409 and said.json()["error"]["code"] == "needs_terminal"
+    app.state.settings = dataclasses.replace(settings, revision="0123abc" * 5 + "01234")
+    said = owner.post(UPDATE, json={"version": "2026.12.1", "code": owner.code()})
+    assert said.status_code == 409 and said.json()["error"]["code"] == "checkout"
+    assert conn.execute("SELECT asked FROM release_update").fetchone()[0] is None
+
+
+def test_update_status_keeps_one_plain_line_with_its_time(owner, settings, monkeypatch, capsys):
+    from loam import cli
+    monkeypatch.setenv("LOAM_DB", settings.db_path)
+    assert cli.main(["update-status", "Backing up"]) == 0
+    assert cli.main(["update-status", "Failed:\n<b>rolled back</b>\x1b[31m  see ~/loam/update.log\t"]) == 0  # newest replaces
+    update = owner.get("/ui/api/release").json()["update"]
+    assert update["status"] == "Failed: <b>rolled back</b> [31m see ~/loam/update.log" and update["status_at"]
+    assert cli.main(["update-status", "x" * 1000]) == 0
+    assert owner.get("/ui/api/release").json()["update"]["status"] == "x" * releases.STATUS_MAX
+    assert cli.main(["update-status", " \n\x00"]) == 1 and "a status needs some text" in capsys.readouterr().err
+    assert capsys.readouterr().out == ""

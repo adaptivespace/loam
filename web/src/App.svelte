@@ -29,6 +29,7 @@
   import { refusals } from './lib/refusals.svelte';
   import { known, nextStep, type Step, type StepName } from './lib/walkthrough';
   import { agentStore } from './lib/agentstore.svelte';
+  import { asked as updateAsked } from './lib/updating';
   import AuthFrame from './components/AuthFrame.svelte';
   import Board from './components/Board.svelte';
   import CouldntSync from './components/CouldntSync.svelte';
@@ -317,6 +318,14 @@
   });
 </script>
 
+<!-- An update you asked for in Settings → About in the last hour (ADR 0070): loam may be down for it. -->
+{#snippet updating()}
+  {@const version = updateAsked()}
+  {#if version}
+    <p class="updating" id="update-running">If loam is updating to {version}, it’s back within minutes. The update’s log is on the computer loam runs on, in loam’s folder: <code>~/loam/update.log</code> by default. If loam doesn’t come back, run <code>~/loam/update.sh</code> there.</p>
+  {/if}
+{/snippet}
+
 <!-- Always there, only its text changes, so a screen reader hears each change; polite, so "Syncing 3…" counting down
      doesn't interrupt. A live region without role="status": the toasts are the page's one status (specs find them so). -->
 <div class="offline" class:online={connection.online} class:empty={!banner && !unsynced} aria-live="polite" aria-atomic="true">{banner}{#if unsynced}{banner ? ' · ' : ''}<button
@@ -340,6 +349,7 @@
   <Walkthrough steps={walkthrough} start={reopened} onDone={() => (route = 'app')} onLogin={() => (route = 'login')} />
 {:else if route === 'unreachable'}
   <AuthFrame title="Can’t reach loam" sub="The server didn’t answer. It may be restarting.">
+    {@render updating()}
     <button class="btn" onclick={() => { route = 'loading'; boot(); }}>Try again</button>
   </AuthFrame>
 {:else if route === 'app'}
@@ -351,6 +361,7 @@
         <div class="away">
           <h1>Needs a connection</h1>
           <p>This page reads loam’s server as it opens. Horizons and Calendar show what was last synced.</p>
+          {@render updating()}
           <!-- Logging out also deletes what this device keeps, which can't wait for a connection; the server
                hears of it at the next launch with one. -->
           {#if hash.startsWith('#/settings')}
@@ -385,6 +396,8 @@
   .main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   @media (max-width: 760px) { .main { padding-bottom: var(--tabbar-h); } }
   .away { margin: auto; padding: var(--s4); max-width: 40ch; text-align: center; color: var(--ink-3); }
+  .updating { margin: 0 0 var(--s4); color: var(--ink-2); text-wrap: pretty; overflow-wrap: anywhere; }
+  .updating code { font-family: var(--mono); }
   .away h1 { margin: 0 0 var(--s2); font-size: var(--fs-2xl); color: var(--ink); }
   .offline {
     position: fixed; top: 0; left: 0; right: 0; z-index: 90;

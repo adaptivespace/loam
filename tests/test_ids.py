@@ -102,14 +102,14 @@ def conn(tmp_path):
 
 def test_every_integer_key_is_autoincrement(conn):
     """A new table with a reusable INTEGER PRIMARY KEY fails here, and so does one the test below doesn't cover.
-    The single-row tables (id = 1: the owner, the instance's settings, the setup link's token, the backups' settings, the release check) are the exception, as are the Reader's inbox
+    The single-row tables (id = 1: the owner, the instance's settings, the setup link's token, the backups' settings, the release check, the update it asked for) are the exception, as are the Reader's inbox
     and a hook's standing allowance, each keyed by its integration's id (one row per integration, never an id of its own), and a kept message, keyed
     by its message's item id (AUTOINCREMENT there: never another's); and so are the shadow tables
     of a virtual table (FTS5's): its own bookkeeping, no loam id."""
     tables = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall()
     shadow = {r[0] for r in conn.execute("SELECT name FROM pragma_table_list WHERE type = 'shadow'")}
     tables = [(name, sql) for name, sql in tables if name not in shadow]
-    reusable = [name for name, sql in tables if re.search(r"\bINTEGER PRIMARY KEY\b(?! AUTOINCREMENT)", sql) and name not in ("owner", "instance", "setup_token", "backup", "release_check", "reader_inbox", "hook_allowance", "kept_message")]
+    reusable = [name for name, sql in tables if re.search(r"\bINTEGER PRIMARY KEY\b(?! AUTOINCREMENT)", sql) and name not in ("owner", "instance", "setup_token", "backup", "release_check", "release_update", "reader_inbox", "hook_allowance", "kept_message")]
     assert reusable == []
     assert {name for name, sql in tables if "AUTOINCREMENT" in sql} == set(ROWS)
 
