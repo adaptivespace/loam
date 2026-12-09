@@ -618,11 +618,12 @@ def test_restore_puts_back_the_attachments_the_restored_data_refers_to_and_clean
 
 
 def test_restore_reads_no_file_of_yours_into_loam_whatever_ids_loam_lists(box):
-    """As update.sh --restore (tests/test_install.py): an id from loam that isn't a ULID (../../secret) and a copy
-    that's a symlink are counted as lost, never read; the drill's test attachment is checked the same way."""
+    """As update.sh --restore (tests/test_install.py): an id from loam that isn't a ULID (../../secret), a copy that's
+    a symlink and any copy in an attachments/ that's a symlink are counted as lost, never read, and an escape sequence
+    in an id is printed as ?; the drill's test attachment is checked as loam gives it."""
     secret = box.tmp / "home" / "secret"  # loam-backups/attachments/../../secret
     secret.write_text("a private key")
-    traversal, link = "../../secret", goals.new_ulid()
+    traversal, link, escape = "../../secret", goals.new_ulid(), "\x1b[2K\x1b[1Afake"
     (box.backups / "attachments").mkdir(parents=True)
     (box.backups / "attachments" / link).symlink_to(secret)
     taken = box.tmp / "taken"
@@ -637,26 +638,52 @@ def test_restore_reads_no_file_of_yours_into_loam_whatever_ids_loam_lists(box):
                         f'exec "{FAKE_BIN / "loam"}" "$@"\n')
         shim.chmod(0o755)
 
-    loam("attachments-check", f'"{traversal}\tmissing" "{link}\tmissing"', 1)
+    loam("attachments-check", f'"{traversal}\tmissing" "{link}\tmissing" "{escape}\tmissing"', 1)
     result = box.run("restore.sh", "--attachments")
-    assert_failed(result, f"these attachments are missing or damaged in loam, and {box.backups}/attachments has no good copy of them: {traversal} {link}")
+    assert_failed(result, f"these attachments are missing or damaged in loam, and {box.backups}/attachments has no good copy"
+                          f" of them: {traversal} {link} ?[2K?[1Afake")
+    assert "\x1b" not in result.stdout + result.stderr
+
+    outside = box.tmp / "outside"  # attachments/ a symlink to a folder of yours: a file in it with an id's name too
+    outside.mkdir()
+    held = goals.new_ulid()
+    (outside / held).write_text("a file of yours")
+    shutil.rmtree(box.backups / "attachments")
+    (box.backups / "attachments").symlink_to(outside)
+    loam("attachments-check", f'"{held}\tmissing"', 1)
+    assert_failed(box.run("restore.sh", "--attachments"),
+                  f"these attachments are missing or damaged in loam, and {box.backups}/attachments has no good copy of them: {held}")
+    (box.backups / "attachments").unlink()
+
     loam("drill-attachment", f'"{traversal}"', 0)
-    assert_failed(box.run("restore-drill.sh", "--yes"), f"the backup has no copy of the test attachment {traversal}")
+    result = box.run("restore-drill.sh", "--yes")
+    assert_failed(result, f"loam drill-attachment answered {traversal}, which isn't an attachment id")
+    assert "Added" not in result.stdout and not list(box.backups.glob("loam-*.db"))  # checked before anything else
     assert not taken.exists()
 
 
 def test_backup_names_no_file_by_an_id_that_isnt_one_of_loams(box):
     """The ids backup.sh copies by are in loam's database: one that isn't a ULID (../../evil) is never a path, so a
-    broken-into loam can't have it write a file of its choosing outside the backup folder."""
+    broken-into loam can't have it write a file of its choosing outside the backup folder; nor through an
+    attachments/ that it made a symlink."""
     attachment = add_attachment(box, b"evil")
     with closing(db.connect(str(box.volume / "loam.db"))) as conn:
-        conn.execute("UPDATE attachment SET id = '../../evil' WHERE id = ?", (attachment,))
+        conn.execute("UPDATE attachment SET id = '../../evil' || char(27) || '[2K' WHERE id = ?", (attachment,))
         conn.commit()
-    (box.volume / "attachments" / attachment).rename(box.tmp / "evil")  # volume/attachments/../../evil: it matches
+    (box.volume / "attachments" / attachment).rename(box.tmp / "evil\x1b[2K")  # volume/attachments/../../evil…: it matches
     result = box.run("backup.sh")
-    assert_failed(result, f"backed up to {daily(box)}, but attachments are missing or damaged in loam")
-    assert "not copied, as these aren't attachment ids (a ULID each): ../../evil" in result.stdout
-    assert not (box.tmp / "home" / "evil").exists() and not (box.tmp / "home" / "evil.partial").exists()
+    assert_failed(result, f"backed up to {daily(box)}, but loam's data names the attachments above by ids that aren't"
+                          " loam's: nothing copies or restores those")
+    assert "not copied, as these aren't attachment ids (a ULID each): ../../evil?[2K" in result.stdout
+    assert "\x1b" not in result.stdout + result.stderr
+    assert [p.name for p in (box.tmp / "home").iterdir()] == ["loam-backups"]  # nothing written beside it
+
+    shutil.rmtree(box.backups / "attachments")
+    elsewhere = box.tmp / "elsewhere"
+    elsewhere.mkdir()
+    (box.backups / "attachments").symlink_to(elsewhere)
+    assert_failed(box.run("backup.sh"), f"{box.backups}/attachments is a symlink, and loam writes the backup folder")
+    assert not list(elsewhere.iterdir())
 
 
 def test_export_writes_todays_json(box):

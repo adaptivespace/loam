@@ -25,6 +25,7 @@ need_url
 
 step "A test attachment"
 drill=$(docker exec "$CONTAINER" loam drill-attachment) || fail "loam drill-attachment failed (error above)"
+is_attachment_id "$drill" || fail "loam drill-attachment answered $(printable "$drill"), which isn't an attachment id"
 echo "Added $drill."
 wrote=$(mktemp) # where backup.sh says which file it wrote: past midnight, today's is another
 cleanup() { # that note; and a drill that stops before the restore put the file back: put it back from the backup

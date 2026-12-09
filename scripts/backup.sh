@@ -68,6 +68,8 @@ done
 
 step "Copy new attachments to $BACKUP_DIR/attachments"
 mkdir -p "$BACKUP_DIR/attachments"
+[ ! -L "$BACKUP_DIR/attachments" ] ||
+  fail "$BACKUP_DIR/attachments is a symlink, and loam writes the backup folder: make it a folder, as backup.sh writes no attachment through one"
 rows=$(sqlite3 "$target" "SELECT id, sha256 FROM attachment;") || fail "can't list the attachments in $target"
 copied=0 uncopied="" refused=""
 while IFS='|' read -r id sha; do
@@ -91,7 +93,9 @@ bad=$(bad_attachments)
 if [ -n "$bad$uncopied$refused" ]; then
   [ -z "$bad" ] || printf '%s\n' "$bad" | sed 's/^/  /'
   [ -z "$uncopied" ] || echo "  not copied, as loam's file doesn't match its sha256:$uncopied"
-  [ -z "$refused" ] || echo "  not copied, as these aren't attachment ids (a ULID each):$refused"
+  [ -z "$refused" ] || echo "  not copied, as these aren't attachment ids (a ULID each):$(printable "$refused")"
+  [ -z "$refused" ] ||
+    fail "backed up to $target, but loam's data names the attachments above by ids that aren't loam's: nothing copies or restores those, and loam never makes such an id, so something else changed its data"
   fail "backed up to $target, but attachments are missing or damaged in loam (above). scripts/restore.sh --attachments puts back those $BACKUP_DIR/attachments has a good copy of"
 fi
 ok "backed up to $target ($deleted older copies deleted, $copied new attachments)"
