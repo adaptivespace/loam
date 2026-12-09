@@ -6,6 +6,7 @@ ones, against the stand-in for docker (tests/fake_bin/docker) with a HOME of its
 import hashlib
 import io
 import os
+import plistlib
 import pty
 import re
 import select
@@ -246,10 +247,11 @@ def host(tmp_path) -> Host:
     python = tmp_path / "bin" / "python"  # the image's python, for what the restore's container runs
     python.write_text('#!/bin/sh\nexec "$FAKE_PYTHON" "$@"\n')
     python.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOAM_", "FAKE_"))}
-    env.update(PATH=os.pathsep.join([str(tmp_path / "bin"), str(ROOT / "tests" / "fake_bin"), os.environ["PATH"]]),
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LOAM_", "FAKE_", "DOCKER_"))}
+    env.update(PATH=os.pathsep.join([str(tmp_path / "bin"), str(ROOT / "tests" / "fake_cron"), str(ROOT / "tests" / "fake_bin"),
+                                     os.environ["PATH"]]),
                HOME=str(tmp_path / "home"), FAKE_DATA=str(tmp_path / "volume"), FAKE_PYTHON=sys.executable,
-               FAKE_GITHUB=str(tmp_path / "github"), FAKE_TIMEZONE="Europe/Berlin")
+               FAKE_GITHUB=str(tmp_path / "github"), FAKE_TIMEZONE="Europe/Berlin", FAKE_UNAME="Linux 6.1.0-28-amd64")
     h = Host(tmp_path, env, free_port())
     h.publish(FIRST)
     return h
@@ -598,7 +600,7 @@ def test_behind_a_proxy_of_yours_it_writes_the_address_before_the_first_start_an
     assert f"  Ports {host.port} are free.\n" in result.stdout  # loam's own port only: no 80 and 443
     assert "(https: off, through your proxy traefik.edge)" in result.stdout
     assert [m[0] for m in LINK.findall(result.stdout)] == [PROXIED]
-    out = result.stdout[result.stdout.index("9. Your reverse proxy"):]
+    out = result.stdout[result.stdout.index("10. Your reverse proxy"):]
     assert "loam sees it connect from traefik.edge (LOAM_TRUSTED_PROXY in .env)" in out
     assert "the Host the browser asked for (loam.example.org), X-Forwarded-Proto: https" in out
     assert "Cloudflare in front of your proxy" in out  # and the one command for it
@@ -643,7 +645,7 @@ def test_moving_to_and_from_a_proxy_of_yours_and_the_uid_domain_a_move_leaves_be
     cloudflare = host.install("--address", "loam.example.org", "--proxy", "traefik.edge,cloudflare")
     assert_ok(cloudflare, f"loam {FIRST} runs at {PROXIED}, installed in {host.loam}")
     assert host.dotenv()["LOAM_TRUSTED_PROXY"] == "traefik.edge,cloudflare"
-    out = cloudflare.stdout[cloudflare.stdout.index("9. Your reverse proxy"):]
+    out = cloudflare.stdout[cloudflare.stdout.index("10. Your reverse proxy"):]
     assert "loam sees it connect from traefik.edge (LOAM_TRUSTED_PROXY in .env)" in out
     assert "Cloudflare sits in front of your proxy (,cloudflare): loam counts the visitor's address Cloudflare sends" in out
 
@@ -778,7 +780,7 @@ def test_with_internal_it_exports_loams_root_for_your_devices_on_every_run(host)
     assert f"for an iPhone or iPad, Android\n  or a Mac: {guide}\n" in out
     assert "\n### Trust loam's certificate authority\n" in (ROOT / "docs" / "INSTALL.md").read_text()  # the anchor's heading
     assert "What you trust: this root may sign a certificate for any site, not only loam's." in out  # beside it, as in the guide
-    assert out.index("Your setup link") < out.index("9. loam's certificate authority, for your devices") < out.index(str(exported))
+    assert out.index("Your setup link") < out.index("10. loam's certificate authority, for your devices") < out.index(str(exported))
     assert "docker exec loam cat /data/caddy/pki/authorities/local/root.crt\n" in host.docker_calls()
 
     exported.write_text("an older volume's root\n")
@@ -818,7 +820,7 @@ def test_with_internal_it_waits_30_s_at_most_for_loams_root(host, orchestrated, 
     assert ("  loam's certificate authority has no root it can read yet, after 30s: Caddy makes it as it starts (docker"
             " logs loam says why it didn't). Run this again in a minute to export it.") in result.stdout
     assert not list(host.loam.glob("*.crt")) and not list(host.loam.glob(".loam-*")) and host.state() == "running"
-    assert "10. The orchestrator" in result.stdout and (host.tmp / "orchestrator").read_text() == "running\n"  # on after it
+    assert "11. The orchestrator" in result.stdout and (host.tmp / "orchestrator").read_text() == "running\n"  # on after it
 
     slept.unlink()
     sleep.write_text(f'#!/bin/sh\necho "$1" >>"{slept}"\nprintf "%s" "{pem.decode()}" >"{made}"\n')  # Caddy's, meanwhile
@@ -921,7 +923,7 @@ def test_agents_start_the_orchestrator_with_a_token_loam_issues_once(host, orche
     down = host.install()
     assert_failed(down, "the orchestrator doesn't reach loam and the socket proxy as it must: loam /api/v1/runs/due → 200;"
                         " socket proxy /_ping → unreachable (ConnectError)")
-    assert len(LINK.findall(down.stdout)) == 1 and down.stdout.index("Your setup link") < down.stdout.index("10. The orchestrator")
+    assert len(LINK.findall(down.stdout)) == 1 and down.stdout.index("Your setup link") < down.stdout.index("11. The orchestrator")
     assert host.dotenv()["LOAM_ORCHESTRATOR_TOKEN"] == new  # a token loam takes is never replaced
 
     # uninstall.sh stops it with the rest
@@ -1057,6 +1059,150 @@ def test_from_a_checkout_it_needs_the_repository_and_installs_its_newest_release
     assert_ok(host.run(INSTALL / "install.sh", "--repo", OWNER_REPO), f"loam {NEXT} runs at http://localhost:{host.port}, installed in {host.loam}")
     assert host.downloads()[0] == f"https://github.com/{OWNER_REPO}/releases/latest"
     assert host.dotenv()["LOAM_VERSION"] == NEXT
+
+
+# --- install.sh and uninstall.sh: the watcher for one-click updates (ADR 0070) ------------------------------------------
+
+MARK = "# loam: one-click updates, from install.sh"
+SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"  # after docker's folder, on the watcher's PATH
+YOURS = "MAILTO=me@example.org\n# the nightly report, 10% of it\n0 3 * * * /usr/local/bin/report --share 10\\%\n"
+
+
+def crontab(host: Host) -> str | None:
+    """The user's crontab as tests/fake_cron/crontab keeps it; None while there's none."""
+    file = host.tmp / "crontab"
+    return file.read_text() if file.exists() else None
+
+
+def cron_runs(host: Host, line: str) -> subprocess.CompletedProcess:
+    """What cron does with a line of the crontab: its command after the five times, a \\% in it a %, run by sh with
+    cron's own bare environment, but for the stand-ins' (FAKE_…), which the real programs don't need."""
+    command = line.split(" ", 5)[5].replace("\\%", "%")
+    env = {k: v for k, v in host.env.items() if k.startswith("FAKE_")} | {"PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}
+    return subprocess.run(["/bin/sh", "-c", command], env=env, cwd="/", capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("before", [None, "", YOURS], ids=["no-crontab", "empty", "with-your-lines"])
+def test_on_linux_one_line_in_your_crontab_runs_update_request_every_5_minutes(host, before):
+    """Your crontab's lines stay as they are; the watcher's is added once, replaced when what it runs with changes,
+    never doubled. Run as cron runs it, it reaches loam through docker's folder on its PATH, and says nothing."""
+    if before is not None:
+        (host.tmp / "crontab").write_text(before)
+    folder = host.tmp / "a b%c" / "loam"  # a space for sh, a % for cron
+    host.env["FAKE_DOCKER_CONTEXT"] = "orbstack"
+    result = host.install("--dir", str(folder))
+    assert_ok(result)
+    assert (f"One-click updates: on. A line in your crontab runs {folder}/update.sh --request every 5 minutes, which updates\n"
+            f"  loam only after a click on Update in Settings → About, and writes {folder}/update.log.") in result.stdout
+    quoted = str(folder).replace(" ", "\\ ").replace("%", "\\%")
+    line = (f"*/5 * * * * PATH={ROOT / 'tests' / 'fake_bin'}:{SYSTEM_PATH} DOCKER_CONTEXT=orbstack HOME={host.home}"
+            f" /bin/bash {quoted}/update.sh --request >/dev/null 2>&1 {MARK}")
+    assert crontab(host) == (before or "") + line + "\n"
+
+    calls = host.docker_calls()
+    ran = cron_runs(host, line)
+    assert ran.returncode == 0 and ran.stdout == ran.stderr == "", ran
+    assert host.docker_calls()[len(calls):].count("docker exec loam loam update-take\n") == 1  # no click waits: no more
+
+    again = host.install("--dir", str(folder))  # the same: nothing changed, the crontab not written again
+    assert_ok(again, f"nothing changed: loam {FIRST} runs at http://localhost:{host.port}, installed in {folder}")
+    assert crontab(host) == (before or "") + line + "\n" and (host.tmp / "crontab.log").read_text().count("crontab -\n") == 1
+
+    host.env["DOCKER_HOST"] = "ssh://me@nas.local"  # a Docker host wins over the context, as it does for docker
+    assert_ok(host.install("--dir", str(folder)), f"loam {FIRST} runs at http://localhost:{host.port}, installed in {folder}")
+    assert crontab(host) == (before or "") + line.replace("DOCKER_CONTEXT=orbstack", "DOCKER_HOST=ssh://me@nas.local") + "\n"
+
+
+def test_install_leaves_one_click_updates_off_without_cron_or_a_crontab_it_can_read(host):
+    """No crontab command (a minimal Debian): the install goes on, says why and what to do. A crontab -l that fails for
+    another reason than none being there: the crontab is never written, as it could be lost."""
+    path = host.tmp / "path"  # the test's PATH without crontab: its programs, linked into one folder
+    path.mkdir()
+    for folder in os.environ["PATH"].split(os.pathsep):
+        for program in Path(folder).glob("*") if Path(folder).is_dir() else []:
+            if program.name != "crontab" and not (path / program.name).exists() and os.access(program, os.X_OK):
+                (path / program.name).symlink_to(program)
+    cron = host.env["PATH"]
+    host.env["PATH"] = os.pathsep.join([str(host.tmp / "bin"), str(ROOT / "tests" / "fake_bin"), str(path)])
+    result = host.install()
+    assert_ok(result, f"loam {FIRST} runs at http://localhost:{host.port}, installed in {host.loam}")
+    assert ("  One-click updates stay off, and Settings → About shows the command to update with instead: this computer has"
+            " no cron, which would run update.sh every 5 minutes. Install it (on Debian or Ubuntu: sudo apt install cron),"
+            " then run this again.\n") in result.stdout
+    assert LINK.search(result.stdout)
+
+    host.env["PATH"] = cron
+    (host.tmp / "crontab").write_text(YOURS)
+    (host.tmp / "crontab-denied").touch()
+    result = host.install()
+    assert_ok(result, f"nothing changed: loam {FIRST} runs at http://localhost:{host.port}, installed in {host.loam}")
+    assert ("instead: crontab -l failed, so your crontab is left as it is: You (" in result.stdout
+            and crontab(host) == YOURS and "crontab -\n" not in (host.tmp / "crontab.log").read_text())
+
+
+def test_on_wsl_there_is_no_watcher_and_about_keeps_the_command(host):
+    host.env["FAKE_UNAME"] = "Linux 5.15.153.1-microsoft-standard-WSL2"
+    result = host.install()
+    assert_ok(result)
+    assert "  One-click updates: not on WSL; Settings → About shows the command to update with.\n" in result.stdout
+    assert not (host.tmp / "crontab.log").exists() and not (host.tmp / "launchctl.log").exists()
+
+
+def test_on_macos_a_launchagent_runs_update_request_every_5_minutes(host):
+    """A plist in ~/Library/LaunchAgents, loaded in your login's domain; the same one, loaded, is left as it is. Over
+    ssh with nobody logged in at the Mac's screen, it can't be loaded: the install goes on and says so."""
+    host.env.update(FAKE_UNAME="Darwin 24.1.0", FAKE_DOCKER_CONTEXT="orbstack")
+    folder = host.tmp / "R&D <x>" / "loam"  # XML's & and <
+    result = host.install("--dir", str(folder))
+    assert_ok(result)
+    agent = host.home / "Library" / "LaunchAgents" / "loam.update.plist"
+    assert (f"  One-click updates: on. A LaunchAgent ({agent}) runs {folder}/update.sh --request every 5 minutes, which\n"
+            f"  updates loam only after a click on Update in Settings → About, and writes {folder}/update.log.\n") in result.stdout
+    assert plistlib.loads(agent.read_bytes()) == {
+        "Label": "loam.update", "ProgramArguments": ["/bin/bash", f"{folder}/update.sh", "--request"],
+        "EnvironmentVariables": {"PATH": f"{ROOT / 'tests' / 'fake_bin'}:{SYSTEM_PATH}", "DOCKER_CONTEXT": "orbstack",
+                                 "HOME": str(host.home)},
+        "StartInterval": 300, "RunAtLoad": False, "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null"}
+    service = f"gui/{os.getuid()}/loam.update"
+    assert (host.tmp / "launchctl.log").read_text() == f"launchctl bootout {service}\nlaunchctl bootstrap gui/{os.getuid()} {agent}\n"
+    assert (host.tmp / "launchd").read_text() == service + "\n" and not (host.tmp / "crontab.log").exists()
+
+    plist = agent.read_bytes()
+    again = host.install("--dir", str(folder))
+    assert_ok(again, f"nothing changed: loam {FIRST} runs at http://localhost:{host.port}, installed in {folder}")
+    assert agent.read_bytes() == plist and (host.tmp / "launchctl.log").read_text().count("bootstrap") == 1
+
+    (host.tmp / "launchd").write_text("")  # logged out
+    (host.tmp / "no-gui").touch()
+    result = host.install("--dir", str(folder))
+    assert_ok(result, f"nothing changed: loam {FIRST} runs at http://localhost:{host.port}, installed in {folder}")
+    assert (f"instead: launchctl couldn't load {agent} (error above). Over ssh, with nobody logged in at the Mac's screen,"
+            " it can't: it loads at your next login there, or run this again in a terminal on the Mac.\n") in result.stdout
+    assert "Bootstrap failed: 125" in result.stderr and agent.read_bytes() == plist
+
+
+@pytest.mark.parametrize("args", [[], ["--delete-data", "--yes"]], ids=["keep-data", "delete-data"])
+@pytest.mark.parametrize("yours", ["", YOURS], ids=["only-its-line", "with-your-lines"])
+def test_uninstall_removes_the_crontab_line_and_keeps_yours(host, args, yours):
+    (host.tmp / "crontab").write_text(yours)
+    assert_ok(host.install())
+    assert crontab(host).count(MARK) == 1
+    result = host.run(host.loam / "uninstall.sh", *args)
+    assert_ok(result)
+    assert "  One-click updates are off: their line in your crontab is removed.\n" in result.stdout
+    assert crontab(host) == yours  # an empty crontab is fine
+
+
+def test_uninstall_removes_the_launchagent(host):
+    host.env["FAKE_UNAME"] = "Darwin 24.1.0"
+    assert_ok(host.install())
+    agent = host.home / "Library" / "LaunchAgents" / "loam.update.plist"
+    assert agent.exists()
+    result = host.run(host.loam / "uninstall.sh")
+    assert_ok(result)
+    assert f"  One-click updates are off: {agent} is removed.\n" in result.stdout
+    assert not agent.exists() and (host.tmp / "launchd").read_text() == ""
+    assert (host.tmp / "launchctl.log").read_text().endswith(f"launchctl bootout gui/{os.getuid()}/loam.update\n")
 
 
 # --- update.sh --------------------------------------------------------------------------------------------------------
@@ -2003,6 +2149,9 @@ def test_the_scripts_share_their_helpers_word_for_word_and_follow_the_rules(host
         for flag in set(re.findall(r"^\s+(--[a-z-]+)\)", text, re.M)) | set(re.findall(r"^\s+(?:--[a-z-]+ \| )*(--[a-z-]+)\)", text, re.M)):
             assert flag in result.stdout, (name, flag)
     assert texts["install.sh"].count('\nRELEASE=""') == 1
+    # The watcher's own lines, the same in the two scripts that set it up and remove it (ADR 0070)
+    watcher = re.search(r"^# One-click updates' watcher .*?\.plist$", texts["install.sh"], re.S | re.M)[0]
+    assert watcher.count("\n") == 3 and watcher in texts["uninstall.sh"]
     stamped = (host.release(FIRST) / "install.sh").read_text()
     assert f'\nREPO="{OWNER_REPO}"' in stamped and f'\nRELEASE="{FIRST}"' in stamped
     assert "--connect-timeout" in shared(texts["install.sh"]) and "--max-time" in shared(texts["install.sh"])

@@ -24,13 +24,17 @@
 #   8. starts loam, waits until it's healthy, and prints a setup link for your browser and its QR code for a phone: it
 #      works once, for 60 minutes. Run this again for a fresh one, while loam has no account. On an install that's
 #      there, it says so when the events' UID domain isn't the host loam is reached at (moved after its first start)
-#   9. with https internal: exports the root of loam's own certificate authority to loam-root.crt in the folder, and
+#   9. on Linux and macOS, sets up one-click updates from Settings → About (ADR 0070): a line in your crontab, or a
+#      LaunchAgent, runs update.sh --request every 5 minutes, with docker's folder first on its PATH and the Docker host
+#      or context this runs with. Where it can't (no cron, no login at the Mac's screen), it says why and goes on: About
+#      shows the command to update with instead, as on WSL
+#  10. with https internal: exports the root of loam's own certificate authority to loam-root.crt in the folder, and
 #      prints its SHA-256 fingerprint and where docs/INSTALL.md says how your devices trust it. With --proxy: prints
 #      what your reverse proxy must send loam
-#  10. with agents: loam issues the orchestrator's token into .env (LOAM_ORCHESTRATOR_TOKEN), which a run again keeps
+#  11. with agents: loam issues the orchestrator's token into .env (LOAM_ORCHESTRATOR_TOKEN), which a run again keeps
 #      while loam takes it (one revoked in Settings → Agents only --agents replaces), and the orchestrator starts with
 #      it, checked to reach loam and the socket proxy; loam never gets the Docker socket (ADR 0004)
-#  11. with agents asked for (--agents, or the question), in a terminal: asks whether they run on your Claude or your
+#  12. with agents asked for (--agents, or the question), in a terminal: asks whether they run on your Claude or your
 #      ChatGPT subscription, and connects it. Claude: you paste the token `claude setup-token` prints, unseen, and
 #      it goes into .env as CLAUDE_CODE_OAUTH_TOKEN, and loam restarts with it. ChatGPT: loam signs in itself (loam
 #      openai-login: an address and a code for any browser). Again: it reconnects. Without a terminal it says how to later
@@ -318,6 +322,10 @@ OURS="# loam's wiring on this host, written by install.sh. docker compose reads 
 services:
   loam:
 $PORTS"
+# One-click updates' watcher (ADR 0070), which install.sh sets up and uninstall.sh removes (the same lines in both)
+WATCH_MARK="# loam: one-click updates, from install.sh" # ends its line in your crontab, on Linux
+WATCH_LABEL=loam.update # its LaunchAgent's, on macOS
+WATCH_AGENT=$HOME/Library/LaunchAgents/$WATCH_LABEL.plist
 
 dir=$HOME/loam address="" https="" proxy="" backups="" agents="" version=""
 while [ $# -gt 0 ]; do
@@ -506,6 +514,105 @@ print(cert.fingerprint(hashes.SHA256()).hex(":").upper())'
   for any site on every device that trusts it. If your devices are on a tailnet, Tailscale Serve needs no root of your
   own (docs/INSTALL.md, HTTPS).
 EOF
+}
+
+watch() { # one-click updates (ADR 0070): $dir/update.sh --request every 5 minutes, which holds all the logic. The
+  # watcher only runs it, with an environment of its own: docker's folder first on PATH (Docker Desktop's credential
+  # helper sits beside docker), the Docker host this runs with, or else its context, and HOME. Its output goes nowhere,
+  # as update.sh writes update.log. It never stops the install: where it can't be set up, it says why, and About shows
+  # the command to update with instead
+  local off="  One-click updates stay off, and Settings → About shows the command to update with instead:" os docker_dir
+  local path target value tab kept new line script home entry plist old uid
+  os=$(uname -s)
+  case $os in
+    Linux) case $(uname -r) in *[Mm]icrosoft*) os=WSL ;; esac ;;
+    Darwin) ;;
+  esac
+  case $os in
+    Linux | Darwin) ;;
+    *) echo "  One-click updates: not on $os; Settings → About shows the command to update with." && return 0 ;;
+  esac
+  docker_dir=$(absolute "$(command -v docker)")
+  path=${docker_dir%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  if [ -n "${DOCKER_HOST:-}" ]; then
+    target=DOCKER_HOST value=$DOCKER_HOST
+  else
+    target=DOCKER_CONTEXT value=$(docker context show 2>/dev/null) || value=""
+  fi
+  if [[ $dir$path$HOME$value == *[[:cntrl:]]* ]]; then
+    echo "$off the folder, docker's, your home or $target has a line break or another control character in it."
+    return 0
+  fi
+  if [ "$os" = Linux ]; then
+    if ! command -v crontab >/dev/null; then
+      echo "$off this computer has no cron, which would run update.sh every 5 minutes. Install it (on Debian or Ubuntu: sudo apt install cron), then run this again."
+      return 0
+    fi
+    if ! tab=$(crontab -l 2>"$stage/crontab.err"); then # with no crontab yet it fails, and that's no error
+      grep -qiE 'no crontab|no such file' "$stage/crontab.err" || {
+        echo "$off crontab -l failed, so your crontab is left as it is: $(head -c 300 "$stage/crontab.err")"
+        return 0
+      }
+      tab=""
+    fi
+    # Quoted for the sh cron runs it with; cron reads a % as a line break, but \%
+    line="*/5 * * * * PATH=$(printf %q "$path")${value:+ $target=$(printf %q "$value")} HOME=$(printf %q "$HOME") /bin/bash $(printf %q "$dir/update.sh") --request >/dev/null 2>&1 $WATCH_MARK"
+    line=$(printf '%s' "$line" | sed 's/%/\\%/g')
+    kept="" # your other lines, as they are; grep fails when none is left
+    if [ -n "$tab" ]; then kept=$(printf '%s\n' "$tab" | { grep -vF -- "$WATCH_MARK" || true; }); fi
+    new=$(printf '%s\n' ${kept:+"$kept"} "$line")
+    if [ "$new" != "$tab" ]; then
+      printf '%s\n' "$new" | crontab - || { echo "$off crontab didn't take its line (error above)." && return 0; }
+      unchanged=""
+    fi
+    echo "  One-click updates: on. A line in your crontab runs $dir/update.sh --request every 5 minutes, which updates"
+    echo "  loam only after a click on Update in Settings → About, and writes $dir/update.log."
+    return 0
+  fi
+  # The values as XML's text: & < and > escaped
+  escaped() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+  script=$(escaped "$dir/update.sh") path=$(escaped "$path") home=$(escaped "$HOME") entry=""
+  if [ -n "$value" ]; then entry=$'\n'"    <key>$target</key><string>$(escaped "$value")</string>"; fi
+  plist=$(
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$WATCH_LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$script</string><string>--request</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$path</string>$entry
+    <key>HOME</key><string>$home</string>
+  </dict>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+EOF
+  )
+  old=$(cat "$WATCH_AGENT" 2>/dev/null) || old=""
+  uid=$(id -u)
+  # The same one, loaded, stays as it is; else it's loaded anew, as launchd reads it only then
+  if [ "$plist" != "$old" ] || ! launchctl print "gui/$uid/$WATCH_LABEL" >/dev/null 2>&1; then
+    launchctl bootout "gui/$uid/$WATCH_LABEL" >/dev/null 2>&1 || true # fails when none is loaded
+    if [ "$plist" != "$old" ]; then
+      { mkdir -p "${WATCH_AGENT%/*}" && printf '%s\n' "$plist" >"$WATCH_AGENT"; } ||
+        { echo "$off $WATCH_AGENT couldn't be written (error above)." && return 0; }
+      unchanged=""
+    fi
+    if ! launchctl bootstrap "gui/$uid" "$WATCH_AGENT"; then
+      echo "$off launchctl couldn't load $WATCH_AGENT (error above). Over ssh, with nobody logged in at the Mac's screen, it can't: it loads at your next login there, or run this again in a terminal on the Mac."
+      return 0
+    fi
+    unchanged=""
+  fi
+  echo "  One-click updates: on. A LaunchAgent ($WATCH_AGENT) runs $dir/update.sh --request every 5 minutes, which"
+  echo "  updates loam only after a click on Update in Settings → About, and writes $dir/update.log."
 }
 
 need_repo
@@ -834,6 +941,9 @@ if domain != urlsplit(sys.argv[1]).hostname:
   fi
 fi
 
+step "9. One-click updates" # before the steps that may stop this, which mustn't keep it off
+watch
+
 echo
 # A fresh link each run (ADR 0050), in place of any before it; with an account, it says to log in instead. A
 # release from before it (--version) has no such command: its one-time setup token is in its log
@@ -844,10 +954,10 @@ else
   echo "token after \"Setup token:\" at $url (no token there: the account exists, so log in)."
 fi
 if [ "$mode" = internal ]; then # after the link, which it's for: a device that opens it meets loam's certificate first
-  step "9. loam's certificate authority, for your devices"
+  step "10. loam's certificate authority, for your devices"
   trust_root
 elif [ -n "$proxy" ]; then # after the link, which works once your proxy passes it on
-  step "9. Your reverse proxy"
+  step "10. Your reverse proxy"
   if [ "$proxy" != "${proxy%,cloudflare}" ]; then
     cloudflare="- Cloudflare sits in front of your proxy (,cloudflare): loam counts the visitor's address Cloudflare sends
     (CF-Connecting-IP). Every request must come through Cloudflare: one that reaches your proxy another way can send
@@ -872,14 +982,14 @@ elif [ -n "$proxy" ]; then # after the link, which works once your proxy passes 
 EOF
 fi
 if [ -n "$(runner_runtimes)" ]; then # after the link, which a failure here mustn't hide: loam runs without it
-  step "10. The orchestrator, which starts the agents' runs"
+  step "11. The orchestrator, which starts the agents' runs"
   had=$(env_get LOAM_ORCHESTRATOR_TOKEN) || had=""
   if [ "$(docker inspect -f '{{.State.Running}}' "$ORCHESTRATOR" 2>/dev/null)" != true ]; then unchanged=""; fi
   if [ -n "$agents" ]; then orchestrator_up renew; else orchestrator_up; fi # --agents: switched on, even if revoked
   if [ "$(env_get LOAM_ORCHESTRATOR_TOKEN)" != "$had" ]; then unchanged=""; fi # issued, or replaced
 fi
 if [ -n "$chosen" ]; then # agents asked for: their subscription, once the orchestrator runs
-  step "11. Your agents' subscription"
+  step "12. Your agents' subscription"
   subscribe
 fi
 echo "Back up $dir/.env somewhere safe: it holds LOAM_TOTP_KEY, which no backup of loam's data has."

@@ -89,9 +89,9 @@
   - **An `uninstall.sh` from before this leaves the watcher behind:** with the folder gone, its runs fail and change
     nothing; INSTALL.md says how to remove the crontab line or the LaunchAgent by hand.
 
-Status: accepted (the owner, 2026-12-09, issue #49); loam's side and request mode implemented, the watchers not yet. It
-depends on verified releases (#48) and on Action-needed steps and `--steps-done` (#45); each OS's watcher is spiked
-before it is built.
+Status: implemented (accepted by the owner, 2026-12-09, issue #49): loam's side, request mode and the watchers. It
+depends on verified releases (#48) and on Action-needed steps and `--steps-done` (#45); each OS's watcher was spiked
+before it was built.
 
 **Implementation (loam's side, #49 part 1).** In `loam/releases.py`, one row in `release_update` (migration 145):
 - **The click:** `POST /ui/api/release/update` `{version, code}`, owner session only, a fresh code whose step is claimed
@@ -160,3 +160,44 @@ before it is built.
   --delete-data` deletes them. Not run on Docker (none in the development container): `tests/test_install.py` runs it
   against `tests/fake_bin/docker` (whose `cp` writes through a destination symlink, as `docker cp` does) and loam's own
   `update-take` and `update-status`.
+
+**Implementation (the watchers, #49 part 3).** In `install/install.sh` (its step 9, `watch`) and `install/uninstall.sh`
+(`unwatch`):
+- **Spiked on the owner's hosts (2026-12-09):** macOS (OrbStack's context, `/opt/homebrew/bin/docker`, a LaunchAgent,
+  launchd's bare `PATH` `/usr/bin:/bin:/usr/sbin:/sbin`) and two Linux hosts (crontab, `/usr/bin/docker`, context
+  `default`, cron's `PATH` `/usr/bin:/bin`) ran `docker version`, compose, `exec`, a pull, the pinned cosign image
+  checking against Sigstore and bash 3.2's `read -t -n`. One bug came of it, below: `grep -v` on a crontab.
+- **What runs:** `/bin/bash <folder>/update.sh --request` every 5 minutes, its output discarded (`update.log` is
+  update.sh's own), with `PATH` the folder `command -v docker` finds first (Docker Desktop's credential helper sits beside
+  docker), then `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`; `DOCKER_HOST` when install.sh ran with one, else
+  `DOCKER_CONTEXT` as `docker context show` gives it (none if it fails); and `HOME`. Nothing else: no logic of its own.
+- **Linux:** one line in the user's crontab, ending in the marker `# loam: one-click updates, from install.sh`. A run
+  keeps every other line as it is and replaces any line with the marker, so it's never doubled; it writes the crontab
+  only when the result differs. The values are quoted for cron's `sh` (`printf %q`, refused with a control character in
+  them) and each `%` escaped, as cron reads one as a line break. `grep -v` fails when no line is left (an empty crontab,
+  or only the watcher's), which under `pipefail` ended the script without a word in the spike: `{ grep -v … || true; }`.
+  `crontab -l` fails with no crontab too: only that failure (`no crontab`, busybox's `No such file`) counts as empty;
+  any other leaves the crontab unwritten and one-click off, as writing it then could lose the user's lines.
+- **macOS:** `~/Library/LaunchAgents/loam.update.plist` (label `loam.update`): `ProgramArguments`, the
+  `EnvironmentVariables` above (XML-escaped), `StartInterval` 300, `RunAtLoad` false, stdout and stderr `/dev/null`.
+  Written when it differs, then `launchctl bootout gui/<uid>/loam.update` (failing when none is loaded) and
+  `launchctl bootstrap gui/<uid> <plist>`; the same plist, loaded (`launchctl print`), is left as it is, so a run over
+  ssh never unloads a watcher that works.
+- **Off, never failed:** with no `crontab` command (a minimal Debian: it says to install cron), a `crontab -l` that
+  fails otherwise, a crontab or plist that can't be written, or a `bootstrap` that fails (over ssh, nobody logged in at
+  the Mac's screen; the plist stays, and loads at the next login there), install.sh says one-click stays off and why,
+  and completes: About shows the command while no heartbeat comes. WSL (Linux whose `uname -r` names Microsoft, as
+  its `/proc/version` does) and any other system get none, in one line. Step 9 runs after loam is healthy and before
+  the setup link and the steps that may stop the install (the orchestrator, the subscription).
+- **uninstall.sh,** in every mode, first boots out and deletes the plist if there is one, and takes the marker's line
+  out of the crontab if it's there, keeping the rest (an empty crontab is fine); a crontab that can't be rewritten is a
+  line saying how to do it by hand, not a stop. INSTALL.md says how to remove either by hand for an `uninstall.sh` from
+  before this, which an install keeps until its next update.
+- **Opting in:** install/actions/one-click-updates.txt, the release's Action-needed step: run the install command
+  again. That release refuses one-click itself, as any with a step does.
+- `staff-engineer:` `/bin/bash` on Linux too, as on macOS: every supported host has it but NixOS, whose
+  `update.sh --request` then never runs and About keeps the command.
+- Not run on a real cron or launchd here (no Docker, no macOS in the development container): `tests/test_install.py`
+  runs install.sh and uninstall.sh against `tests/fake_cron/crontab` (the crontab a file), `tests/fake_bin/launchctl`
+  and `tests/fake_bin/uname`, checks the plist with `plistlib`, and runs the crontab line as cron would (`sh -c`, cron's
+  bare environment, `\%` read back as `%`) to see it reach loam's `update-take` through docker's folder on its `PATH`.

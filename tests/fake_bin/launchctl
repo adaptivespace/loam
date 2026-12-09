@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Stand-in for macOS's launchctl in tests/test_install.py: the services loaded are the lines of $FAKE_DATA/../launchd,
+# each its domain and label (gui/501/loam.update), the label read from the plist bootstrap loads. With no-gui there,
+# bootstrap fails as over ssh with nobody logged in at the screen. Every call is appended to launchctl.log.
+set -euo pipefail
+root=$(dirname "$FAKE_DATA")
+loaded=$root/launchd
+echo "launchctl $*" >>"$root/launchctl.log"
+touch "$loaded"
+case $1 in
+  print) grep -qx "$2" "$loaded" || { echo "Could not find service \"${2##*/}\" in domain for user gui: ${2#gui/}" >&2 && exit 113; } ;;
+  bootout)
+    grep -qx "$2" "$loaded" || { echo "Boot-out failed: 3: No such process" >&2 && exit 3; }
+    grep -vx "$2" "$loaded" >"$loaded.new" || true
+    mv "$loaded.new" "$loaded"
+    ;;
+  bootstrap)
+    [ ! -e "$root/no-gui" ] || { echo "Bootstrap failed: 125: Domain does not support specified action" >&2 && exit 125; }
+    service=$2/$(sed -n 's:.*<key>Label</key><string>\(.*\)</string>.*:\1:p' "$3")
+    ! grep -qx "$service" "$loaded" || { echo "Bootstrap failed: 5: Input/output error" >&2 && exit 5; }
+    echo "$service" >>"$loaded"
+    ;;
+  *) echo "fake launchctl: $1 isn't faked" >&2 && exit 1 ;;
+esac

@@ -1,0 +1,1 @@
+To turn on one-click updates from Settings → About (on Linux and macOS), run the install command from the release notes again, in a terminal on the computer loam runs on, with --dir and your folder if loam isn't in ~/loam: it keeps your install and its data as they are, and sets up what installs an update after your click.

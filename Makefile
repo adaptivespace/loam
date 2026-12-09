@@ -146,4 +146,4 @@ deploy:
 
 # The scripts in scripts/ and install/ (also run by make test when shellcheck is installed; brew install shellcheck).
 lint-sh:
-	cd scripts && shellcheck -x *.sh ../install/*.sh ../tests/fake_bin/*
+	cd scripts && shellcheck -x *.sh ../install/*.sh ../tests/fake_bin/* ../tests/fake_cron/*
