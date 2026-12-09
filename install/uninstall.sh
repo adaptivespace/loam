@@ -187,6 +187,46 @@ latest() { # sets LATEST: the newest release's version, where github.com/$REPO/r
   LATEST=${url##*/}
   [[ $LATEST =~ $VERSION_RE ]] || fail "github.com/$REPO's newest release is '$LATEST', not a version like 2026.11.0"
 }
+digest_of() { # digest_of <compose.yml>: the digest its loam service's image is pinned to (sha256:…); nothing for a
+  # compose.yml from before releases pinned it (2026.12.0's)
+  # shellcheck disable=SC2016 # compose's ${…}, as it is in the file
+  sed -n 's/^ *image: \${LOAM_IMAGE:-[^:}]*:\${LOAM_VERSION:-[^}]*}@\(sha256:[0-9a-f]\{64\}\)}.*/\1/p' "$1" | sed -n 1p
+}
+# Verified releases (ADR 0048): the release workflow signs SHA256SUMS, the sums of every asset, keyless; cosign, run as
+# its image pinned by digest, checks that the signature is that workflow's at that tag of $REPO, then the sums each
+# download. Never skipped: a signature that can't be checked (Sigstore out of reach, no cosign image) stops it as a wrong
+# one does
+COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d
+SUMS=(shasum -a 256) # macOS has no sha256sum; a Linux without perl's shasum has coreutils' sha256sum, which reads the same
+command -v shasum >/dev/null || SUMS=(sha256sum)
+signed() { # signed <version> <folder>: that release's SHA256SUMS into <folder>, once cosign found it signed by
+  # github.com/$REPO's .github/workflows/release.yml at the tag <version> (a contract tests/test_install.py pins)
+  local id rc=0
+  { "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS" "https://github.com/$REPO/releases/download/$1/SHA256SUMS" &&
+    "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS.sigstore.json" "https://github.com/$REPO/releases/download/$1/SHA256SUMS.sigstore.json"; } ||
+    fail "couldn't download loam $1's signed sums (SHA256SUMS and SHA256SUMS.sigstore.json) from https://github.com/$REPO/releases (error above): a release from before they were signed has none. Nothing was changed"
+  chmod 644 "$2/SHA256SUMS" "$2/SHA256SUMS.sigstore.json" # readable by cosign's own user in its container
+  # Copied in, not mounted: a bind mount fails where Docker doesn't share the folder, or SELinux labels it; a copy doesn't
+  id=$(docker create "$COSIGN" verify-blob --bundle /home/nonroot/SHA256SUMS.sigstore.json \
+    --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$1" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com /home/nonroot/SHA256SUMS) ||
+    fail "couldn't get cosign ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  { docker cp "$2/SHA256SUMS" "$id:/home/nonroot/SHA256SUMS" >/dev/null &&
+    docker cp "$2/SHA256SUMS.sigstore.json" "$id:/home/nonroot/SHA256SUMS.sigstore.json" >/dev/null &&
+    docker start -a "$id"; } || rc=$?
+  docker rm -f "$id" >/dev/null 2>&1 || true
+  [ "$rc" = 0 ] ||
+    fail "loam $1's SHA256SUMS isn't signed by github.com/$REPO's release workflow at $1, or the signature couldn't be checked (error above; Sigstore out of reach?), so nothing of it is used. Nothing was changed"
+  echo "  loam $1 is signed by github.com/$REPO's release workflow at its tag; each download must match its SHA256SUMS."
+}
+summed() { # summed <folder> <asset>...: each of those downloads in <folder> has the sum the signed SHA256SUMS there gives it
+  local asset line
+  for asset in "${@:2}"; do
+    line=$(awk -v a="$asset" '$2 == a' "$1/SHA256SUMS")
+    { [ -n "$line" ] && (cd "$1" && printf '%s\n' "$line" | "${SUMS[@]}" -c >/dev/null); } ||
+      fail "$asset isn't the one loam's signed SHA256SUMS lists: a download cut short, or a file changed since the release. Nothing was changed"
+  done
+}
 # --- The end of the lines they share ---
 
 delete="" yes=""

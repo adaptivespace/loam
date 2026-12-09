@@ -3,6 +3,7 @@ loam installed from a release, with no checkout. Each test publishes releases as
 to a stand-in for github.com (tests/fake_github.py, as curl), and runs the scripts as a stranger would, the downloaded
 ones, against the stand-in for docker (tests/fake_bin/docker) with a HOME of its own. No Docker, no network."""
 
+import hashlib
 import io
 import os
 import pty
@@ -60,6 +61,25 @@ STAMP = """for f in install.sh update.sh uninstall.sh reset-totp.sh reset-passwo
 done
 tar --owner=0 --group=0 --numeric-owner -czf "$dir/runner.tar.gz" runner"""
 LINK = re.compile(r"^  (\S+)/setup#([A-Za-z0-9_-]{43})$", re.M)  # the setup link `loam setup-link` prints
+ISSUER = "https://token.actions.githubusercontent.com"  # GitHub Actions' OIDC tokens: cosign's keyless certificates
+
+
+def digest(version: str) -> str:
+    """The digest of a version's image, as the image job pushed it: one of its own."""
+    return "sha256:" + hashlib.sha256(version.encode()).hexdigest()
+
+
+def pinned(version: str) -> str:
+    """loam's image as a release's compose.yml names it with .env's LOAM_VERSION, and the scripts pull it."""
+    return f"{IMAGE}:{version}@{digest(version)}"
+
+
+def signer(version: str, repo: str = OWNER_REPO) -> str:
+    """Who signs a release's SHA256SUMS: release.yml at its tag, as its Release step verifies it before it publishes."""
+    steps = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]["release"]["steps"]
+    run = next(s["run"] for s in steps if s.get("name") == "Release")
+    identity = re.search(r'--certificate-identity "([^"]*)"', run)[1]
+    return identity.replace("$GITHUB_REPOSITORY", repo).replace("$TAG", version)
 
 
 def free_port() -> int:
@@ -94,18 +114,34 @@ class Host:
     def release(self, version: str) -> Path:
         return self.tmp / "github" / OWNER_REPO / version
 
-    def publish(self, version: str, *, latest: bool = True) -> Path:
-        """A release as the workflow makes it, its compose.yml publishing loam on this test's port."""
+    def publish(self, version: str, *, latest: bool = True, actions: str = "", marked: bool = False) -> Path:
+        """A release as the workflow makes it, its compose.yml publishing loam on this test's port; its steps actions,
+        none by default; marked, every file of FILES ends with a line of its own. Signed, as the Release step signs it."""
         folder = self.release(version)
         folder.mkdir(parents=True)
         subprocess.run(["bash", "-c", STAMP], cwd=ROOT, check=True,
                        env={**os.environ, "GITHUB_REPOSITORY": OWNER_REPO, "TAG": version, "dir": str(folder)})
         text = release_compose((ROOT / "compose.yml").read_text(), version)
         (folder / "compose.yml").write_text(text.replace('"127.0.0.1:8484:8484"', f'"127.0.0.1:{self.port}:8484"'))
-        (folder / "actions.txt").write_text("")  # as scripts/release.py writes it for a release without steps
+        (folder / "actions.txt").write_text(actions)  # as scripts/release.py writes it; empty for a release without steps
+        if marked:
+            for name in FILES:
+                (folder / name).write_text((folder / name).read_text() + f"# {version}\n")
         if latest:
             (folder.parent / "latest").write_text(version + "\n")
+        self.sign(version)
         return folder
+
+    def sign(self, version: str, identity: str | None = None) -> None:
+        """SHA256SUMS of the release's assets as sha256sum writes it, and its bundle as tests/fake_bin/docker's cosign
+        reads one: the certificate's identity (release.yml at the version's tag, unless another is given), its issuer,
+        and the sha256 of SHA256SUMS."""
+        folder = self.release(version)
+        assets = sorted(p for p in folder.iterdir() if not p.name.startswith("SHA256SUMS"))
+        sums = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in assets)
+        (folder / "SHA256SUMS").write_text(sums)
+        bundle = f"{identity or signer(version)}\n{ISSUER}\n{hashlib.sha256(sums.encode()).hexdigest()}\n"
+        (folder / "SHA256SUMS.sigstore.json").write_text(bundle)
 
     def run(self, script: Path, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", str(script), *args], env=self.env, cwd=self.tmp, stdin=subprocess.DEVNULL,
@@ -150,7 +186,7 @@ CADDY_ROOT = Path("caddy/pki/authorities/local/root.crt")  # on loam's volume
 
 def release_compose(text: str, version: str) -> str:
     """compose.yml with its image pinned to the release, by scripts/release.py, as the workflow makes the release's."""
-    return release.release_compose(text, IMAGE, version)
+    return release.release_compose(text, IMAGE, version, digest(version))
 
 
 def test_the_release_workflow_publishes_what_the_scripts_download():
@@ -163,6 +199,33 @@ def test_the_release_workflow_publishes_what_the_scripts_download():
         assert fetched == [*FILES, "runner.tar.gz"] and set(fetched) < set(assets)
     assert "install.sh" in assets and "actions.txt" in assets  # update.sh's steps (scripts/release.py writes it)
     assert '-o "$stage/actions.txt" "https://github.com/$REPO/releases/download/$target/actions.txt" ||' in (INSTALL / "update.sh").read_text()
+
+
+def test_the_signature_every_installed_update_sh_checks_is_this_workflow_s_at_the_tag_of_the_stamped_repository():
+    """A contract with every update.sh out there, which can't change once installed: it accepts a release's SHA256SUMS
+    only as signed by .github/workflows/release.yml of the repository stamped into it (STAMP, $GITHUB_REPOSITORY), run
+    for the tag refs/tags/<version>. Renaming the workflow, releasing from another ref or stamping another repository
+    makes every install refuse every release after it: change this test only with a way for those installs to update."""
+    workflow = ROOT / ".github" / "workflows" / "release.yml"
+    jobs = yaml.safe_load(workflow.read_text())
+    assert jobs[True] == {"push": {"tags": ["[0-9]*"]}}  # a version's tag starts it: the run's ref is refs/tags/<version>
+    run = next(s["run"] for s in jobs["jobs"]["release"]["steps"] if s.get("name") == "Release")
+    assert STAMP in next(s["run"] for s in jobs["jobs"]["release"]["steps"] if s.get("name") == "Assets")
+    assert 'sed -e "s|^REPO=\\"\\"|REPO=\\"$GITHUB_REPOSITORY\\"|"' in STAMP
+    # The Release step sums every asset it attaches, signs the sums, and verifies them as the scripts do before it publishes
+    assert '(cd "$dir" && sha256sum -- "${assets[@]##*/}" >SHA256SUMS)\n' in run
+    assert '"$RUNNER_TEMP/cosign" sign-blob --yes --bundle "$dir/SHA256SUMS.sigstore.json" "$dir/SHA256SUMS" >/dev/null\n' in run
+    identity = "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG"
+    assert f'--certificate-identity "{identity}"' in run and f"--certificate-oidc-issuer {ISSUER} \"$dir/SHA256SUMS\"" in run
+    assert run.index("verify-blob") < run.index("gh release create")
+    assert 'gh release create "$TAG" "${assets[@]}" "$dir/SHA256SUMS" "$dir/SHA256SUMS.sigstore.json" ' in run
+    assert signer("2026.12.1") == f"https://github.com/{OWNER_REPO}/.github/workflows/release.yml@refs/tags/2026.12.1"
+    # install.sh and update.sh check that very identity, with the cosign the workflow signs with, as its image by digest
+    block = shared((INSTALL / "update.sh").read_text())
+    assert '--certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$1"' in block
+    assert f"--certificate-oidc-issuer {ISSUER} " in block
+    cosign = re.search(r"^COSIGN=ghcr\.io/sigstore/cosign/cosign:v([\d.]+)@sha256:[0-9a-f]{64}$", block, re.M)
+    assert cosign and cosign[1] == jobs["env"]["COSIGN_VERSION"]
 
 
 @pytest.fixture
@@ -307,7 +370,8 @@ def test_a_fresh_install_with_flags_writes_its_folder_and_env_before_loam_first_
     assert sorted(p.name for p in host.loam.iterdir() if p.name.startswith(".")) == [".env"]  # no temporary file left
 
     calls = host.docker_calls()
-    assert f"docker pull {IMAGE}:{FIRST}\n" in calls
+    assert f"docker pull {pinned(FIRST)}\n" in calls  # by the digest its compose.yml pins, once cosign checked the sums
+    assert calls.index(" create ghcr.io/sigstore/cosign/cosign:") < calls.index(" pull ") and not any((host.tmp / "cosign").iterdir())
     assert "docker compose --profile core up -d\n" in calls and "build" not in calls and "--profile runners" not in calls
     assert calls.index(" pull ") < calls.index(" up -d")
     assert host.state() == "running" and host.volumes() == ["loam_loam_data"]
@@ -317,7 +381,7 @@ def test_a_fresh_install_with_flags_writes_its_folder_and_env_before_loam_first_
         assert "scan this with your phone" in result.stdout  # and a QR code, for an address a phone reaches
     assert (host.loam / "loam-root.crt").exists() == (mode == "internal")  # for your devices to trust
     assert host.downloads() == [f"https://github.com/{OWNER_REPO}/releases/download/{FIRST}/{a}"
-                                for a in (*FILES, "runner.tar.gz")]
+                                for a in ("SHA256SUMS", "SHA256SUMS.sigstore.json", *FILES, "runner.tar.gz")]
 
 
 def test_a_release_from_before_the_setup_link_says_where_its_token_is(host):
@@ -876,13 +940,13 @@ def test_agents_start_the_orchestrator_with_a_token_loam_issues_once(host, orche
     (["--address", "loam.example.org", "--proxy", "cloudflare"], {}, "--proxy takes where your proxy connects to loam from"),
     (["--agents", "gemini"], {}, "--agents: 'gemini' is no runtime; the runtimes are claude-code, codex, opencode"),
     (["--version", "2026.13.0"], {}, "'2026.13.0' isn't a release of loam"),
-    (["--version", "2026.12.0"], {}, "couldn't download compose.yml of loam 2026.12.0"),
+    (["--version", "2026.12.0"], {}, "couldn't download loam 2026.12.0's signed sums"),  # not published at all
     (["--dir", "/"], {}, "--dir: loam's files go into a folder of their own, not /. Nothing was changed"),
     (["--dir", "~"], {}, "--dir: loam's files go into a folder of their own, not {home}. Nothing was changed"),
     (["--dir", "{home}//"], {}, "--dir: loam's files go into a folder of their own, not {home}. Nothing was changed"),
     (["--dir", "{home}/my loam"], {}, "--dir: the folder's name, my loam, names loam's Docker project"),
     ([], {"FAKE_COMPOSE_VERSION": "2.23.3"}, "Docker Compose is 2.23.3; loam needs 2.24 or later"),
-    ([], {"PULL_FAILS": "1"}, f"couldn't pull {IMAGE}:{FIRST} (error above). Nothing was changed"),
+    ([], {"PULL_FAILS": "1"}, f"couldn't pull {pinned(FIRST)} (error above). Nothing was changed"),
 ])
 def test_install_stops_before_writing_anything_at_an_answer_or_a_host_it_cant_use(host, args, env, reason):
     if env.pop("PULL_FAILS", None):
@@ -946,6 +1010,42 @@ def test_install_refuses_a_port_in_use(host):
     assert not host.loam.exists()
 
 
+@pytest.mark.parametrize("break_it, reason", [
+    ("sigstore-down", "loam {v}'s SHA256SUMS isn't signed by github.com/example/loam's release workflow at {v}, or the"
+                      " signature couldn't be checked (error above; Sigstore out of reach?)"),
+    ("cosign-pull-fails", "couldn't get cosign (ghcr.io/sigstore/cosign/cosign:"),
+    ("another-tag", "loam {v}'s SHA256SUMS isn't signed by github.com/example/loam's release workflow at {v}"),
+    ("another-repository", "loam {v}'s SHA256SUMS isn't signed by github.com/example/loam's release workflow at {v}"),
+    ("changed", "compose.yml isn't the one loam's signed SHA256SUMS lists: a download cut short, or a file changed since the release"),
+    ("unsigned", "couldn't download loam {v}'s signed sums (SHA256SUMS and SHA256SUMS.sigstore.json)"),
+    ("unpinned", "loam {v}'s compose.yml doesn't pin loam's image by its digest"),
+])
+def test_install_uses_nothing_of_a_release_it_cant_verify(host, break_it, reason):
+    """Fail closed: a signature that's wrong, or one that can't be checked at all, stops install.sh before it writes
+    anything or pulls an image; never a warning and on."""
+    v = FIRST
+    folder = host.release(v)
+    match break_it:
+        case "sigstore-down" | "cosign-pull-fails":
+            (host.tmp / break_it).touch()
+        case "another-tag":  # a real signature of this workflow, of another release's sums
+            host.sign(v, identity=signer(NEXT))
+        case "another-repository":  # a fork's release workflow, signing these very sums
+            host.sign(v, identity=signer(v, repo="someone/loam"))
+        case "changed":  # after it was signed
+            (folder / "compose.yml").write_text((folder / "compose.yml").read_text() + "# changed\n")
+        case "unsigned":  # as 2026.12.0, the first release
+            (folder / "SHA256SUMS.sigstore.json").unlink()
+        case "unpinned":  # signed, but naming its image by tag only, as 2026.12.0's compose.yml does
+            text = (folder / "compose.yml").read_text().replace(f"@{digest(v)}", "")
+            (folder / "compose.yml").write_text(text)
+            host.sign(v)
+    result = host.install()
+    assert_failed(result, reason.format(v=v))
+    assert not host.loam.exists() and " pull " not in host.docker_calls() and host.state() == "missing"
+    assert not any((host.tmp / "cosign").glob("*")) and "Nothing was changed" in result.stderr
+
+
 def test_from_a_checkout_it_needs_the_repository_and_installs_its_newest_release(host):
     assert_failed(host.run(INSTALL / "install.sh"), "which GitHub repository does loam come from? Name it with --repo OWNER/NAME")
     host.publish(NEXT)
@@ -956,12 +1056,9 @@ def test_from_a_checkout_it_needs_the_repository_and_installs_its_newest_release
 
 # --- update.sh --------------------------------------------------------------------------------------------------------
 
-def publish_next(host: Host) -> Path:
+def publish_next(host: Host, actions: str = "") -> Path:
     """NEXT, with files of its own: a rollback that kept any of them would show."""
-    release = host.publish(NEXT)
-    for name in FILES:
-        (release / name).write_text((release / name).read_text() + f"# {NEXT}\n")
-    return release
+    return host.publish(NEXT, marked=True, actions=actions)
 
 
 def restores(host: Host) -> list[str]:
@@ -996,7 +1093,7 @@ def test_update_backs_up_moves_to_the_newest_release_and_rebuilds_the_runner(hos
     assert stat.S_IMODE((host.loam / ".env").stat().st_mode) == 0o600
     for name in FILES:
         assert (host.loam / name).read_bytes() == (release / name).read_bytes(), name
-    calls = host.docker_calls().split(f"docker pull {IMAGE}:{NEXT}\n", 1)[1]  # the update's, after its pull
+    calls = host.docker_calls().split(f"docker pull {pinned(NEXT)}\n", 1)[1]  # the update's, after its pull
     assert calls.index("exec loam loam backup") < calls.index("build --build-arg RUNTIMES=claude-code -t loam-agent-runner:local") < calls.index(" up -d")
     assert "restart loam-egress loam-egress-openai" in calls  # they read runner/'s lists anew
     assert sorted(p.name for p in host.loam.iterdir() if p.name.startswith(".")) == [".env"] and restores(host) == []
@@ -1006,7 +1103,7 @@ def test_update_backs_up_moves_to_the_newest_release_and_rebuilds_the_runner(hos
     host.publish(later)
     assert_ok(host.run(host.loam / "update.sh"), f"loam runs {later}, updated from {NEXT}; the database from before is"
                                                  f" {next(iter((host.tmp / 'backups').glob(f'loam-*-before-{later}.db')))}")
-    calls = host.docker_calls().split(f"docker pull {IMAGE}:{later}\n", 1)[1]
+    calls = host.docker_calls().split(f"docker pull {pinned(later)}\n", 1)[1]
     assert "docker compose --profile core --profile runners --profile orchestrator up -d\n" in calls and "orchestrator-token" not in calls
     assert host.dotenv()["LOAM_ORCHESTRATOR_TOKEN"] == new and orchestrator_tokens(host) == 2  # the first install's, and the update's
 
@@ -1017,9 +1114,8 @@ def test_update_shows_the_steps_of_every_release_since_the_installed_one_and_ask
     terminal, it stops unless --steps-done says they're done."""
     assert_ok(host.install())
     later = "2026.12.0"
-    publish_next(host).joinpath("actions.txt").write_text(f"{NEXT}\nSet A.\n\n{FIRST}\nAt its install already.\n")
-    host.publish(later).joinpath("actions.txt").write_text(
-        f"{later}\nSet B.\nSet C.\n\n{NEXT}\nSet A.\n\n{FIRST}\nAt its install already.\n")
+    publish_next(host, f"{NEXT}\nSet A.\n\n{FIRST}\nAt its install already.\n")
+    host.publish(later, actions=f"{later}\nSet B.\nSet C.\n\n{NEXT}\nSet A.\n\n{FIRST}\nAt its install already.\n")
     env = (host.loam / ".env").read_bytes()
 
     result = host.run(host.loam / "update.sh")
@@ -1039,13 +1135,13 @@ def test_update_shows_the_steps_of_every_release_since_the_installed_one_and_ask
     assert f"\n  From loam {later}:\n  - Set B.\n  - Set C.\n" in result.stdout and "Set A." not in result.stdout
     assert host.dotenv()["LOAM_VERSION"] == later
 
-    host.publish("2026.12.1").joinpath("actions.txt").write_text("Set D.\n")
+    host.publish("2026.12.1", actions="Set D.\n")
     assert_failed(host.run(host.loam / "update.sh", "--steps-done"),
                   "loam 2026.12.1's actions.txt has 'Set D.' where a version should be. Nothing was changed")
-    host.publish("2026.12.2").joinpath("actions.txt").write_text("2026.12.2\nSet E.\n2026.12.1\nSet D.\n")
+    host.publish("2026.12.2", actions="2026.12.2\nSet E.\n2026.12.1\nSet D.\n")
     assert_failed(host.run(host.loam / "update.sh", "--steps-done"), "loam 2026.12.2's actions.txt has a version where a"
                                                                       " step should be (a blank line missing?). Nothing was changed")
-    host.publish("2026.12.3").joinpath("actions.txt").write_text("2026.12.3\nSet \033[2Jit.\n")
+    host.publish("2026.12.3", actions="2026.12.3\nSet \033[2Jit.\n")
     escaped = host.run(host.loam / "update.sh", "--steps-done")
     assert_failed(escaped, "loam 2026.12.3's actions.txt isn't plain text. Nothing was changed")
     assert "\033" not in escaped.stdout + escaped.stderr
@@ -1062,7 +1158,7 @@ def test_update_stops_at_a_backup_that_didnt_arrive_whole(host):
     result = host.run(host.loam / "update.sh")
     assert_failed(result, f"the backup copied here, {host.home}/loam-backups/loam-")
     assert "has 10 bytes, and the one in loam" in result.stderr and "Nothing was updated" in result.stderr
-    assert (host.loam / ".env").read_bytes() == env and f" pull {IMAGE}:{NEXT}" in host.docker_calls()
+    assert (host.loam / ".env").read_bytes() == env and f" pull {pinned(NEXT)}" in host.docker_calls()
     assert host.docker_calls().count(" up -d") == 1  # the install's only
 
 
@@ -1297,15 +1393,34 @@ def test_a_backup_folder_with_a_colon_is_refused_as_compose_couldnt_mount_it(hos
     assert not host.loam.exists()
 
 
+@pytest.mark.parametrize("break_it", ["sigstore-down", "actions.txt", "runner.tar.gz"])
+def test_update_uses_nothing_of_a_release_it_cant_verify(host, break_it):
+    """update.sh checks the signature before it reads anything of the release, its steps included, and each download
+    against the signed sums: what fails leaves the install as it was, without a pull."""
+    assert_ok(host.install())
+    folder = publish_next(host, f"{NEXT}\nSet A.\n")
+    env = (host.loam / ".env").read_bytes()
+    if break_it == "sigstore-down":
+        (host.tmp / "sigstore-down").touch()
+    else:
+        (folder / break_it).write_bytes((folder / break_it).read_bytes() + b"\n")
+    result = host.run(host.loam / "update.sh", "--steps-done")
+    assert_failed(result, f"{break_it} isn't the one loam's signed SHA256SUMS lists" if "." in break_it else
+                  f"loam {NEXT}'s SHA256SUMS isn't signed by github.com/{OWNER_REPO}'s release workflow at {NEXT}")
+    assert ("Set A." in result.stdout) == (break_it == "runner.tar.gz")  # steps only from an actions.txt that's verified
+    assert (host.loam / ".env").read_bytes() == env and not list(host.loam.glob(".loam-*"))
+    assert f" pull {IMAGE}:{NEXT}" not in host.docker_calls() and host.dotenv()["LOAM_VERSION"] == FIRST
+
+
 def test_update_refuses_an_older_release_and_changes_nothing_when_a_download_fails(host):
     host.publish(NEXT)
     assert_ok(host.install(version=NEXT))
     env = (host.loam / ".env").read_bytes()
     assert_failed(host.run(host.loam / "update.sh", "--version", FIRST), f"loam {NEXT} is installed, and {FIRST} is older")
-    assert_failed(host.run(host.loam / "update.sh", "--version", "2026.11.2"), "couldn't download actions.txt of loam 2026.11.2")
+    assert_failed(host.run(host.loam / "update.sh", "--version", "2026.11.2"), "couldn't download loam 2026.11.2's signed sums")
     (host.tmp / "pull-fails").touch()
     host.publish("2026.12.0")
-    assert_failed(host.run(host.loam / "update.sh"), f"couldn't pull {IMAGE}:2026.12.0 (error above). Nothing was changed")
+    assert_failed(host.run(host.loam / "update.sh"), f"couldn't pull {pinned('2026.12.0')} (error above). Nothing was changed")
     assert (host.loam / ".env").read_bytes() == env and not list(host.loam.glob(".loam-*"))
 
 

@@ -57,25 +57,34 @@ def test_the_image_is_the_owners_loam_in_lower_case():
             release.image(wrong)
 
 
-def test_the_releases_compose_runs_its_own_version_of_its_owners_image():
+DIGEST = "sha256:" + "ab" * 32  # an image's, as the image job's build gives it
+
+
+def test_the_releases_compose_runs_its_own_image_of_its_owners_by_digest():
+    """By digest: a tag moved later can't change what an install runs. The tag stays before it, `:${LOAM_VERSION`, for
+    2026.12.0's update.sh, which finds the image by it (image_of) and pulls it by tag."""
     text = (ROOT / "compose.yml").read_text()
-    pinned = release.release_compose(text, "ghcr.io/some-owner/loam", "2026.11.0")
+    pinned = release.release_compose(text, "ghcr.io/some-owner/loam", "2026.11.0", DIGEST)
     services = yaml.safe_load(pinned)["services"]
-    want = "${LOAM_IMAGE:-ghcr.io/some-owner/loam:${LOAM_VERSION:-2026.11.0}}"
+    want = f"${{LOAM_IMAGE:-ghcr.io/some-owner/loam:${{LOAM_VERSION:-2026.11.0}}@{DIGEST}}}"
     assert services["loam"]["image"] == services["orchestrator"]["image"] == want
     changed = [(a, b) for a, b in zip(text.splitlines(), pinned.splitlines(), strict=True) if a != b]
     assert len(changed) == 2  # those two lines, nothing else
     with pytest.raises(ValueError, match="names no image"):
-        release.release_compose(text.replace(":-latest}", ":-main}"), "ghcr.io/some-owner/loam", "2026.11.0")
+        release.release_compose(text.replace(":-latest}", ":-main}"), "ghcr.io/some-owner/loam", "2026.11.0", DIGEST)
+    for wrong in ("", "sha256:abc", DIGEST.upper(), "latest", DIGEST + "\n"):
+        with pytest.raises(ValueError, match="isn't an image's digest"):
+            release.release_compose(text, "ghcr.io/some-owner/loam", "2026.11.0", wrong)
 
 
 def test_check_prints_the_outputs_and_a_wrong_tag_prints_nothing_the_workflow_would_read(tmp_path):
     """release.yml appends its stdout to $GITHUB_OUTPUT: a wrong tag says why on stderr and stops the run."""
     run = lambda *args: subprocess.run([sys.executable, str(ROOT / "scripts" / "release.py"), *args], capture_output=True, text=True)
-    ok = run("check", "2026.11.0", "Some-Owner", str(tmp_path / "assets"))
+    ok = run("check", "2026.11.0", "Some-Owner", str(tmp_path / "assets"), DIGEST)
     assert (ok.returncode, ok.stdout) == (0, "version=2026.11.0\nimage=ghcr.io/some-owner/loam\n"), ok.stderr
-    assert "ghcr.io/some-owner/loam:${LOAM_VERSION:-2026.11.0}" in (tmp_path / "assets" / "compose.yml").read_text()
-    for args in (["check", "2026.11.01", "owner"], ["check", "2026.11.0", "a/b"], ["check", "2026.11.0"], ["tag"]):
+    assert f"ghcr.io/some-owner/loam:${{LOAM_VERSION:-2026.11.0}}@{DIGEST}" in (tmp_path / "assets" / "compose.yml").read_text()
+    for args in (["check", "2026.11.01", "owner"], ["check", "2026.11.0", "a/b"], ["check", "2026.11.0"], ["tag"],
+                 ["check", "2026.11.0", "owner", str(tmp_path / "other")], ["check", "2026.11.0", "owner", str(tmp_path / "other"), "latest"]):
         wrong = run(*args)
         assert wrong.returncode != 0 and wrong.stdout == "" and wrong.stderr, args
 
@@ -339,7 +348,7 @@ def test_release_runs_only_on_githubs_runners_with_pinned_actions_and_no_secret(
     jobs = workflow["jobs"]
     assert {name: job["permissions"] for name, job in jobs.items()} == {
         "image": {"contents": "read", "packages": "write", "id-token": "write"},
-        "release": {"contents": "write", "packages": "read"},
+        "release": {"contents": "write", "packages": "read", "id-token": "write"},  # SHA256SUMS signed keyless
     }
     assert jobs["image"]["if"] == "${{ !github.event.repository.private }}" and jobs["release"]["needs"] == "image"
     assert all(hosted(line) for line in runs_on(WORKFLOWS)["release.yml"]) and len(runs_on(WORKFLOWS)["release.yml"]) == 2
