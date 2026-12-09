@@ -1,9 +1,10 @@
 # Releases (docs/RELEASING.md, ADR 0047): a pushed tag YYYY.MM.N publishes loam's image,
 # ghcr.io/<owner>/loam, for amd64 and arm64, signed keyless with cosign and with an SBOM; then a GitHub Release with
-# the release's compose.yml, its install scripts (ADR 0048), the steps an update needs from whoever updates
-# (actions.txt), the image's licence notices and notes from the merged pull requests. loam's image only: the agent
-# runner is never published (owner, 2026-11-18, ADR 0045), each host builds its own from runner/Dockerfile, which the
-# Release carries as runner.tar.gz.
+# the release's compose.yml (the image by its digest), its install scripts (ADR 0048), the steps an update needs from
+# whoever updates (actions.txt), the image's licence notices, SHA256SUMS of all of them, signed keyless too, which
+# install.sh and update.sh check before they use anything, and notes from the merged pull requests. loam's image only:
+# the agent runner is never published (owner, 2026-11-18, ADR 0045), each host builds its own from runner/Dockerfile,
+# which the Release carries as runner.tar.gz.
 # GitHub's runners only: on a self-hosted one in a public repository, whatever a tag points at would run there, and the
 # cut-over's export refuses any other runs-on. Every action is pinned by its commit; no secret but the run's own token.
 name: release
@@ -16,6 +17,12 @@ on:
 
 # Nothing by default: each job asks for what it needs.
 permissions: {}
+
+# cosign's release binary, pinned by version and by the sha256 its cosign_checksums.txt gives, as personal.yml pins
+# gitleaks; install/'s scripts verify with its image of the same version (COSIGN there, pinned by digest).
+env:
+  COSIGN_VERSION: 3.1.4
+  COSIGN_SUM: 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
 
 # One run per tag at a time, never cancelled half-way (an image pushed but not signed).
 concurrency:
@@ -108,20 +115,17 @@ jobs:
           provenance: mode=max
           push: true
 
-      # cosign's release binary, pinned by version and by the sha256 its cosign_checksums.txt gives, as personal.yml
-      # pins gitleaks. It signs the index by digest: both architectures and the attestations with it. Then it verifies
-      # the signature as the release's notes tell everyone to, so a release never says what doesn't hold, and only then
-      # points :latest at that digest: :latest is never an image without its signature.
+      # cosign (COSIGN_VERSION above) signs the index by digest: both architectures and the attestations with it. Then
+      # it verifies the signature as the release's notes tell everyone to, so a release never says what doesn't hold, and
+      # only then points :latest at that digest: :latest is never an image without its signature.
       - name: Sign (cosign, keyless)
         env:
-          VERSION: 3.1.4
-          SUM: 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
           IMAGE: ${{ steps.version.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
           IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign" "https://github.com/sigstore/cosign/releases/download/v$VERSION/cosign-linux-amd64"
-          echo "$SUM  $RUNNER_TEMP/cosign" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign" "https://github.com/sigstore/cosign/releases/download/v$COSIGN_VERSION/cosign-linux-amd64"
+          echo "$COSIGN_SUM  $RUNNER_TEMP/cosign" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/cosign"
           "$RUNNER_TEMP/cosign" sign --yes "$IMAGE@$DIGEST"
           "$RUNNER_TEMP/cosign" verify "$IMAGE@$DIGEST" --certificate-identity "$IDENTITY" \
@@ -135,13 +139,14 @@ jobs:
     permissions:
       contents: write # the Release and its assets
       packages: read # the image, for its notices: a new package is private until made public (docs/RELEASING.md)
+      id-token: write # cosign's keyless signature of SHA256SUMS, as the image's
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # every tag, for actions.txt
 
-      # The release's compose.yml (its image pinned to this version); actions.txt, the steps of install/actions/ by the
+      # The release's compose.yml (its image pinned to this version and its digest); actions.txt, the steps of install/actions/ by the
       # release whose tag first had each, and this one's at the top of its notes (docs/RELEASING.md); install/'s scripts
       # stamped with this repository (and install.sh with this version) and runner/ as runner.tar.gz, as
       # tests/test_install.py's STAMP, which its releases are made with (ADR 0048); and the licence notices out of the
@@ -156,7 +161,7 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           dir=$RUNNER_TEMP/assets
-          python3 scripts/release.py check "$TAG" "$OWNER" "$dir" >/dev/null
+          python3 scripts/release.py check "$TAG" "$OWNER" "$dir" "$DIGEST" >/dev/null
           python3 scripts/release.py actions "$TAG" "$dir" >"$RUNNER_TEMP/notes.md"
           for f in install.sh update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh; do
             sed -e "s|^REPO=\"\"|REPO=\"$GITHUB_REPOSITORY\"|" -e "s|^RELEASE=\"\"|RELEASE=\"$TAG\"|" "install/$f" >"$dir/$f"
@@ -169,8 +174,11 @@ jobs:
           tar -czf "$dir/loam-$TAG-licences.tar.gz" -C "$dir" licences
           test -s "$dir/licences/NOTICE"
 
-      # A draft first, published once every asset is up: never a release that lacks one. A draft a failed run left is
-      # replaced; a published release with this tag stops it.
+      # SHA256SUMS of every asset, signed keyless as the image is (SHA256SUMS.sigstore.json). install.sh and update.sh
+      # check it with exactly this identity, of $REPO stamped into them and the tag they install, before they use any
+      # asset (tests/test_install.py pins this contract); verified here as they verify it, so a release never ships
+      # what they'd refuse. Then a draft, published once every asset is up: never a release that lacks one. A draft a
+      # failed run left is replaced; a published release with this tag stops it.
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -180,6 +188,14 @@ jobs:
           IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
         run: |
           dir=$RUNNER_TEMP/assets
+          assets=("$dir"/{compose.yml,actions.txt,install.sh,update.sh,uninstall.sh,reset-totp.sh,reset-password.sh,unlock.sh,runner.tar.gz} "$dir/loam-$TAG-licences.tar.gz")
+          (cd "$dir" && sha256sum -- "${assets[@]##*/}" >SHA256SUMS)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign" "https://github.com/sigstore/cosign/releases/download/v$COSIGN_VERSION/cosign-linux-amd64"
+          echo "$COSIGN_SUM  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" sign-blob --yes --bundle "$dir/SHA256SUMS.sigstore.json" "$dir/SHA256SUMS" >/dev/null
+          "$RUNNER_TEMP/cosign" verify-blob --bundle "$dir/SHA256SUMS.sigstore.json" --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$dir/SHA256SUMS"
           if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
@@ -198,8 +214,12 @@ jobs:
           \`\`\`
           Its SBOM: \`docker buildx imagetools inspect $IMAGE:$TAG --format '{{ json .SBOM }}'\`. Its licence notices: \`/usr/share/licenses/loam\` in the image, and \`loam-$TAG-licences.tar.gz\` below.
 
+          The assets' sums, \`SHA256SUMS\`, are signed too: \`install.sh\` and \`update.sh\` check both before they use anything, and refuse a release they can't check. To check \`install.sh\` before you run it, beside \`SHA256SUMS\` and \`SHA256SUMS.sigstore.json\`:
+          \`\`\`bash
+          cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json --certificate-identity https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG --certificate-oidc-issuer https://token.actions.githubusercontent.com && grep '  install.sh\$' SHA256SUMS | shasum -a 256 -c
+          \`\`\`
+
           EOF
-          assets=("$dir"/{compose.yml,actions.txt,install.sh,update.sh,uninstall.sh,reset-totp.sh,reset-password.sh,unlock.sh,runner.tar.gz} "$dir/loam-$TAG-licences.tar.gz")
-          gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "loam $TAG" \
+          gh release create "$TAG" "${assets[@]}" "$dir/SHA256SUMS" "$dir/SHA256SUMS.sigstore.json" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "loam $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

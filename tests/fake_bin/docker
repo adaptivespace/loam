@@ -133,6 +133,53 @@ case $cmd in
     fi
     ;;
 esac
+# cosign in a container of its image by digest (install/'s signed). Its image is here once pulled (cosign-pulled), which
+# fails while cosign-pull-fails is there; create (--rm --pull never) needs it here, and keeps its arguments; cp puts a
+# file of the host into it, start -a runs verify-blob, rm -f removes it. A bundle, as tests/test_install.py signs a
+# release, is three lines: the certificate's identity, its issuer, and the sha256 of the blob it signs. sigstore-down:
+# Sigstore's trust root is out of reach.
+if [[ " $* " == *" ghcr.io/sigstore/cosign/cosign:"*@sha256:* ]]; then
+  case $cmd in
+    image) [ -e "$root/cosign-pulled" ] || { echo "Error: No such image: ${!#}" >&2; exit 1; }; exit 0 ;;
+    pull)
+      [ ! -e "$root/cosign-pull-fails" ] || { echo "Error response from daemon: Get \"https://ghcr.io/v2/\": dial tcp: lookup ghcr.io: no such host" >&2; exit 1; }
+      touch "$root/cosign-pulled"
+      exit 0
+      ;;
+    create)
+      [[ " $* " == *" --pull never "* && -e "$root/cosign-pulled" ]] || { echo "fake docker: create of cosign that would pull it" >&2; exit 1; }
+      while [[ $1 != ghcr.io/sigstore/cosign/cosign:* ]]; do shift; done
+      id=cosign-$RANDOM
+      mkdir -p "$root/cosign/$id"
+      printf '%s\n' "${@:2}" >"$root/cosign/$id/args"
+      echo "$id"
+      exit 0
+      ;;
+  esac
+fi
+if [ "$cmd" = cp ] && [[ ${2:-} == cosign-*:/* ]]; then exec cp "$1" "$root/cosign/${2%%:*}/${2##*/}"; fi
+if [ "$cmd" = rm ] && [[ ${!#} == cosign-* ]]; then rm -rf "$root/cosign/${!#}" && exit 0; fi
+if [ "$cmd" = start ] && [[ ${!#} == cosign-* ]]; then
+  box=$root/cosign/${!#}
+  mapfile -t argv <"$box/args"
+  set -- "${argv[@]}"
+  [ "$1" = verify-blob ] || { echo "fake cosign: $1 isn't faked" >&2; exit 1; }
+  shift
+  bundle="" identity="" issuer=""
+  while [ $# -gt 1 ]; do
+    case $1 in --bundle) bundle=$2 ;; --certificate-identity) identity=$2 ;; --certificate-oidc-issuer) issuer=$2 ;; *) exit 1 ;; esac
+    shift 2
+  done
+  [ ! -e "$root/sigstore-down" ] || { echo "Error: getting trusted root: tuf-repo-cdn.sigstore.dev: no such host" >&2; exit 1; }
+  { read -r signer && read -r signer_issuer && read -r sum; } <"$box/${bundle##*/}"
+  if [ "$identity" != "$signer" ] || [ "$issuer" != "$signer_issuer" ]; then
+    echo "Error: none of the expected identities matched what was in the certificate, got subjects [$signer] with issuer $signer_issuer" >&2
+    exit 1
+  fi
+  [ "$(sha256sum <"$box/${1##*/}" | cut -d ' ' -f 1)" = "$sum" ] || { echo "Error: invalid signature when validating ASN.1 encoded signature" >&2; exit 1; }
+  echo "Verified OK" >&2
+  exit 0
+fi
 case $cmd in
   inspect)
     typed=""

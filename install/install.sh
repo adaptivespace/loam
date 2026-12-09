@@ -4,14 +4,16 @@
 # for what --address and --https move), and started if it's down.
 #   1. checks Docker, Compose, curl and openssl
 #   2. finds the release (this script's own, else the newest) and downloads its compose.yml, update.sh, uninstall.sh,
-#      reset-totp.sh, reset-password.sh, unlock.sh and runner/
+#      reset-totp.sh, reset-password.sh, unlock.sh and runner/, once cosign found its SHA256SUMS signed by the release
+#      workflow of this repository at that version's tag; each must match it. If the signature can't be checked (no
+#      Sigstore, no cosign image), it stops as if it were wrong
 #   3. asks for the address, the backup folder and the agents' runtimes: the flags below answer them, and without a
 #      terminal their defaults do. The timezone is a setting in loam, which its first run in the browser suggests.
 #      On an install that's there it asks nothing: --address and --https move it to another address or https mode
 #   4. checks that the folder is new or an earlier run's, that no container or data volume of an earlier install is in
 #      the way, that loam's ports are free, and Docker Engine 26 or later with agents (an older one lets an agent's
 #      container resolve outside names, so it could leak data through DNS lookups)
-#   5. pulls loam's image
+#   5. pulls loam's image, by the digest its compose.yml pins
 #   6. writes the folder (default ~/loam): those files, and .env (mode 600) with a new LOAM_TOTP_KEY, LOAM_VERSION
 #      pinned, LOAM_PUBLIC_URL, LOAM_HTTPS, LOAM_TRUSTED_PROXY with --proxy, LOAM_BACKUP_DIR and COMPOSE_PROJECT_NAME,
 #      all before loam's first start, which fixes the domain of the UIDs of the events loam makes (loam/instance.py).
@@ -78,6 +80,7 @@ for _name in $(compgen -v LOAM_); do unset "$_name"; done
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
 _failed=""
 _env_tmp="" # .env as env_set writes it, beside it
+_cosign="" # cosign's container while signed checks a release with it
 if [ -t 1 ]; then _bold=$'\033[1m' _red=$'\033[31m' _green=$'\033[32m' _off=$'\033[0m'; else _bold="" _red="" _green="" _off=""; fi
 step() { printf '\n%s==> %s%s\n' "$_bold" "$*" "$_off"; }
 ok() { printf '%sOK: %s%s\n' "$_green" "$*" "$_off"; }
@@ -89,6 +92,7 @@ _on_exit() {
   local rc=$?
   cleanup || true
   if [ -n "$_env_tmp" ]; then rm -f "$_env_tmp"; fi
+  if [ -n "$_cosign" ]; then docker rm -f "$_cosign" >/dev/null 2>&1 || true; fi
   if [ "$rc" -ne 0 ] && [ -z "$_failed" ]; then
     printf '%sFAILED: %s stopped (exit %s); the error is above%s\n' "$_red" "$ME" "$rc" "$_off" >&2
   fi
@@ -239,6 +243,68 @@ latest() { # sets LATEST: the newest release's version, where github.com/$REPO/r
     fail "couldn't ask https://github.com/$REPO/releases for its newest release (error above)"
   LATEST=${url##*/}
   [[ $LATEST =~ $VERSION_RE ]] || fail "github.com/$REPO's newest release is '$LATEST', not a version like 2026.11.0"
+}
+digest_of() { # digest_of <compose.yml>: the digest its loam service's image is pinned to (sha256:…); nothing for a
+  # compose.yml from before releases pinned it (2026.12.0's)
+  # shellcheck disable=SC2016 # compose's ${…}, as it is in the file
+  sed -n 's/^ *image: \${LOAM_IMAGE:-[^:}]*:\${LOAM_VERSION:-[^}]*}@\(sha256:[0-9a-f]\{64\}\)}.*/\1/p' "$1" | sed -n 1p
+}
+# Verified releases (ADR 0048): the release workflow signs SHA256SUMS, the sums of every asset, keyless; cosign, run as
+# its image pinned by digest, checks that the signature is that workflow's at that tag of $REPO, then the sums each
+# download. Never skipped: a signature that can't be checked (Sigstore out of reach, no cosign image) stops it as a wrong
+# one does
+COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d
+SUMS=(shasum -a 256) # macOS has no sha256sum; a Linux without perl's shasum has coreutils' sha256sum, which reads the same
+command -v shasum >/dev/null || SUMS=(sha256sum)
+bounded() { # bounded <seconds> <command>...: the command, ended (TERM) once it has run that long; its status. In the
+  # background and watched, as macOS has no timeout: no download or check of a release waits for ever
+  local pid ticks=0
+  "${@:2}" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$ticks" -ge $(($1 * 5)) ]; then
+      kill "$pid" 2>/dev/null || true
+      echo "  $2 $3 took more than $1 s; stopped." >&2
+      break
+    fi
+    sleep 0.2
+    ticks=$((ticks + 1))
+  done
+  wait "$pid"
+}
+signed() { # signed <version> <folder>: that release's SHA256SUMS into <folder>, once cosign found it signed by
+  # github.com/$REPO's .github/workflows/release.yml at the tag <version> (a contract tests/test_install.py pins)
+  local rc=0
+  { "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS" "https://github.com/$REPO/releases/download/$1/SHA256SUMS" &&
+    "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS.sigstore.json" "https://github.com/$REPO/releases/download/$1/SHA256SUMS.sigstore.json"; } ||
+    fail "couldn't download loam $1's signed sums (SHA256SUMS and SHA256SUMS.sigstore.json) from https://github.com/$REPO/releases (error above): a release from before they were signed has none. Nothing was changed"
+  chmod 644 "$2/SHA256SUMS" "$2/SHA256SUMS.sigstore.json" # readable by cosign's own user in its container
+  if ! docker image inspect "$COSIGN" >/dev/null 2>&1; then
+    bounded 600 docker pull -q "$COSIGN" >/dev/null ||
+      fail "couldn't pull cosign ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  fi
+  # Copied in, not mounted: a bind mount fails where Docker doesn't share the folder, or SELinux labels it; a copy
+  # doesn't. --rm, and _cosign for the EXIT trap: no container left behind by Ctrl-C, nor once it ran
+  _cosign=$(docker create --rm --pull never "$COSIGN" verify-blob --bundle /home/nonroot/SHA256SUMS.sigstore.json \
+    --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$1" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com /home/nonroot/SHA256SUMS) ||
+    fail "couldn't make cosign's container ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  { docker cp "$2/SHA256SUMS" "$_cosign:/home/nonroot/SHA256SUMS" >/dev/null &&
+    docker cp "$2/SHA256SUMS.sigstore.json" "$_cosign:/home/nonroot/SHA256SUMS.sigstore.json" >/dev/null &&
+    bounded 120 docker start -a "$_cosign"; } || rc=$?
+  docker rm -f "$_cosign" >/dev/null 2>&1 || true
+  _cosign=""
+  [ "$rc" = 0 ] ||
+    fail "loam $1's SHA256SUMS isn't signed by github.com/$REPO's release workflow at $1, or the signature couldn't be checked (error above; Sigstore out of reach?), so nothing of it is used. Nothing was changed"
+  echo "  loam $1 is signed by github.com/$REPO's release workflow at its tag; each download must match its SHA256SUMS."
+}
+summed() { # summed <folder> <asset>...: each of those downloads in <folder> has the sum the signed SHA256SUMS there gives it
+  local asset line
+  for asset in "${@:2}"; do
+    line=$(awk -v a="$asset" '$2 == a' "$1/SHA256SUMS")
+    { [ -n "$line" ] && (cd "$1" && printf '%s\n' "$line" | "${SUMS[@]}" -c >/dev/null); } ||
+      fail "$asset isn't the one loam's signed SHA256SUMS lists: a download cut short, or a file changed since the release. Nothing was changed"
+  done
 }
 # --- The end of the lines they share ---
 
@@ -457,7 +523,7 @@ else
 fi
 
 step "1. Docker, Compose, curl and openssl"
-need docker curl openssl tar
+need docker curl openssl tar "${SUMS[0]}"
 engine=$(docker version -f '{{.Server.Version}}' 2>/dev/null) ||
   fail "Docker doesn't answer: start it (Docker Desktop, or the docker service), then run this again"
 compose_version=$(docker compose version --short 2>/dev/null) ||
@@ -493,7 +559,9 @@ for asset in compose.yml update.sh uninstall.sh reset-totp.sh reset-password.sh 
   # A new install gets them all, in place of anything an earlier run left; an install that's there only what it lacks
   case $asset in runner.tar.gz) have=$dir/runner/Dockerfile ;; *) have=$dir/$asset ;; esac
   if [ -n "$existing" ] && [ -e "$have" ]; then continue; fi
+  if [ -z "$fetched" ]; then signed "$version" "$stage"; fi # before the first download is used
   fetch "$version" "$asset" "$stage/$asset"
+  summed "$stage" "$asset"
   fetched="$fetched $asset"
 done
 if [ -e "$stage/runner.tar.gz" ]; then
@@ -625,10 +693,18 @@ if [ -n "$build" ]; then
 fi
 
 step "5. loam's image"
-if [ -n "$existing" ] && docker image inspect "$image:$version" >/dev/null 2>&1; then
+# As compose.yml names it, with .env's LOAM_VERSION: by the digest, which Docker pulls whatever the tag points at now. A
+# downloaded compose.yml (checked above) must pin one; an install's own from 2026.12.0 names it by tag, as compose would
+# pull it anyway, and update.sh moves that install to a release that pins it
+digest=$(digest_of "$compose_file")
+if [ -z "$digest" ] && [ "$compose_file" = "$stage/compose.yml" ]; then
+  fail "loam $version's compose.yml doesn't pin loam's image by its digest. Nothing was changed"
+fi
+pull=$image:$version${digest:+@$digest}
+if [ -n "$existing" ] && docker image inspect "$pull" >/dev/null 2>&1; then
   echo "  $image:$version is here."
 else
-  docker pull "$image:$version" || fail "couldn't pull $image:$version (error above). Nothing was changed"
+  docker pull "$pull" || fail "couldn't pull $pull (error above). Nothing was changed"
 fi
 
 step "6. The files in $dir"

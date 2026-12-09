@@ -3,8 +3,11 @@
 #   1. finds the release: the one you name, else the newest; at the version installed already, it changes nothing.
 #      Then the steps an update to it needs from you, of every release since the one installed (its actions.txt): it
 #      shows them and asks whether they're done, before it changes anything
+#      Before it reads anything of the release, cosign checks that its SHA256SUMS is signed by the release workflow of
+#      this repository at that version's tag; every download must then match it. If the signature can't be checked
+#      (no Sigstore, no cosign image), it stops as if it were wrong
 #   2. downloads its compose.yml, update.sh, uninstall.sh, reset-totp.sh, reset-password.sh, unlock.sh and runner/, and
-#      pulls its image; if any of that fails, nothing has changed
+#      pulls its image by the digest its compose.yml pins; if any of that fails, nothing has changed
 #   3. starts loam if it's down, and backs up its database to LOAM_BACKUP_DIR (.env) as
 #      loam-<date>-<time>-before-<version>.db, checked against the copy in the container: migrations run when the new
 #      version starts
@@ -43,6 +46,7 @@ for _name in $(compgen -v LOAM_); do unset "$_name"; done
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
 _failed=""
 _env_tmp="" # .env as env_set writes it, beside it
+_cosign="" # cosign's container while signed checks a release with it
 if [ -t 1 ]; then _bold=$'\033[1m' _red=$'\033[31m' _green=$'\033[32m' _off=$'\033[0m'; else _bold="" _red="" _green="" _off=""; fi
 step() { printf '\n%s==> %s%s\n' "$_bold" "$*" "$_off"; }
 ok() { printf '%sOK: %s%s\n' "$_green" "$*" "$_off"; }
@@ -54,6 +58,7 @@ _on_exit() {
   local rc=$?
   cleanup || true
   if [ -n "$_env_tmp" ]; then rm -f "$_env_tmp"; fi
+  if [ -n "$_cosign" ]; then docker rm -f "$_cosign" >/dev/null 2>&1 || true; fi
   if [ "$rc" -ne 0 ] && [ -z "$_failed" ]; then
     printf '%sFAILED: %s stopped (exit %s); the error is above%s\n' "$_red" "$ME" "$rc" "$_off" >&2
   fi
@@ -205,6 +210,68 @@ latest() { # sets LATEST: the newest release's version, where github.com/$REPO/r
   LATEST=${url##*/}
   [[ $LATEST =~ $VERSION_RE ]] || fail "github.com/$REPO's newest release is '$LATEST', not a version like 2026.11.0"
 }
+digest_of() { # digest_of <compose.yml>: the digest its loam service's image is pinned to (sha256:…); nothing for a
+  # compose.yml from before releases pinned it (2026.12.0's)
+  # shellcheck disable=SC2016 # compose's ${…}, as it is in the file
+  sed -n 's/^ *image: \${LOAM_IMAGE:-[^:}]*:\${LOAM_VERSION:-[^}]*}@\(sha256:[0-9a-f]\{64\}\)}.*/\1/p' "$1" | sed -n 1p
+}
+# Verified releases (ADR 0048): the release workflow signs SHA256SUMS, the sums of every asset, keyless; cosign, run as
+# its image pinned by digest, checks that the signature is that workflow's at that tag of $REPO, then the sums each
+# download. Never skipped: a signature that can't be checked (Sigstore out of reach, no cosign image) stops it as a wrong
+# one does
+COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d
+SUMS=(shasum -a 256) # macOS has no sha256sum; a Linux without perl's shasum has coreutils' sha256sum, which reads the same
+command -v shasum >/dev/null || SUMS=(sha256sum)
+bounded() { # bounded <seconds> <command>...: the command, ended (TERM) once it has run that long; its status. In the
+  # background and watched, as macOS has no timeout: no download or check of a release waits for ever
+  local pid ticks=0
+  "${@:2}" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$ticks" -ge $(($1 * 5)) ]; then
+      kill "$pid" 2>/dev/null || true
+      echo "  $2 $3 took more than $1 s; stopped." >&2
+      break
+    fi
+    sleep 0.2
+    ticks=$((ticks + 1))
+  done
+  wait "$pid"
+}
+signed() { # signed <version> <folder>: that release's SHA256SUMS into <folder>, once cosign found it signed by
+  # github.com/$REPO's .github/workflows/release.yml at the tag <version> (a contract tests/test_install.py pins)
+  local rc=0
+  { "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS" "https://github.com/$REPO/releases/download/$1/SHA256SUMS" &&
+    "${CURL[@]}" --max-filesize 1048576 -o "$2/SHA256SUMS.sigstore.json" "https://github.com/$REPO/releases/download/$1/SHA256SUMS.sigstore.json"; } ||
+    fail "couldn't download loam $1's signed sums (SHA256SUMS and SHA256SUMS.sigstore.json) from https://github.com/$REPO/releases (error above): a release from before they were signed has none. Nothing was changed"
+  chmod 644 "$2/SHA256SUMS" "$2/SHA256SUMS.sigstore.json" # readable by cosign's own user in its container
+  if ! docker image inspect "$COSIGN" >/dev/null 2>&1; then
+    bounded 600 docker pull -q "$COSIGN" >/dev/null ||
+      fail "couldn't pull cosign ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  fi
+  # Copied in, not mounted: a bind mount fails where Docker doesn't share the folder, or SELinux labels it; a copy
+  # doesn't. --rm, and _cosign for the EXIT trap: no container left behind by Ctrl-C, nor once it ran
+  _cosign=$(docker create --rm --pull never "$COSIGN" verify-blob --bundle /home/nonroot/SHA256SUMS.sigstore.json \
+    --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$1" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com /home/nonroot/SHA256SUMS) ||
+    fail "couldn't make cosign's container ($COSIGN) to check loam $1's signature with (error above). Nothing was changed"
+  { docker cp "$2/SHA256SUMS" "$_cosign:/home/nonroot/SHA256SUMS" >/dev/null &&
+    docker cp "$2/SHA256SUMS.sigstore.json" "$_cosign:/home/nonroot/SHA256SUMS.sigstore.json" >/dev/null &&
+    bounded 120 docker start -a "$_cosign"; } || rc=$?
+  docker rm -f "$_cosign" >/dev/null 2>&1 || true
+  _cosign=""
+  [ "$rc" = 0 ] ||
+    fail "loam $1's SHA256SUMS isn't signed by github.com/$REPO's release workflow at $1, or the signature couldn't be checked (error above; Sigstore out of reach?), so nothing of it is used. Nothing was changed"
+  echo "  loam $1 is signed by github.com/$REPO's release workflow at its tag; each download must match its SHA256SUMS."
+}
+summed() { # summed <folder> <asset>...: each of those downloads in <folder> has the sum the signed SHA256SUMS there gives it
+  local asset line
+  for asset in "${@:2}"; do
+    line=$(awk -v a="$asset" '$2 == a' "$1/SHA256SUMS")
+    { [ -n "$line" ] && (cd "$1" && printf '%s\n' "$line" | "${SUMS[@]}" -c >/dev/null); } ||
+      fail "$asset isn't the one loam's signed SHA256SUMS lists: a download cut short, or a file changed since the release. Nothing was changed"
+  done
+}
 # --- The end of the lines they share ---
 
 target="" restore="" yes="" steps_done=""
@@ -227,7 +294,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 in_install
-need docker curl tar
+need docker curl tar "${SUMS[0]}"
 current=$(env_get LOAM_VERSION) || fail ".env has no LOAM_VERSION: it isn't install.sh's"
 backups=$(env_get LOAM_BACKUP_DIR) || backups=$HOME/loam-backups
 runtimes=$(runner_runtimes) # the agent runner's, if agents are set up here
@@ -353,11 +420,13 @@ fi
 echo "  From loam $current to $target, from github.com/$REPO."
 # Beside .env, so that moving runner/ in and out is a rename, never a copy that could stop half-way
 stage=$(mktemp -d .loam-update.XXXXXX)
+signed "$target" "$stage" # before anything of the release is read
 
 # The steps an update needs from you (docs/RELEASING.md): $target's actions.txt holds those of every release up to it,
 # newest first, a block each: its version, then a step a line. Every release from 2026.12.1 on has one; at most 1 MB.
 "${CURL[@]}" --max-filesize 1048576 -o "$stage/actions.txt" "https://github.com/$REPO/releases/download/$target/actions.txt" ||
   fail "couldn't download actions.txt of loam $target from https://github.com/$REPO/releases (error above). Nothing was changed"
+summed "$stage" actions.txt
 steps="" block="" version=""
 while IFS= read -r line || [ -n "$line" ]; do
   [[ $line != *[[:cntrl:]]* ]] || fail "loam $target's actions.txt isn't plain text. Nothing was changed"
@@ -388,12 +457,17 @@ if [ -n "$steps" ]; then
 fi
 
 step "2. Download loam $target"
-for asset in compose.yml update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh runner.tar.gz; do fetch "$target" "$asset" "$stage/$asset"; done
+for asset in compose.yml update.sh uninstall.sh reset-totp.sh reset-password.sh unlock.sh runner.tar.gz; do
+  fetch "$target" "$asset" "$stage/$asset"
+  summed "$stage" "$asset"
+done
 tar -xzf "$stage/runner.tar.gz" -C "$stage"
 [ -f "$stage/runner/Dockerfile" ] || fail "runner.tar.gz of loam $target holds no runner/Dockerfile. Nothing was changed"
 image=$(image_of "$stage/compose.yml")
-[ -n "$image" ] || fail "loam $target's compose.yml names no image of loam's. Nothing was changed"
-docker pull "$image:$target" || fail "couldn't pull $image:$target (error above). Nothing was changed"
+digest=$(digest_of "$stage/compose.yml")
+{ [ -n "$image" ] && [ -n "$digest" ]; } || fail "loam $target's compose.yml names no image of loam's by its digest. Nothing was changed"
+# As compose.yml names it once .env says $target: by the digest, which Docker pulls whatever the tag points at now
+docker pull "$image:$target@$digest" || fail "couldn't pull $image:$target@$digest (error above). Nothing was changed"
 
 step "3. Back up the database"
 if [ "$(state)" != running ] || [ "$(health)" != healthy ]; then
