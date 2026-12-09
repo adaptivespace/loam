@@ -37,7 +37,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from loam import agent_setup, attachments, auth, backups, db, goals
+from loam import agent_setup, attachments, auth, backups, db, goals, releases
 from loam.agents import OWNER_ID as ME
 from loam.app import create_app
 from loam.config import Settings
@@ -985,7 +985,9 @@ def test_a_new_install_writes_only_into_a_folder_of_its_own(host):
     assert [p.name for p in host.loam.iterdir()] == ["compose.yml"] and "nginx" in (host.loam / "compose.yml").read_text()
     for name in FILES:  # an earlier run's, cut short
         shutil.copy(host.release(FIRST) / name, host.loam / name)
-    (host.loam / ".loam-env.abc123").write_text("")
+    for name in (".loam-env.abc123", "update.log", ".loam-failed"):
+        (host.loam / name).write_text("")
+    (host.loam / ".loam-lock").mkdir()
     assert_ok(host.install())
 
 
@@ -1450,6 +1452,272 @@ def test_update_refuses_an_older_release_and_changes_nothing_when_a_download_fai
     assert (host.loam / ".env").read_bytes() == env and not list(host.loam.glob(".loam-*"))
 
 
+# --- update.sh --request: the update a click in Settings → About asked for (ADR 0070) ---------------------------------
+
+def click(host: Host, version: str, running: str = FIRST) -> None:
+    """About's button, as POST /ui/api/release/update stores the request, in a loam that runs `running` (its
+    LOAM_REVISION, which `loam update-take` takes only a newer version than)."""
+    (host.tmp / "env-loam").write_text(f"LOAM_REVISION={running}\n")
+    with closing(sqlite3.connect(host.volume / "loam.db")) as c, c:
+        c.execute("UPDATE release_update SET asked = ?, asked_at = ? WHERE id = 1", (version, releases._iso(datetime.now(UTC))))
+
+
+def watcher(host: Host) -> subprocess.CompletedProcess:
+    """The host's watcher, every 5 minutes: update.sh --request, whose output it discards."""
+    return host.run(host.loam / "update.sh", "--request")
+
+
+def update_row(host: Host) -> dict:
+    """loam's release_update row: the request, the heartbeat, the status line."""
+    with closing(sqlite3.connect(host.volume / "loam.db")) as c:
+        c.row_factory = sqlite3.Row
+        return dict(c.execute("SELECT * FROM release_update").fetchone())
+
+
+def update_log(host: Host) -> str:
+    log = host.loam / "update.log"
+    return log.read_text() if log.exists() else ""
+
+
+def answers(host: Host, command: str, script: str) -> None:
+    """`loam <command>` in loam's container runs the shell lines `script` instead; loam's other commands are its own."""
+    shim = host.tmp / "bin" / "loam"
+    shim.write_text(f'#!/bin/bash\nif [ "$1" = {command} ]; then\n{script}\nfi\nexec "{ROOT / "tests" / "fake_bin" / "loam"}" "$@"\n')
+    shim.chmod(0o755)
+
+
+def dotfiles(host: Host) -> list[str]:
+    return sorted(p.name for p in host.loam.iterdir() if p.name.startswith("."))
+
+
+def test_request_mode_installs_exactly_the_version_a_click_asked_for_saying_how_it_goes(host):
+    assert_ok(host.install())
+    publish_next(host)
+    later = "2026.11.2"
+    host.publish(later)  # the newest: a click's version is the one installed, never the newest
+    assert_failed(host.run(host.loam / "update.sh", "--request", "--steps-done"), "--request goes alone. Nothing was changed")
+    assert_failed(host.run(host.loam / "update.sh", "--request", "--repo", "someone/loam"), "--request goes alone")
+    (host.tmp / "state").write_text("stopped\n")
+    stopped = watcher(host)  # a loam that doesn't run asks nothing: not even a look
+    assert stopped.returncode == 0 and "update-take" not in host.docker_calls() and update_row(host)["heartbeat_at"] is None
+    (host.tmp / "state").write_text("running\n")
+    downloads = len(host.downloads())
+
+    nothing = watcher(host)  # no click: a look, the heartbeat, and nothing else, not even a line in update.log
+    assert nothing.returncode == 0 and nothing.stdout == nothing.stderr == "", nothing.stdout + nothing.stderr
+    assert update_row(host)["heartbeat_at"] and not (host.loam / "update.log").exists() and dotfiles(host) == [".env"]
+    assert host.downloads()[downloads:] == [] and host.docker_calls().endswith("docker exec loam loam update-take\n")
+
+    click(host, NEXT)
+    calls = len(host.docker_calls())
+    result = watcher(host)
+    assert result.returncode == 0 and result.stdout == result.stderr == "", result.stdout + result.stderr  # all in update.log
+    log = update_log(host)
+    assert f"A click in loam asked for loam {NEXT}." in log and f"OK: loam runs {NEXT}, updated from {FIRST}" in log, log
+    assert host.dotenv()["LOAM_VERSION"] == NEXT and update_row(host)["asked"] is None
+    assert host.downloads()[downloads:] and all(f"/releases/download/{NEXT}/" in url for url in host.downloads()[downloads:])
+    assert stat.S_IMODE((host.loam / "update.log").stat().st_mode) == 0o600 and dotfiles(host) == [".env"]  # no lock left
+    # A status line before each step, its text after --, and the last once it runs
+    said = f"Update to loam {NEXT} (log: {host.loam}/update.log): "
+    calls = host.docker_calls()[calls:]
+    pushed = re.findall(r"^docker exec loam loam update-status -- (.*)$", calls, re.M)
+    assert pushed == [said + s for s in ("1. The release", f"2. Download loam {NEXT}", "3. Back up the database", "4. The agent runner",
+                                         f"5. Start loam {NEXT}", f"done, updated from loam {FIRST}")]
+    assert calls.index("3. Back up the database") < calls.index("exec loam loam backup") < calls.index(f"5. Start loam {NEXT}") < calls.index(" up -d")
+    assert update_row(host)["status"] == said + f"done, updated from loam {FIRST}"
+
+    # Pushes that fail never stop it
+    answers(host, "update-status", "exit 1")
+    click(host, later, running=NEXT)
+    assert watcher(host).returncode == 0 and host.dotenv()["LOAM_VERSION"] == later
+    assert "loam didn't take that as the update's status line." in update_log(host)
+
+
+@pytest.mark.parametrize("answer", [
+    "printf '2026.11.1; touch /tmp/x\\n'",
+    "printf '2026.11.1\\n2026.11.1\\n'",
+    "exec yes 2026.11.1",
+    "printf '2026.11.1\\n'; exec sleep 600",
+    "echo 'loam: database is locked' >&2; exit 1",
+], ids=["not-a-version", "two-lines", "endless", "hangs", "fails"])
+def test_request_mode_does_nothing_with_an_answer_that_isnt_one_version(host, answer):
+    """loam owns what update-take says: only one line that's a version, within 20 s and 64 bytes, is acted on. One that
+    hangs is ended there (the exec, not only the read)."""
+    assert_ok(host.install())
+    publish_next(host)
+    env = (host.loam / ".env").read_bytes()
+    downloads = len(host.downloads())
+    answers(host, "update-take", answer)
+    started = time.monotonic()
+    result = watcher(host)
+    assert result.returncode == 1 and time.monotonic() - started < 45
+    log = update_log(host)
+    assert re.search(r"^FAILED: loam (update-take failed, or took more than 20 s \(exit \d+\)|answered update-take with something"
+                     r" that isn't a version like 2026.11.0)\. Nothing was done$", log, re.M), log
+    assert "touch" not in log and "2026.11.1" not in log  # nothing of loam's answer
+    assert (host.loam / ".env").read_bytes() == env and host.downloads()[downloads:] == []
+    assert "update-status" not in host.docker_calls() and dotfiles(host) == [".env"]  # no lock left, no version recorded
+
+
+def test_request_mode_takes_no_click_while_another_update_runs_or_a_killed_one_left_its_files(host):
+    assert_ok(host.install())
+    publish_next(host)
+    click(host, NEXT)
+    lock = host.loam / ".loam-lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n")  # this test's process, which runs
+    held = watcher(host)
+    assert held.returncode == 0 and held.stdout == held.stderr == "" and lock.exists()
+    assert update_row(host)["asked"] == NEXT and update_row(host)["heartbeat_at"] is None and not update_log(host)
+
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (lock / "pid").write_text(f"{gone.pid}\n")  # a run that was killed: its lock is taken over
+    stage = host.loam / ".loam-update.AbC123"
+    stage.mkdir()
+    # A killed run's stage, while no click waits: a look, nothing in the log
+    (host.tmp / "env-loam").write_text(f"LOAM_REVISION={FIRST}\n")
+    with closing(sqlite3.connect(host.volume / "loam.db")) as c, c:
+        c.execute("UPDATE release_update SET asked = NULL, asked_at = NULL WHERE id = 1")
+    quiet = watcher(host)
+    assert quiet.returncode == 0 and not lock.exists() and update_row(host)["heartbeat_at"] and not update_log(host)
+    # With a click: refused once, said in About, and the version isn't one that failed
+    click(host, NEXT)
+    left = watcher(host)
+    refused = (f"{stage} is left by an update that was killed: it may hold the only copy of loam {FIRST}'s compose.yml"
+               " and runner/. Until a person sorts it out and removes it, no click updates loam. Nothing was changed")
+    assert left.returncode == 1 and update_log(host).count(f"FAILED: {refused}") == 1
+    assert update_row(host)["status"] == f"Update to loam {NEXT} (log: {host.loam}/update.log): it stopped: {refused}"[:300]
+    assert update_row(host)["asked"] is None and not (host.loam / ".loam-failed").exists() and not lock.exists()
+    # A terminal's run says so
+    terminal = host.run(host.loam / "update.sh", "--version", FIRST)
+    assert f"Note: {stage} is left by an update that was killed" in terminal.stdout and "one-click updates stay off" in terminal.stdout
+    stage.rmdir()
+    click(host, NEXT)  # a second click goes on
+    assert watcher(host).returncode == 0 and host.dotenv()["LOAM_VERSION"] == NEXT
+
+    # A terminal's update.sh waits for the lock
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n")
+    with subprocess.Popen(["bash", str(host.loam / "update.sh")], env=host.env, cwd=host.tmp, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        assert proc.stdout.readline().startswith(f"Another update.sh runs here (process {os.getpid()}; the log of one a click"
+                                                 f" started is {host.loam}/update.log): this one waits until it's done.")
+        shutil.rmtree(lock)
+        out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0 and f"OK: loam {NEXT} is installed already; nothing changed" in out, out + err
+    assert dotfiles(host) == [".env"]
+
+
+def test_a_terminal_run_that_waited_for_a_click_s_reads_the_version_that_one_left(host):
+    """The lock comes before .env is read: a terminal's --version 2026.11.1 that waited out a click's update to
+    2026.11.2 refuses an older version, never installs it over a database 2026.11.2 migrated."""
+    assert_ok(host.install())
+    publish_next(host)
+    later = "2026.11.2"
+    host.publish(later)
+    click(host, later)
+    pulling, go = host.tmp / "pulling", host.tmp / "go"
+    # The click's run, at its pull, waits (for 30 s at most) until the terminal's run waits at the lock
+    (host.tmp / "on-pull").write_text(f'touch "{pulling}"\nfor i in $(seq 300); do [ -e "{go}" ] && break; sleep 0.1; done\n')
+    with subprocess.Popen(["bash", str(host.loam / "update.sh"), "--request"], env=host.env, cwd=host.tmp,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as clicked:
+        deadline = time.monotonic() + 60
+        while not pulling.exists():
+            assert time.monotonic() < deadline and clicked.poll() is None, update_log(host)
+            time.sleep(0.1)
+        with subprocess.Popen(["bash", str(host.loam / "update.sh"), "--version", NEXT], env=host.env, cwd=host.tmp,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as terminal:
+            assert terminal.stdout.readline().startswith("Another update.sh runs here")
+            go.touch()
+            assert clicked.wait(timeout=90) == 0, update_log(host)
+            out, err = terminal.communicate(timeout=90)
+    assert terminal.returncode != 0 and f"FAILED: loam {later} is installed, and {NEXT} is older" in err, out + err
+    assert host.dotenv()["LOAM_VERSION"] == later and restores(host) == []
+
+
+def test_request_mode_refuses_steps_by_hand_saying_which_and_a_second_click_shows_them_again(host):
+    assert_ok(host.install())
+    publish_next(host, f"{NEXT}\nSet A.\n")
+    for _ in range(2):  # nothing changed, nothing recorded: a click again shows them again
+        click(host, NEXT)
+        assert watcher(host).returncode == 1
+        # As loam keeps it: one line, its first 300 characters
+        assert update_row(host)["status"].startswith(f"Update to loam {NEXT} (log: {host.loam}/update.log): it stopped: loam"
+                                                     f" {NEXT} needs a terminal, for steps by hand no click can say are done:"
+                                                     f" From loam {NEXT}: - Set A.")
+    log = update_log(host)
+    assert log.count(f"\n  From loam {NEXT}:\n  - Set A.\n") == 2  # from the release's verified actions.txt
+    assert (f"FAILED: loam {NEXT} needs a terminal, for steps by hand no click can say are done:  From loam {NEXT}:   - Set A. "
+            f" Do them, then run {host.loam}/update.sh --version {NEXT} --steps-done there. Nothing was changed") in log, log
+    assert dotfiles(host) == [".env"] and host.dotenv()["LOAM_VERSION"] == FIRST
+    assert f" pull {IMAGE}" not in host.docker_calls().split("exec loam loam update-take", 1)[1]
+    assert_ok(host.run(host.loam / "update.sh", "--version", NEXT, "--steps-done"))
+    assert host.dotenv()["LOAM_VERSION"] == NEXT
+
+
+def test_a_request_whose_update_isnt_healthy_rolls_back_then_says_so_and_no_click_tries_it_again(host):
+    assert_ok(host.install())
+    publish_next(host)
+    (host.tmp / "unhealthy-version").write_text(NEXT)
+    click(host, NEXT)
+    assert watcher(host).returncode == 1
+    assert host.dotenv()["LOAM_VERSION"] == FIRST and restores(host) == [FIRST]
+    log = update_log(host)
+    assert f"==> 6. Roll back to loam {FIRST}" in log and f"FAILED: loam {NEXT} didn't become healthy" in log
+    # In the database the rollback put back: pushed after its restore
+    calls = host.docker_calls()
+    assert calls.rindex(" run --rm -T --no-deps") < calls.rindex("update-status -- ")
+    assert update_row(host)["status"].startswith(f"Update to loam {NEXT} (log: {host.loam}/update.log): it stopped: loam {NEXT}"
+                                                 f" didn't become healthy (its log is above): loam runs {FIRST} again")
+    assert (host.loam / ".loam-failed").read_text() == f"{NEXT}\n" and dotfiles(host) == [".env", ".loam-failed"]
+
+    click(host, NEXT)  # again: refused before anything of the release is read, so no second try nor its rollback
+    downloads = len(host.downloads())
+    assert watcher(host).returncode == 1 and host.downloads()[downloads:] == [] and restores(host) == [FIRST]
+    assert (f"FAILED: an update to loam {NEXT} failed here before, so a click doesn't try it again; {host.loam}/update.sh"
+            f" --version {NEXT} in a terminal does. Nothing was changed") in update_log(host)
+    assert (host.loam / ".loam-failed").read_text() == f"{NEXT}\n"
+    (host.tmp / "unhealthy-version").unlink()  # fixed: a terminal's run tries it
+    assert_ok(host.run(host.loam / "update.sh", "--version", NEXT))
+    assert host.dotenv()["LOAM_VERSION"] == NEXT
+
+
+def test_a_request_never_writes_the_backup_through_a_symlink_loam_made_in_the_backup_folder(host):
+    """loam writes the backup folder (mounted at /backups), and the backup's name is known to the second: a link there,
+    for each second of the next two minutes, to a file of the host's. docker cp would write through it; the copy goes
+    into the stage instead, and is never moved onto anything that's there."""
+    assert_ok(host.install("--backups", str(host.tmp / "backups")))
+    publish_next(host)
+    mine = host.tmp / "mine.txt"
+    mine.write_text("the host's own\n")
+    now = time.time()
+    for s in range(120):
+        name = time.strftime("%Y-%m-%d-%H%M%S", time.localtime(now + s))
+        (host.tmp / "backups" / f"loam-{name}-before-{NEXT}.db").symlink_to(mine)
+    click(host, NEXT)
+    assert watcher(host).returncode == 1
+    assert mine.read_text() == "the host's own\n"
+    assert re.search(rf"^FAILED: {re.escape(str(host.tmp / 'backups'))}/loam-\S+-before-{NEXT}\.db is there already: not this"
+                     r" update's backup, so it isn't replaced\. Nothing was updated$", update_log(host), re.M), update_log(host)
+    assert host.dotenv()["LOAM_VERSION"] == FIRST and not list(host.loam.glob(".loam-update.*"))
+
+
+def test_a_request_for_a_release_it_cant_verify_changes_nothing(host):
+    assert_ok(host.install())
+    publish_next(host)
+    (host.tmp / "sigstore-down").touch()
+    click(host, NEXT)
+    env = (host.loam / ".env").read_bytes()
+    assert watcher(host).returncode == 1
+    assert f"FAILED: {NOT_SIGNED}" in update_log(host) and NOT_SIGNED in update_row(host)["status"]
+    assert (host.loam / ".env").read_bytes() == env and f" pull {IMAGE}:{NEXT}" not in host.docker_calls()
+    assert not any((host.tmp / "cosign").glob("*")) and dotfiles(host) == [".env"]  # not recorded: nothing changed
+    (host.tmp / "sigstore-down").unlink()  # Sigstore back: a second click updates
+    click(host, NEXT)
+    assert watcher(host).returncode == 0 and host.dotenv()["LOAM_VERSION"] == NEXT
+
+
 # --- uninstall.sh -----------------------------------------------------------------------------------------------------
 
 def test_uninstall_removes_the_containers_and_keeps_the_data(host):
@@ -1468,6 +1736,9 @@ def test_uninstall_with_delete_data_asks_then_deletes_the_volume_and_loams_files
     backups = host.loam / "backups" if inside else host.tmp / "backups"
     assert_ok(host.install("--backups", str(backups)))
     (backups / "loam-2026-11-18.db").write_text("a backup")
+    for name in ("update.log", ".loam-failed"):  # request mode's (ADR 0070)
+        (host.loam / name).write_text(NEXT)
+    (host.loam / ".loam-lock").mkdir()
     assert_failed(host.run(host.loam / "uninstall.sh", "--delete-data"),
                   "deleting loam's data needs an answer: run it in a terminal, or pass --yes. Nothing was removed")
     assert host.state() == "running" and (host.loam / ".env").exists() and (host.volume / "loam.db").exists()
@@ -1709,6 +1980,10 @@ def test_bounded_stops_a_command_that_runs_too_long(tmp_path):
     started = time.monotonic()
     slow = run("1", "sleep", "20")
     assert slow.returncode != 0 and "sleep 20 took more than 1 s; stopped." in slow.stderr and time.monotonic() - started < 10
+    started = time.monotonic()  # one that ignores the TERM (docker on a stuck daemon) gets a KILL 5 s later
+    deaf = run("1", "bash", "-c", 'trap "" TERM; while :; do sleep 0.1; done')
+    assert deaf.returncode == 128 + signal.SIGKILL and "took more than 1 s; stopped." in deaf.stderr
+    assert 5 < time.monotonic() - started < 15
     quick = run("5", "true")
     assert quick.returncode == 0 and quick.stdout == "done\n"
     failing = run("5", "false")

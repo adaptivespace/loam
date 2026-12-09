@@ -78,13 +78,13 @@ VERSION_RE='^20[0-9][0-9]\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]{0,3})$' # a release: Y
 # COMPOSE_ one would point compose at another project, other files or other profiles
 for _name in $(compgen -v LOAM_); do unset "$_name"; done
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
-_failed=""
+_failed="" # what fail said, once it did: the reason, for a script's own cleanup too
 _env_tmp="" # .env as env_set writes it, beside it
 _cosign="" # cosign's container while signed checks a release with it
 if [ -t 1 ]; then _bold=$'\033[1m' _red=$'\033[31m' _green=$'\033[32m' _off=$'\033[0m'; else _bold="" _red="" _green="" _off=""; fi
 step() { printf '\n%s==> %s%s\n' "$_bold" "$*" "$_off"; }
 ok() { printf '%sOK: %s%s\n' "$_green" "$*" "$_off"; }
-fail() { _failed=1; printf '%sFAILED: %s%s\n' "$_red" "$*" "$_off" >&2; exit 1; }
+fail() { _failed="$*"; printf '%sFAILED: %s%s\n' "$_red" "$*" "$_off" >&2; exit 1; }
 # shellcheck disable=SC2317 # the EXIT trap calls these two
 cleanup() { :; } # a script's own, for its temporary files: it runs on every exit
 # shellcheck disable=SC2317
@@ -185,16 +185,16 @@ compose() { # compose <args>...: docker compose in loam's folder, on the profile
 }
 orchestrator_token() { # loam issues the orchestrator a token, into .env in place of any there; never on the terminal
   local token
-  token=$(docker exec "$CONTAINER" loam orchestrator-token) || fail "loam issued no orchestrator token (error above)"
+  token=$(bounded 60 docker exec "$CONTAINER" loam orchestrator-token | head -c 100) || fail "loam issued no orchestrator token (error above)"
   [[ $token =~ ^loamorch_[A-Za-z0-9]{32}$ ]] || fail "loam didn't answer with an orchestrator token; nothing was stored"
   env_set LOAM_ORCHESTRATOR_TOKEN "$token"
   echo "  loam issued the orchestrator's token, into .env."
 }
 orchestrator_sees() { # what the orchestrator, 3 s after its start (time to exit, with a token it can't read), sees of
   # loam and the socket proxy. Its status is --check's: 0 when loam takes the token and the proxy answers but refuses
-  # images, 3 when loam refuses the token (401), another code otherwise
+  # images, 3 when loam refuses the token (401), another code otherwise. At most 4 kB of what it says
   sleep 3
-  docker exec "$ORCHESTRATOR" python -m loam.orchestrator --check 2>&1
+  bounded 60 docker exec "$ORCHESTRATOR" python -m loam.orchestrator --check 2>&1 | head -c 4096
 }
 # shellcheck disable=SC2120 # update.sh never renews: only install.sh --agents does
 orchestrator_up() { # orchestrator_up [renew]: with agents, while loam runs: the orchestrator runs with the token loam
@@ -256,19 +256,21 @@ digest_of() { # digest_of <compose.yml>: the digest its loam service's image is 
 COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d
 SUMS=(shasum -a 256) # macOS has no sha256sum; a Linux without perl's shasum has coreutils' sha256sum, which reads the same
 command -v shasum >/dev/null || SUMS=(sha256sum)
-bounded() { # bounded <seconds> <command>...: the command, ended (TERM) once it has run that long; its status. In the
-  # background and watched, as macOS has no timeout: no download or check of a release waits for ever
-  local pid ticks=0
+bounded() { # bounded <seconds> <command>...: the command, ended once it has run that long (TERM, then KILL 5 s later:
+  # docker waiting on a stuck daemon may not end on a TERM); its status. In the background and watched, as macOS has no
+  # timeout: no download, check of a release or docker exec into loam waits for ever. By the clock (SECONDS)
+  local pid end=$((SECONDS + $1)) ended=""
   "${@:2}" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
-    if [ "$ticks" -ge $(($1 * 5)) ]; then
+    if [ "$SECONDS" -ge $((end + 5)) ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+    elif [ "$SECONDS" -ge "$end" ] && [ -z "$ended" ]; then
       kill "$pid" 2>/dev/null || true
       echo "  $2 $3 took more than $1 s; stopped." >&2
-      break
+      ended=1
     fi
     sleep 0.2
-    ticks=$((ticks + 1))
   done
   wait "$pid"
 }
@@ -649,7 +651,7 @@ if [ -z "$existing" ]; then
     for f in "$dir"/* "$dir"/.[!.]*; do
       if [ ! -e "$f" ] || [ "$f" = "$backups" ]; then continue; fi # the backups an earlier install kept there may stay
       case ${f##*/} in
-        compose.yml | compose.override.yml | update.sh | uninstall.sh | reset-totp.sh | reset-password.sh | unlock.sh | runner | loam-root.crt | .loam-env.* | .loam-update.* | .loam-new.*) ;; # an earlier run's
+        compose.yml | compose.override.yml | update.sh | uninstall.sh | reset-totp.sh | reset-password.sh | unlock.sh | runner | loam-root.crt | update.log | .loam-lock | .loam-failed | .loam-env.* | .loam-update.* | .loam-new.*) ;; # an earlier run's
         *) fail "$dir holds ${f##*/}, which isn't loam's: install into a folder of its own (--dir). Nothing was changed" ;;
       esac
     done

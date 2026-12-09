@@ -369,6 +369,8 @@ First it shows the steps the update needs from you, if any: those of every relea
 
 **Settings → About says when a newer release is out,** with a link to it, the steps it needs by hand, if any, and this command. For that, loam asks GitHub once a day which release is the newest (`api.github.com`), and downloads the release's list of steps from `github.com` when it has one. It sends nothing of yours: GitHub sees your address, as with any download. To stop it, untick **Check for a newer release once a day** on Settings → About. A copy of the repository never asks: it follows `main`, and About says so ([ADR 0069](adr/0069-a-daily-check-for-a-newer-release.md)).
 
+**One click on About's update button** is for `~/loam/update.sh --request`, run on the computer loam runs on every 5 minutes; nothing runs it there yet, until a release sets that up ([ADR 0070](adr/0070-one-click-updates-through-a-watcher-on-the-host.md)). It takes the version the click asked for and updates to exactly that one, as above, with everything it says in `~/loam/update.log` and a line of status on About. It refuses a release with steps by hand (those need the command above), and a version a click's update failed or rolled back here before (listed in `~/loam/.loam-failed`), which `~/loam/update.sh --version <version>` still tries; one that stopped before it changed anything (GitHub or Sigstore out of reach, say), a click tries again. One update runs at a time: another waits (`~/loam/.loam-lock`). An update that was killed, by a power cut say, leaves `~/loam/.loam-update.*` with the version before in it, and no click updates loam until you've looked at it and removed it: About and `update.sh` say so.
+
 To remove loam:
 ```bash
 ~/loam/uninstall.sh

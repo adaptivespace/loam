@@ -89,7 +89,7 @@
   - **An `uninstall.sh` from before this leaves the watcher behind:** with the folder gone, its runs fail and change
     nothing; INSTALL.md says how to remove the crontab line or the LaunchAgent by hand.
 
-Status: accepted (the owner, 2026-12-09, issue #49); loam's side implemented, request mode and the watchers not yet. It
+Status: accepted (the owner, 2026-12-09, issue #49); loam's side and request mode implemented, the watchers not yet. It
 depends on verified releases (#48) and on Action-needed steps and `--steps-done` (#45); each OS's watcher is spiked
 before it is built.
 
@@ -114,3 +114,49 @@ before it is built.
 - **Down after a click:** the browser keeps the click for an hour (`loam-update-asked` in localStorage); while loam
   doesn't answer, the cached shell's "Can't reach loam" and "Needs a connection" pages say it may be updating, that the
   log is `~/loam/update.log` by default and to run `~/loam/update.sh` if it doesn't come back.
+
+**Implementation (request mode, #49 part 2).** In `install/update.sh`, `update.sh --request`:
+- **Alone:** with any other argument it refuses, so a click chooses the version and nothing else.
+- **The lock** (`.loam-lock/pid`) is the first thing every run takes, `--restore` too, before it reads `.env` or calls
+  docker: a run that waited reads the `LOAM_VERSION` the one before it left (a terminal's `--version` that waited out a
+  click's newer update refuses an older one, never installs it over a database the newer migrated), and a stuck Docker
+  daemon can't pile up the watcher's runs. A terminal's run waits for it, saying which process holds it; request mode
+  exits 0 without a look. One whose process is gone (`kill -0`, or `ps -p` for another user's) is taken over. Ceiling:
+  a process id reused since (after a restart) holds it until it's removed by hand, as the message says, and two runs
+  taking over the same stale lock at once could both go on; each needs a killed run, which leaves its stage.
+- **The take:** under the lock, with the stamped `REPO` and loam running (else no look), `bounded 20 docker exec loam
+  loam update-take | head -c 64`. Nothing and exit 0 is the usual look, which writes nothing anywhere; anything but one
+  line that is `VERSION_RE` (a failed exec, a timeout, two lines, more than 64 bytes) does nothing, and its bytes are
+  never printed. `head -c` bounds the bytes as `read -n` would, without its count per locale's character, and closes
+  the pipe, so the exec ends on its next write; `bounded` ends it on time.
+- **A stage a killed run left** (`.loam-update.*`) is checked after the take, so only when a click waits: that click is
+  refused, once, with the reason in About and the log, and the heartbeat stays fresh; nothing is logged while nobody
+  clicks. A terminal's run says, after the lock, that one-click stays off until the stage is looked at and removed.
+- **`update.log`** (mode 600) starts with a dated line at a run's first take and holds all it prints.
+- **Status lines:** `loam update-status -- "Update to loam X (log: <folder>/update.log): <step>"` before each of the six
+  steps and once it runs X, the log's path first as loam keeps 300 characters; each bounded to 20 s, and one loam
+  doesn't take is a line in the log, nothing more. A run that took a request and failed pushes `it stopped: <the
+  FAILED line's reason>` from the EXIT trap, so after a rollback's restore and restart (loam stopped: the push fails,
+  the log has it). `fail` keeps its reason in `_failed` for that (the shared block).
+- **The failed record** (`.loam-failed`, a version a line) gets a version a request took that isn't running at the
+  end, once the run got to step 3's backup: a rollback, a failed backup or runner build. Before that nothing changed
+  (Sigstore or the network out of reach, steps by hand, an older version), so a click tries it again, or shows the
+  steps again: what the record is for, no loop of updates and rollbacks, holds. A request for a recorded version is
+  refused at step 1, before any download; a terminal's `update.sh --version X` tries it, and doesn't read the record.
+- **Steps by hand** are read from the verified `actions.txt`, as a terminal's run reads them; request mode then stops:
+  "needs a terminal", the steps, and the command with `--steps-done`.
+- **Step 3's backup** is copied out of loam into the stage (`mktemp -d`, which loam can't write), checked there (a
+  regular file, not a symlink: `docker cp` copies one loam made as one; its size against loam's), and only then moved
+  into `LOAM_BACKUP_DIR`, refused if its name is taken. loam writes that folder (`/backups`) and the name is known to
+  the second, and `docker cp` writes through a symlink at its destination, even a dangling one: a link there would have
+  had a click overwrite a file of the host's (`update.sh`). Ceiling (`staff-engineer:`): a link made between the check
+  and the `mv`, to a folder, puts the backup in that folder under its own name; a backup folder loam can't write is the
+  way out. A request makes the backup run where only a terminal did, which is why this is here.
+- **Every `docker exec` it makes is bounded:** the take and the pushes 20 s; step 3's backup and its `docker cp` 3600 s
+  (a huge sparse file can't hold the lock for hours), its size 60 s and 32 bytes; the orchestrator's token and check
+  (shared block) 60 s and 100 bytes or 4 kB. `bounded` counts by the clock (`SECONDS`) and sends a KILL 5 s after the
+  TERM, as docker on a stuck daemon may not end on a TERM.
+- `update.log`, `.loam-lock` and `.loam-failed` are an earlier run's files to `install.sh`, and `uninstall.sh
+  --delete-data` deletes them. Not run on Docker (none in the development container): `tests/test_install.py` runs it
+  against `tests/fake_bin/docker` (whose `cp` writes through a destination symlink, as `docker cp` does) and loam's own
+  `update-take` and `update-status`.
