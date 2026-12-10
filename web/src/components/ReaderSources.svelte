@@ -82,10 +82,12 @@
   let opml: HTMLInputElement | undefined = $state();
   let addPane: HTMLElement | undefined = $state();
   // Arriving with ?url= (the bookmarklet, Android's Share): the page's address filled in, for you to Save; never saved
-  // by the link alone (ADR 0028). A form opened puts the focus in its field; closed (Cancel, Esc, a feed followed), the
-  // focus goes back where it was when it opened (an add button, the +, the saved pages' Save a page), else to its add
-  // button (arriving by the address).
+  // by the link alone (ADR 0028). A form opened puts the focus in its field, or on its heading when it has none (no
+  // mailbox), so Esc reaches it; closed (Cancel, Esc, a feed followed), the focus goes back where it was when it opened
+  // (an add button, the +, the saved pages' Save a page), else to its add button (arriving by the address); when that's
+  // hidden (on a phone, the list folded), to the heading of the pane showing.
   let opener: HTMLElement | null = null;
+  let sourcePane: HTMLElement | undefined = $state();
   $effect(() => {
     const [add, url] = [route.add, route.url];
     untrack(() => {
@@ -93,17 +95,20 @@
       if (add) {
         const at = document.activeElement;
         if (!addPane?.contains(at)) opener = at instanceof HTMLElement && at !== document.body ? at : document.querySelector<HTMLElement>('[aria-controls="add-form"]');
-        void tick().then(() => field?.focus());
+        void tick().then(() => (field ?? addPane?.querySelector<HTMLElement>('h1'))?.focus());
       } else if (opener) {
         const to = opener;
         opener = null;
         // Only when the focus went with the form: not from a row followed in the list meanwhile, which keeps it.
-        if (!document.activeElement || document.activeElement === document.body) void tick().then(() => to.isConnected && to.focus());
+        if (!document.activeElement || document.activeElement === document.body) void tick().then(() => {
+          if (to.isConnected && to.checkVisibility()) to.focus();
+          else sourcePane?.querySelector<HTMLElement>('h1')?.focus();
+        });
       }
     });
   });
   function onAddKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' || e.isComposing) return;
     e.preventDefault();
     e.stopPropagation();
     pickAdd(null);
@@ -207,7 +212,7 @@
       newsletter = detail;
     } catch (err) {
       if (n !== paneAsked) return;
-      if (err instanceof HttpError && err.status === 404) location.replace(SOURCES);
+      if (err instanceof HttpError && err.status === 404) location.replace(route.add ? addHref(route.add, route.url) : SOURCES); // an open form stays
       else fail(err, 'Couldn’t load this source');
     }
   }
@@ -260,7 +265,7 @@
   });
   // A feed that's gone (unfollowed elsewhere, a stale link): the list, as a newsletter that's gone does.
   $effect(() => {
-    if (loaded && pane?.kind === 'feed' && !feeds.some((f) => f.id === pane.id)) untrack(() => location.replace(SOURCES));
+    if (loaded && pane?.kind === 'feed' && !feeds.some((f) => f.id === pane.id)) untrack(() => location.replace(route.add ? addHref(route.add, route.url) : SOURCES));
   });
 </script>
 
@@ -303,7 +308,7 @@
               <input class="input" type="url" bind:this={field} bind:value={pageUrl} required placeholder="Paste a page’s address" aria-label="Address of a web page to save"
                 autocomplete="off" spellcheck="false" disabled={busy === 'page'} />
               <button class="btn primary" disabled={!!busy || !pageUrl.trim()}>{busy === 'page' ? 'Saving…' : 'Save'}</button>
-              <button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>
+              {@render cancel()}
             </form>
             <p class="why">From any tab: drag <a class="bookmarklet" href={bookmarklet(location.origin)} onclick={(e) => { e.preventDefault(); toast('Drag it to your bookmarks bar'); }}
               title="Drag to your bookmarks bar">Save to loam</a> to your bookmarks bar.</p>
@@ -313,7 +318,7 @@
               <input class="input" type="url" bind:this={field} bind:value={feedUrl} required placeholder="A feed, or just the site’s address" aria-label="Feed or site address"
                 autocomplete="off" spellcheck="false" disabled={busy === 'feed'} />
               <button class="btn primary" disabled={!!busy || !feedUrl.trim()}>{busy === 'feed' ? 'Following…' : 'Follow'}</button>
-              <button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>
+              {@render cancel()}
             </form>
             {#if choices.length}
               <div class="notice ask" role="status">
@@ -335,19 +340,19 @@
               <div class="row">
                 <input class="input mono" readonly value={address} bind:this={field} aria-label="The Reader’s mailbox address" onfocus={(e) => e.currentTarget.select()} />
                 <button class="btn primary" onclick={() => copy(address!)}>Copy</button>
-                <button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>
+                {@render cancel()}
               </div>
             {:else if loaded}
               <p class="why">Newsletters come by mail, to the Reader’s mailbox. It isn’t set up yet:
                 <a href="#/reader/settings">set one up in the Reader’s settings</a>.</p>
+              <div class="row">{@render cancel()}</div>
             {/if}
-            {#if !address}<div class="row"><button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button></div>{/if}
           {/if}
         </div>
       </SourcePane>
     </section>
   {/if}
-  <section class="pane" aria-label="Source" hidden={!!route.add}>
+  <section class="pane" aria-label="Source" hidden={!!route.add} bind:this={sourcePane}>
     {#if !pane}
       <p class="pick">Pick a source to see what it brought in and manage it.</p>
     {:else if pane.kind === 'feed' && feed}
@@ -425,6 +430,8 @@
   </section>
   {/snippet}
 </ListPane>
+
+{#snippet cancel()}<button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>{/snippet}
 
 {#snippet renameForm(current: string, reset?: string)}
   <form class="row rename" onsubmit={rename} aria-label="Rename {current}">

@@ -338,6 +338,12 @@ test('Get a newsletter gives the Reader’s address, or says where to set a mail
   await page.getByRole('button', { name: 'Get a newsletter' }).click();
   await expect(page).toHaveURL(/#\/reader\/sources\?add=newsletter$/);
   await expect(page.getByRole('link', { name: 'set one up in the Reader’s settings' })).toBeVisible(); // this server's Reader has no mailbox
+  // No field: its heading takes the focus, so Esc closes it.
+  await expect(page.getByRole('region', { name: 'Get a newsletter' }).getByRole('heading', { name: 'Get a newsletter' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/reader\/sources$/);
+  await expect(page.getByRole('button', { name: 'Get a newsletter' })).toBeFocused();
+  await page.getByRole('button', { name: 'Get a newsletter' }).click();
   await page.getByRole('button', { name: 'Get a newsletter' }).click(); // again: closed
   await expect(page).toHaveURL(/#\/reader\/sources$/);
   await page.getByRole('button', { name: 'Get a newsletter' }).click();
@@ -398,6 +404,14 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: /^Reader: show the list/ }).tap();
     await expect(sourcesList(page).getByRole('link', { name: /Saved pages/ })).toBeVisible();
     await expect(pane(page)).toBeHidden();
+    // An add button in the widened list: its form takes the screen; Cancel shows the feed again, the focus on its heading,
+    // the button folded away with the list.
+    await sourcesList(page).getByRole('button', { name: 'Follow a feed' }).click();
+    await expect(page.getByLabel('Feed or site address')).toBeFocused();
+    await page.getByRole('region', { name: 'Follow a feed' }).getByRole('button', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/#\/reader\/sources\/feed\/\d+$/);
+    await expect(pane(page).getByRole('heading', { name: 'Café Feed' })).toBeFocused();
+    await page.getByRole('button', { name: /^Reader: show the list/ }).tap();
     // Save a page from the saved pages' pane: its form takes the screen, beside the list's strip, as the pane did.
     await sourcesList(page).getByRole('link', { name: /Saved pages/ }).click();
     await pane(page).getByRole('button', { name: 'Save a page' }).click();
