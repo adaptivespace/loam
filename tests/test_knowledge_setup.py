@@ -1,7 +1,9 @@
 """Add to knowledge's setup (loam.knowledge_setup): what's in place for an article to be filed, each missing thing in
 plain words, and the one call that sets up only what's missing, all or nothing. Every note and name is made up."""
 
+import hashlib
 import json
+import re
 
 import pytest
 
@@ -228,6 +230,7 @@ def test_a_higher_clearance_takes_the_code_and_skills_are_given_by_name(owner, c
     assert done.status_code == 200, done.text
     agent = owner.get(f"{UI}/agents/{done.json()['agent']['id']}").json()
     assert agent["clearance"] == "private" and agent["skills"] == [skill["id"]]
+    assert owner.get(f"{UI}/skills/{skill['id']}").json()["version"] == 1  # yours is kept: never replaced by the one loam ships
     assert conn.execute("SELECT count(*) FROM destination_log WHERE fields LIKE ?", (f"%agents.{agent['id']}.clearance%",)).fetchone()[0] == 1
 
 
@@ -244,3 +247,31 @@ def test_the_tasks_start_when_their_time_next_comes(owner, conn, bare, chief, mo
     monkeypatch.setattr(ks, "datetime", Sunday)
     assert owner.post(SETUP, json=full(bare, chief_of_staff_id=chief)).status_code == 200
     assert dict(conn.execute("SELECT title, period_start FROM goal").fetchall()) == {ks.FILING_TITLE: "2026-12-13", ks.LINT_TITLE: "2026-12-20"}
+
+
+def test_the_shipped_soul_says_the_setups_words_and_is_served(owner):
+    """The tasks the setup makes are the ones the shipped soul looks for: its titles in quotes, each notes line as its
+    example gives it, its skill by name, and its reports to your chief of staff."""
+    text = ks.soul()
+    for title, line in ((ks.FILING_TITLE, ks.FILING_NOTES), (ks.LINT_TITLE, ks.LINT_NOTES)):
+        assert f'**"{title}"**' in text or f'"{title}"' in text, title
+        example = re.escape(line).replace(r"\{job\}", r"[^\"]+").replace(r"\{vault_id\}", r"\d+")
+        assert re.search(f'"{example}"', text), line
+    assert f"**{ks.SKILL}**" in text and "{{chief_of_staff}}" in text
+    assert (ks.DEFAULTS / ks.SKILL / "SKILL.md").read_text().startswith(f"---\nname: {ks.SKILL}\n")
+    assert owner.get(SETUP).json()["soul"] == text
+
+
+def test_the_shipped_skill_is_imported_through_the_checks_and_rolled_back_with_a_refused_setup(owner, conn, bare, chief):
+    def stored() -> list:
+        return conn.execute("SELECT s.name, v.version FROM skill s JOIN skill_version v ON v.skill_id = s.id").fetchall()
+
+    refused = owner.post(SETUP, json=full(bare, skills=[ks.SKILL]) | {"agent": None})  # refused after the import, in the same write
+    assert refused.status_code == 422 and stored() == []
+    done = owner.post(SETUP, json=full(bare, skills=[ks.SKILL], chief_of_staff_id=chief))
+    assert done.status_code == 200, done.text
+    assert [tuple(r) for r in stored()] == [(ks.SKILL, 1)]
+    skill = next(s for s in owner.get(f"{UI}/skills").json()["skills"] if s["name"] == ks.SKILL)
+    assert skill["used_by"] == [{"id": done.json()["agent"]["id"], "name": "curator"}] and skill["file_count"] == 1
+    shipped = hashlib.sha256((ks.DEFAULTS / ks.SKILL / "SKILL.md").read_bytes()).hexdigest()
+    assert owner.get(f"{UI}/skills/{skill['id']}/versions/1/files/SKILL.md").json()["sha256"] == shipped
