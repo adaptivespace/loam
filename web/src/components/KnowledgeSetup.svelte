@@ -341,12 +341,17 @@
         {#if waits.length}
           {@const to = raiseTo(waits)}
           <div class="notice warn" role="alert">
-            <p>Cleared to {LEVEL_NAMES[clearance].toLowerCase()}, {name} can’t read {listed(waits.map((w) => `${w.what} (${LEVEL_NAMES[w.level].toLowerCase()})`))}, so {waits.some((w) => !w.source) ? 'nothing would be filed' : 'they’d wait and never be filed'}. Raise its clearance to {LEVEL_NAMES[to].toLowerCase()}, which widens what it reads{leavable(st, waits).length === waits.length ? ', or leave them out' : ''}.</p>
+            <p>Cleared to {LEVEL_NAMES[clearance].toLowerCase()}, {name} can’t read {listed(waits.map((w) => `${w.what} (${LEVEL_NAMES[w.level].toLowerCase()})`))}, so {waits.some((w) => !w.source) ? 'nothing would be filed' : 'they’d wait and never be filed'}. Raise its clearance to {LEVEL_NAMES[to].toLowerCase()}, which widens what it reads{leavable(st, waits).length === waits.length ? (sources.length > 1 ? ', or leave them out' : ', or choose other notes for it to file') : ''}.</p>
             <div class="fixes">
               <button type="button" class="btn" onclick={() => (clearanceChoice = to)}>Raise to {LEVEL_NAMES[to]}</button>
-              {#each leavable(st, waits) as w (w.vaultId)}
-                <button type="button" class="btn quiet" disabled={sources.length < 2} onclick={() => (picked[w.vaultId!].on = false)}>Leave {vaultName(w.vaultId)} out</button>
-              {/each}
+              {#if leavable(st, waits).length && sources.length < 2}
+                <!-- the only notes it files: leaving them out would leave none, so back to choosing them -->
+                <button type="button" class="btn quiet" onclick={() => go(steps.indexOf('notes') - at)}>Choose other notes</button>
+              {:else}
+                {#each leavable(st, waits) as w (w.vaultId)}
+                  <button type="button" class="btn quiet" onclick={() => (picked[w.vaultId!].on = false)}>Leave {vaultName(w.vaultId)} out</button>
+                {/each}
+              {/if}
               {#if st.job && waits.some((w) => w.source)}<span class="hint">Or take those notes out of the job’s sources in Settings → Agents.</span>{/if}
             </div>
           </div>

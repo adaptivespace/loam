@@ -61,6 +61,8 @@ describe('the steps', () => {
     expect(madeAfter({ filing: true, lint: true }, after)).toEqual({ filing: true, lint: true });
     expect(madeAfter({ filing: true, lint: true }, { ...after, lint_job: { id: 1, vault_id: 2, agent_id: 7 } })).toEqual({ filing: true, lint: false });
     expect(madeAfter({ filing: true, lint: false }, after)).toEqual({ filing: true, lint: false });
+    // Read again after a 404: a task still missing isn't said to be scheduled.
+    expect(madeAfter({ filing: true, lint: true }, { ...after, missing: [item('filing_task'), item('lint_task')] })).toEqual({ filing: false, lint: false });
   });
 
   it('says what only Settings can fix', () => {

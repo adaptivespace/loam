@@ -181,7 +181,9 @@ test('an agent you have as the curator, raised to Private, asks for the 6-digit 
   }
 });
 
-test('notes from a vault above the curator’s clearance: left out, or the clearance raised with the code', async ({ page }) => {
+/** A private vault's notes as a source: at a new curator's clearance they'd wait. As the only notes, Choose other
+ *  notes goes back to them; beside others, Leave it out; then Raise to Private, with the code. */
+async function sourceClearance(page: Page) {
   let m: Made | null = null;
   let lint: number | null = null;
   try {
@@ -195,13 +197,23 @@ test('notes from a vault above the curator’s clearance: left out, or the clear
     const { add, dialog, heading, next } = await opened(page, m);
     await dialog.getByLabel('Vault').selectOption({ label: 'Ingest' });
     await next('Where your reading goes');
-    await dialog.getByRole('checkbox', { name: 'Notes in Ingest' }).check();
+    await dialog.getByRole('checkbox', { name: 'Notes in Ingest' }).uncheck();
     await dialog.getByRole('checkbox', { name: 'Notes in Lint' }).check();
     await next('Which notes the curator files too');
     await next('Your curator');
     const warning = dialog.getByRole('alert').filter({ hasText: 'they’d wait and never be filed' });
     await expect(warning).toContainText('Cleared to restricted, Curator can’t read the notes from Lint (private)');
+    await expect(warning).toContainText('or choose other notes for it to file.');
     await expect(dialog.getByRole('button', { name: 'Continue' })).toBeDisabled(); // never raised for you
+    await expect(warning.getByRole('button', { name: 'Leave Lint out' })).toHaveCount(0); // the only notes it files
+    await fits(page);
+    await audit(page);
+    await warning.getByRole('button', { name: 'Choose other notes' }).click();
+    await expect(heading('Which notes the curator files too')).toBeFocused();
+    await dialog.getByRole('checkbox', { name: 'Notes in Ingest' }).check();
+    await next('Which notes the curator files too');
+    await next('Your curator');
+    await expect(warning).toContainText(', or leave them out.');
     await warning.getByRole('button', { name: 'Leave Lint out' }).click();
     await expect(warning).toHaveCount(0);
     await expect(dialog.getByLabel('Clearance')).toHaveValue('restricted');
@@ -230,7 +242,9 @@ test('notes from a vault above the curator’s clearance: left out, or the clear
     await tearDown(page, m);
     if (m && lint !== null) expect.soft((await page.request.delete(`/ui/api/integrations/${lint}`, { headers: m.headers })).ok()).toBe(true);
   }
-});
+}
+
+test('notes from a vault above the curator’s clearance: left out, or the clearance raised with the code', async ({ page }) => sourceClearance(page));
 
 test('a setup changed in Settings meanwhile is said, and set up from what it is now', async ({ page }) => {
   let m: Made | null = null;
@@ -278,6 +292,8 @@ test('add to knowledge with nothing set up opens the guided setup, which sets it
 
 test.describe('at 360 px', () => {
   test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+
+  test('notes that would wait: the choices fit a phone', async ({ page }) => sourceClearance(page));
 
   test('the guided setup fills a phone’s screen', async ({ page }) => {
     let m: Made | null = null;

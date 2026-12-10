@@ -82,10 +82,13 @@ export function bodyOf(s: Status, steps: StepName[], d: Draft, docId: string, re
   };
 }
 
-/** What the done screen names, from the setup as it stands after it: the filing it scheduled, and the vault lint only
- *  when this setup made its task and the curator runs it. */
-export const madeAfter = (made: { filing: boolean; lint: boolean }, after: Status) =>
-  ({ filing: made.filing, lint: made.lint && !!after.agent && after.lint_job?.agent_id === after.agent.id });
+/** What the done screen names, from the setup as it stands after it: the filing, and the vault lint only when the
+ *  curator runs it, each only when this setup was to make its task and it's there now (after a 404 the setup is read
+ *  again, and may not be). */
+export const madeAfter = (made: { filing: boolean; lint: boolean }, after: Status) => ({
+  filing: made.filing && !has(after, 'filing_task'),
+  lint: made.lint && !!after.agent && after.lint_job?.agent_id === after.agent.id && !has(after, 'lint_task', 'lint_job'),
+});
 
 /** The vault grants a job's agent needs, as loam.knowledge_setup._needed: write where your reading goes and where its
  *  notes are filed, read where it reads notes. */
