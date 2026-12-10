@@ -216,7 +216,7 @@ def test_a_source_vault_above_the_curators_clearance_is_named_and_raised_only_wh
     got = owner.get(SETUP).json()
     assert got["missing"] == [{"item": "source_clearance", "fixable": True, "vault_id": home, "level": "private",
                                "text": "Notes from Home are private and curator is cleared to restricted, so they'd wait: raise its clearance"
-                                       " to private (your code is asked), or leave Home out."}]
+                                       " to private (your code is asked), or take Home out of the job's sources in Settings → Agents."}]
     assert got["available"] is True and got["complete"] is False
     before = counts(conn)
     refused = owner.post(SETUP, json={"agent_id": reader_curator.id})
@@ -234,8 +234,10 @@ def test_a_new_setup_with_a_source_above_the_new_curators_clearance_refuses_unle
     body = full(bare, chief_of_staff_id=chief) | {"sources": [{"vault_id": bare, "patterns": ["Daily/**"]}, {"vault_id": diary, "patterns": ["Days/**"]}]}
     before = counts(conn)
     refused = owner.post(SETUP, json=body)
-    assert refused.status_code == 409 and refused.json()["missing"][0] | {"text": ""} == {
-        "item": "source_clearance", "fixable": True, "vault_id": diary, "level": "private", "text": ""}
+    assert refused.status_code == 409 and refused.json()["missing"] == [{
+        "item": "source_clearance", "fixable": True, "vault_id": diary, "level": "private",
+        "text": "Notes from Diary are private and curator is cleared to restricted, so they'd wait: raise its clearance to private"
+                " (your code is asked), or leave Diary out."}]
     assert counts(conn) == before and owner.get(f"{UI}/integrations/{bare}").json()["config"]["lint_paths"] == []
     assert owner.post(SETUP, json=body | {"sources": body["sources"][:1]}).status_code == 200  # Diary left out
 
