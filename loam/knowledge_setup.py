@@ -60,10 +60,12 @@ def _item(key: str, text: str, fixable: bool = True, **more) -> dict:
     return {"item": key, "text": text, "fixable": fixable, **more}
 
 
-def _source_clearance(conn: sqlite3.Connection, sources: list[dict], reader_vault_id: int | None, name: str, clearance: str) -> list[dict]:
+def _source_clearance(conn: sqlite3.Connection, sources: list[dict], reader_vault_id: int | None, name: str, clearance: str,
+                      new: bool = False) -> list[dict]:
     """Each source vault above the curator's clearance (`clearance`: agents.cleared, what a run reads up to), whose notes
     would wait (ingest.pending holds them, as a run would), with its id and the level it needs, so a screen can offer the
-    raise. The vault your reading goes to isn't asked here: a hold there is `held`, articles and all."""
+    raise. The vault your reading goes to isn't asked here: a hold there is `held`, articles and all. The other way out
+    is leaving it out of a `new` job's sources; a job there keeps its sources, so that's Settings → Agents'."""
     out, seen = [], {reader_vault_id}
     for v in (s["vault_id"] for s in sources):
         if v in seen or (row := agents.vault(conn, v)) is None:
@@ -71,7 +73,8 @@ def _source_clearance(conn: sqlite3.Connection, sources: list[dict], reader_vaul
         seen.add(v)
         if levels.above(level := agents.vault_level_of(row), clearance):
             out.append(_item("source_clearance", f"Notes from {row['name']} are {level} and {name} is cleared to {clearance}, so they'd wait:"
-                                                 f" raise its clearance to {level} (your code is asked), or leave {row['name']} out.",
+                                                 f" raise its clearance to {level} (your code is asked), or "
+                                                 + (f"leave {row['name']} out." if new else f"take {row['name']} out of the job's sources in Settings → Agents."),
                              vault_id=v, level=level))
     return out
 
@@ -329,7 +332,7 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         # Never raised on its own: a source above the clearance the curator will have refuses it, before anything is
         # written, unless the body raises it (the code) or leaves that source out.
         clearance = body.clearance or (curator["clearance"] if curator is not None else levels.NEW_AGENT)
-        if held := _source_clearance(conn, sources, vault_id, curator["name"] if curator is not None else body.agent.name, clearance):
+        if held := _source_clearance(conn, sources, vault_id, curator["name"] if curator is not None else body.agent.name, clearance, job is None):
             raise ApiError(409, "setup_incomplete", " ".join(i["text"] for i in held), extra={"missing": held})
         if curator is None:
             made = agents.AgentCreate(**body.agent.model_dump(), scopes=CURATOR_SCOPES, vault_grants=_widened([], need), skills=skilled,
