@@ -188,9 +188,9 @@
   let checking = $state(false);
   const inboxNote = $derived(readerNote(inbox));
   const loadInbox = async () => (inbox = (await api.get<{ inbox: Inbox | null }>('/reading/inbox')).inbox);
-  // On the Sources tab in place of the address, as its own choices do; the pane makes way for the list, where the form
-  // is, as the pane's own Save a page does. From the Inbox, a step to Sources, for Back.
-  const addChoices = $derived<Choice[]>(ADD_CHOICES.map((c) => ({ label: c.label, icon: c.icon, href: addHref(c.kind), replace: sources })));
+  // On the Sources tab in place of the address, as its own choices do: the form in the pane, over the source there, which
+  // is back when it closes. From the Inbox, a step to Sources, for Back.
+  const addChoices = $derived<Choice[]>(ADD_CHOICES.map((c) => ({ label: c.label, icon: c.icon, href: addHref(c.kind, null, sourcesRoute(hash)?.pane), replace: sources })));
   const mailTools = $derived<Tool[]>(inbox && !sources
     ? [{ label: checking ? 'Checking mail…' : 'Check mail', icon: 'sync', on: checking, onclick: () => void checkMail() }] : []);
   async function checkMail() {

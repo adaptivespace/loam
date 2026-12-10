@@ -1,8 +1,8 @@
 <script lang="ts">
   // The Reader's Sources: its second tab, beside Unread. Every way into the Reader is added and managed here,
   // the same way: three add buttons of one shape (Save a page, Follow a feed, Get a newsletter), each opening one small
-  // form, and one list in sections (newsletters by sender, feeds, the pages you save). A source opens in the pane where
-  // an article would: what it is, its actions, and what it brought in, each opening in the Reader.
+  // form in the pane, and one list in sections (newsletters by sender, feeds, the pages you save). A source opens in the
+  // pane where an article would: what it is, its actions, and what it brought in, each opening in the Reader.
   // - A feed: Rename, Pause or Resume, Unfollow; its documents stay.
   // - A newsletter: Rename, and Unsubscribe by what its mails say (loam.reader_newsletters): loam does One-Click
   //   itself; a link or a mail is yours to open, and then you say it's done. Its issues stay.
@@ -36,6 +36,7 @@
   let { hash }: { hash: string } = $props();
   const route = $derived(sourcesRoute(hash) ?? { pane: null, add: null, url: null });
   const pane = $derived(route.pane);
+  const shown = $derived(route.add ? null : pane); // the source in the pane: none while a form has it
   const unread = $derived(unreadSaid(reading.listing ? reading.docs : null, reading.more)); // the list's meta line (docs/UI.md, Reader)
 
   const feeds = $derived(readerFeeds.list); // the Reader's, watched for a first fetch landing (lib/readerfeeds.svelte)
@@ -70,25 +71,42 @@
 
   // --- Adding ------------------------------------------------------------------------------------------------------------
   /** The add form open, in the address (?add=), replacing it rather than adding a step to Back: a reload keeps the form,
-   *  and the bookmarklet can open it. */
-  function pickAdd(kind: string | null) {
-    const base = hash.split('?')[0];
-    location.replace(kind ? `${base}?add=${kind}` : base);
+   *  and the bookmarklet can open it. It takes the pane, the source there kept under it (hidden) for when it closes. */
+  function pickAdd(kind: AddKind | null) {
+    location.replace(kind ? addHref(kind, null, pane) : pane ? paneHref(pane) : SOURCES);
   }
   let pageUrl = $state('');
   let feedUrl = $state('');
   let choices = $state<Choice[]>([]);
   let field: HTMLInputElement | undefined = $state();
   let opml: HTMLInputElement | undefined = $state();
+  let addPane: HTMLElement | undefined = $state();
   // Arriving with ?url= (the bookmarklet, Android's Share): the page's address filled in, for you to Save; never saved
-  // by the link alone (ADR 0028). A form opened puts the focus in its field.
+  // by the link alone (ADR 0028). A form opened puts the focus in its field; closed (Cancel, Esc, a feed followed), the
+  // focus goes back where it was when it opened (an add button, the +, the saved pages' Save a page), else to its add
+  // button (arriving by the address).
+  let opener: HTMLElement | null = null;
   $effect(() => {
     const [add, url] = [route.add, route.url];
     untrack(() => {
       if (add === 'page' && url) pageUrl = url;
-      if (add) void tick().then(() => field?.focus());
+      if (add) {
+        const at = document.activeElement;
+        if (!addPane?.contains(at)) opener = at instanceof HTMLElement && at !== document.body ? at : document.querySelector<HTMLElement>('[aria-controls="add-form"]');
+        void tick().then(() => field?.focus());
+      } else if (opener) {
+        const to = opener;
+        opener = null;
+        void tick().then(() => to.isConnected && to.focus());
+      }
     });
   });
+  function onAddKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    pickAdd(null);
+  }
 
   const savePage = () => act('page', async () => {
     const done = await api.post<Saved>('/reading/save', { url: pageUrl.trim() }).catch((err) => {
@@ -136,12 +154,12 @@
   const sections = $derived<SourceSection[]>([
     { id: 'newsletters', title: 'Newsletters', empty: 'None yet: newsletters you get at the Reader’s address show here.',
       rows: newsletters.map((n) => ({ key: n.sender, href: newsletterHref(n.sender), name: n.name, meta: newsletterMeta(n),
-        on: pane?.kind === 'newsletter' && pane.sender === n.sender, off: !!n.unsubscribed_at, dot: !n.unsubscribed_at && n.unread > 0 })) },
+        on: shown?.kind === 'newsletter' && shown.sender === n.sender, off: !!n.unsubscribed_at, dot: !n.unsubscribed_at && n.unread > 0 })) },
     { id: 'feeds', title: 'Feeds', empty: 'You don’t follow any feeds yet.',
       rows: [...feeds].sort((a, b) => a.name.localeCompare(b.name)).map((f) => ({ key: String(f.id), href: feedHref(f.id), name: f.name, meta: feedMeta(f),
-        on: pane?.kind === 'feed' && pane.id === f.id, off: !f.enabled, bad: f.enabled && (f.health === 'failing' || f.health === 'needs_attention') })) },
+        on: shown?.kind === 'feed' && shown.id === f.id, off: !f.enabled, bad: f.enabled && (f.health === 'failing' || f.health === 'needs_attention') })) },
     { id: 'pages', title: 'Pages you save', rows: [{ key: 'pages', href: PAGES_HREF, name: 'Saved pages', meta: pages === null ? '' : `${pages} saved`,
-      on: pane?.kind === 'pages' }] },
+      on: shown?.kind === 'pages' }] },
   ]);
 
   // --- A source's pane ---------------------------------------------------------------------------------------------------
@@ -246,7 +264,7 @@
 </script>
 
 <!-- The Reader's frame (ListPane, docs/UI.md rules 6–10), its Sources tab in the list. -->
-<ListPane title="Reader" current={paneKey || null} count={unread?.n} countLabel={unread?.said}>
+<ListPane title="Reader" current={route.add ? `add=${route.add}` : paneKey || null} count={unread?.n} countLabel={unread?.said}>
   {#snippet meta()}{unread?.said}{/snippet}
   {#snippet column()}
     <div class="tools">
@@ -256,54 +274,7 @@
       ]} />
     </div>
 
-    <AddChoices open={route.add} onpick={pickAdd} controls="add-form" choices={ADD_CHOICES.map((c) => ({ id: c.kind, label: c.label, icon: c.icon }))} />
-
-    {#if route.add}
-      <div class="form" id="add-form">
-        {#if route.add === 'page'}
-          <p class="why">One article, kept in your library to read and highlight.</p>
-          <form class="row" onsubmit={(e) => { e.preventDefault(); void savePage(); }} aria-label="Save a web page">
-            <input class="input" type="url" bind:this={field} bind:value={pageUrl} required placeholder="Paste a page’s address" aria-label="Address of a web page to save"
-              autocomplete="off" spellcheck="false" disabled={busy === 'page'} />
-            <button class="btn primary" disabled={!!busy || !pageUrl.trim()}>{busy === 'page' ? 'Saving…' : 'Save'}</button>
-          </form>
-          <p class="why">From any tab: drag <a class="bookmarklet" href={bookmarklet(location.origin)} onclick={(e) => { e.preventDefault(); toast('Drag it to your bookmarks bar'); }}
-            title="Drag to your bookmarks bar">Save to loam</a> to your bookmarks bar.</p>
-        {:else if route.add === 'feed'}
-          <p class="why">A site you follow: each new post comes into Unread, and its latest 10 come in now. loam looks about once an hour.</p>
-          <form class="row" onsubmit={(e) => { e.preventDefault(); void follow(feedUrl); }} aria-label="Follow a feed">
-            <input class="input" type="url" bind:this={field} bind:value={feedUrl} required placeholder="A feed, or just the site’s address" aria-label="Feed or site address"
-              autocomplete="off" spellcheck="false" disabled={busy === 'feed'} />
-            <button class="btn primary" disabled={!!busy || !feedUrl.trim()}>{busy === 'feed' ? 'Following…' : 'Follow'}</button>
-          </form>
-          {#if choices.length}
-            <div class="notice ask" role="status">
-              <p>That site has several feeds. Which one?</p>
-              <ul class="choices" aria-label="Feeds on that site">
-                {#each choices as c (c.url)}
-                  <li><button class="btn" onclick={() => follow(c.url)} disabled={!!busy}>Follow</button><span class="choice"><strong>{c.title || 'Untitled feed'}</strong> <span class="mono">{c.url}</span></span></li>
-                {/each}
-              </ul>
-            </div>
-          {/if}
-          <p class="why">Many at once?
-            <label class="file">{busy === 'opml' ? 'Importing…' : 'Import OPML'}<input bind:this={opml} type="file" accept=".opml,.xml,text/xml,application/xml,text/x-opml"
-              onchange={(e) => importOpml(e.currentTarget.files?.[0])} disabled={!!busy} aria-label="Import feeds from an OPML file" /></label>
-            {#if feeds.length} · <a href="/ui/api/reading/feeds/opml" download="loam-feeds.opml">Export OPML</a>{/if}</p>
-        {:else}
-          {#if address}
-            <p class="why">Newsletters come by mail. Subscribe with the address of the Reader’s mailbox, or forward one there: each issue comes into Unread.</p>
-            <div class="row">
-              <input class="input mono" readonly value={address} bind:this={field} aria-label="The Reader’s mailbox address" onfocus={(e) => e.currentTarget.select()} />
-              <button class="btn primary" onclick={() => copy(address!)}>Copy</button>
-            </div>
-          {:else if loaded}
-            <p class="why">Newsletters come by mail, to the Reader’s mailbox. It isn’t set up yet:
-              <a href="#/reader/settings">set one up in the Reader’s settings</a>.</p>
-          {/if}
-        {/if}
-      </div>
-    {/if}
+    <AddChoices open={route.add} onpick={(id) => pickAdd(id as AddKind | null)} controls="add-form" choices={ADD_CHOICES.map((c) => ({ id: c.kind, label: c.label, icon: c.icon }))} />
 
     {#if !loaded}
       <p class="muted">Loading…</p>
@@ -318,7 +289,64 @@
   {/snippet}
 
   {#snippet detail()}
-  <section class="pane" aria-label="Source">
+  {#if route.add}
+    {@const choice = ADD_CHOICES.find((c) => c.kind === route.add)!}
+    <!-- Esc in it closes it, as Cancel does. -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <section class="pane" id="add-form" aria-label={choice.label} bind:this={addPane} onkeydown={onAddKey}>
+      <SourcePane kind="Add a source" title={choice.label}>
+        <div class="form">
+          {#if route.add === 'page'}
+            <p class="why">One article, kept in your library to read and highlight.</p>
+            <form class="row" onsubmit={(e) => { e.preventDefault(); void savePage(); }} aria-label="Save a web page">
+              <input class="input" type="url" bind:this={field} bind:value={pageUrl} required placeholder="Paste a page’s address" aria-label="Address of a web page to save"
+                autocomplete="off" spellcheck="false" disabled={busy === 'page'} />
+              <button class="btn primary" disabled={!!busy || !pageUrl.trim()}>{busy === 'page' ? 'Saving…' : 'Save'}</button>
+              <button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>
+            </form>
+            <p class="why">From any tab: drag <a class="bookmarklet" href={bookmarklet(location.origin)} onclick={(e) => { e.preventDefault(); toast('Drag it to your bookmarks bar'); }}
+              title="Drag to your bookmarks bar">Save to loam</a> to your bookmarks bar.</p>
+          {:else if route.add === 'feed'}
+            <p class="why">A site you follow: each new post comes into Unread, and its latest 10 come in now. loam looks about once an hour.</p>
+            <form class="row" onsubmit={(e) => { e.preventDefault(); void follow(feedUrl); }} aria-label="Follow a feed">
+              <input class="input" type="url" bind:this={field} bind:value={feedUrl} required placeholder="A feed, or just the site’s address" aria-label="Feed or site address"
+                autocomplete="off" spellcheck="false" disabled={busy === 'feed'} />
+              <button class="btn primary" disabled={!!busy || !feedUrl.trim()}>{busy === 'feed' ? 'Following…' : 'Follow'}</button>
+              <button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>
+            </form>
+            {#if choices.length}
+              <div class="notice ask" role="status">
+                <p>That site has several feeds. Which one?</p>
+                <ul class="choices" aria-label="Feeds on that site">
+                  {#each choices as c (c.url)}
+                    <li><button class="btn" onclick={() => follow(c.url)} disabled={!!busy}>Follow</button><span class="choice"><strong>{c.title || 'Untitled feed'}</strong> <span class="mono">{c.url}</span></span></li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+            <p class="why">Many at once?
+              <label class="file">{busy === 'opml' ? 'Importing…' : 'Import OPML'}<input bind:this={opml} type="file" accept=".opml,.xml,text/xml,application/xml,text/x-opml"
+                onchange={(e) => importOpml(e.currentTarget.files?.[0])} disabled={!!busy} aria-label="Import feeds from an OPML file" /></label>
+              {#if feeds.length} · <a href="/ui/api/reading/feeds/opml" download="loam-feeds.opml">Export OPML</a>{/if}</p>
+          {:else}
+            {#if address}
+              <p class="why">Newsletters come by mail. Subscribe with the address of the Reader’s mailbox, or forward one there: each issue comes into Unread.</p>
+              <div class="row">
+                <input class="input mono" readonly value={address} bind:this={field} aria-label="The Reader’s mailbox address" onfocus={(e) => e.currentTarget.select()} />
+                <button class="btn primary" onclick={() => copy(address!)}>Copy</button>
+                <button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button>
+              </div>
+            {:else if loaded}
+              <p class="why">Newsletters come by mail, to the Reader’s mailbox. It isn’t set up yet:
+                <a href="#/reader/settings">set one up in the Reader’s settings</a>.</p>
+            {/if}
+            {#if !address}<div class="row"><button class="btn quiet" type="button" onclick={() => pickAdd(null)}>Cancel</button></div>{/if}
+          {/if}
+        </div>
+      </SourcePane>
+    </section>
+  {/if}
+  <section class="pane" aria-label="Source" hidden={!!route.add}>
     {#if !pane}
       <p class="pick">Pick a source to see what it brought in and manage it.</p>
     {:else if pane.kind === 'feed' && feed}
@@ -384,7 +412,7 @@
       <SourcePane kind="Pages you save" title="Saved pages"
         lines={[{ text: pages === null ? '' : `${pages} saved, from the Reader or the bookmarklet` }]}>
         {#snippet actions()}
-          <button class="btn primary" onclick={() => (location.hash = addHref('page'))}>Save a page</button>
+          <button class="btn primary" onclick={() => pickAdd('page')}>Save a page</button>
           <a class="btn bookmarklet" href={bookmarklet(location.origin)} onclick={(e) => { e.preventDefault(); toast('Drag it to your bookmarks bar'); }}
             title="Drag to your bookmarks bar">Save to loam</a>
         {/snippet}
@@ -425,7 +453,7 @@
   .tools { margin-bottom: var(--s4); }
   .pane { overflow: auto; background: var(--paper); color: var(--paper-ink); font-family: var(--sans); container-type: inline-size; }
   .pick { margin: var(--s7) auto; max-width: 40ch; text-align: center; color: var(--ink-3); }
-  .form { display: grid; gap: var(--s2); margin-top: var(--s3); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
+  .form { display: grid; gap: var(--s3); }
   .why { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); }
   .row { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .row .input { flex: 1; min-width: 12ch; }

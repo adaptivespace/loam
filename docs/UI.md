@@ -153,6 +153,7 @@ The one place for everything that waits for you, from every theme: nothing that 
 - The list's tabs, **Unread** (the documents not archived, called the Inbox before an earlier change) and Sources, and the live rows, under the list title "Reader" and the meta line "N unread" (of the documents listed).
 - Below the fold with no article picked, the Reader shows its list, not the first article: opening an article marks it read.
 - Detail: the article in the reading serif, with its highlights.
+- Sources: **Save a page**, **Follow a feed** and **Get a newsletter** open their form in the detail pane, where a source or an article opens, the list beside it (below 860 px the pane takes the screen beside the strip, rule 9). Cancel or Esc close it, the pane showing what it did before; Follow opens the new feed's pane, Save the page in the Reader. Closed on Sources, the focus goes back to what opened the form (its add button, the +, the saved pages' Save a page). `#/reader/save?url=…` (the bookmarklet, Android's Share) opens Save a page there, filled in.
 - Overlay: + opens the Sources tab's add choices (Save a page, Follow a feed, Get a newsletter); Check mail below it.
 - The mailbox newsletters come to is the **Reader's mailbox** wherever it's named (Sources, the Reader's settings, Setup), never an inbox: loam has one Inbox.
 
