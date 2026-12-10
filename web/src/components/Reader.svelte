@@ -24,8 +24,8 @@
   // own under the byline.
   // Add to knowledge, beside Archive at the view's foot: queues the article for the curator's evening run, with one
   // short "Why it matters" behind its arrow, which says whether your highlights will lead. It reads Queued for tonight
-  // with Undo until a run takes it, then Curator working; it doesn't archive. Shown only when a job takes the Reader's
-  // articles; an article already filed unchanged says so rather than going back in the queue. It shows once you have
+  // with Undo until a run takes it, then Curator working; it doesn't archive. An article already filed unchanged says
+  // so rather than going back in the queue. It shows once you have
   // an agent; until a run would take the article (`available`: the job's agent, its Reading, its vault grant and its
   // repeating task), Add to knowledge opens the guided setup over the Reader instead (KnowledgeSetup.svelte), which
   // queues it once it's set up, and one queued meanwhile says it waits for the setup, with Finish setup. Once a run reported it,
@@ -1134,10 +1134,16 @@
   }
 
   let setupOpen = $state(false); // the guided setup, over the article
+  let setupFrom: HTMLElement | null = null; // what opened it (Add to knowledge, Finish setup): the focus goes back there
 
-  async function addKnowledge() {
+  function openSetup(from: HTMLElement | undefined | null) {
+    setupFrom = from ?? null;
+    setupOpen = true;
+  }
+
+  async function addKnowledge(from?: HTMLElement) {
     if (!doc || busy) return;
-    if (!knowledge?.available) return void (setupOpen = true);
+    if (!knowledge?.available) return openSetup(from ?? addButton);
     busy = 'knowledge';
     const done = await list.addToKnowledge(doc.id, why.trim());
     busy = '';
@@ -1505,12 +1511,12 @@
                 <span class="kn" role="group" aria-label="Add to knowledge">
                   {#if knowledge.state === 'waiting'}
                     <span class="kn-state" role="status">{knowledge.available ? 'Queued for tonight' : 'Queued, waiting for the setup'}</span>
-                    {#if !knowledge.available && knowledge.agents_exist}<button class="btn" onclick={() => (setupOpen = true)} disabled={!!busy}>Finish setup</button>{/if}
+                    {#if !knowledge.available && knowledge.agents_exist}<button class="btn" onclick={(e) => openSetup(e.currentTarget)} disabled={!!busy}>Finish setup</button>{/if}
                     <button class="btn quiet" bind:this={undoButton} onclick={undoKnowledge} disabled={!!busy}>Undo</button>
                   {:else if knowledge.state === 'working'}
                     <span class="kn-state" role="status">Curator working</span>
                   {:else}
-                    <button class="btn" bind:this={addButton} onclick={addKnowledge} disabled={!!busy}>{busy === 'knowledge' ? 'Adding…' : 'Add to knowledge'}</button>
+                    <button class="btn" bind:this={addButton} onclick={() => addKnowledge(addButton)} disabled={!!busy}>{busy === 'knowledge' ? 'Adding…' : 'Add to knowledge'}</button>
                     <button class="btn kn-arrow" bind:this={whyArrow} aria-expanded={whyOpen} aria-label="Why it matters" title="Why it matters" onclick={openWhy} disabled={!!busy}><Icon name="caret" size={14} /></button>
                   {/if}
                 </span>
@@ -1531,7 +1537,7 @@
               {/if}
               {#if readOnly && doc.location !== 'archive'}<span id="archive-why" class="why">This library is read-only in loam</span>{/if}
               {#if whyOpen && knowledge && knowledge.state !== 'waiting' && knowledge.state !== 'working'}
-                <form class="kn-why" aria-label="Why it matters" onsubmit={(e) => { e.preventDefault(); void addKnowledge(); }}>
+                <form class="kn-why" aria-label="Why it matters" onsubmit={(e) => { e.preventDefault(); void addKnowledge(whyArrow); }}>
                   <label class="kn-label" for="kn-reason">Why it matters</label>
                   <input id="kn-reason" class="input" bind:this={whyField} bind:value={why} maxlength={REASON_MAX} autocomplete="off"
                     placeholder="In a few words, if you want to" onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); whyOpen = false; focusOn(() => whyArrow); } }} />
@@ -1545,7 +1551,7 @@
       </section>
     {/if}
     {#if setupOpen && doc}
-      <KnowledgeSetup docId={doc.id} reason={why.trim()} onclose={() => { setupOpen = false; focusOn(() => undoButton ?? addButton); }}
+      <KnowledgeSetup docId={doc.id} reason={why.trim()} onclose={() => { setupOpen = false; focusOn(() => (setupFrom?.isConnected ? setupFrom : addButton) ?? undefined); }}
         ondone={(k) => setUpDone(doc!.id, k)} />
     {/if}
     {#if editing && doc && editing.doc === doc.id}

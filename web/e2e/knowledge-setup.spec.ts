@@ -1,13 +1,16 @@
 import type { Page } from '@playwright/test';
-import { expect, freshCode, test } from './fixtures';
+import { enterCode, expect, freshCode, test } from './fixtures';
 import { audit } from './fresh';
 import { writeHeaders } from './helpers';
 
 // Add to knowledge's guided setup (#59): with an agent but nothing that files your reading, Add to knowledge opens the
 // setup over the article. Esc closes it and nothing is made; then each step in turn, the vault preselected, the folder
 // knowledge/ for a vault without one, a new curator from loam's soul, what it may do, your chief of staff, when it runs,
-// and one Set it up, which says when it runs, queues the article and goes back to it. server.py's fake Ingest.git, as
-// knowledge-queue.spec.ts; it leaves nothing behind. On a desktop and at 360 px, where it fills the screen.
+// and one Set it up, which says when it runs, queues the article and goes back to it, on a desktop and at 360 px, where
+// it fills the screen. On a desktop too: an agent you have as the curator, raised to Private with the 6-digit code; and a
+// setup changed in Settings meanwhile, said in words and set up from what it is now; and a private vault's notes as a
+// source, which would wait at a new curator's clearance: left out, or the clearance raised. server.py's fake Ingest.git, as
+// knowledge-queue.spec.ts; it leaves nothing behind.
 const URL = 'https://github.test/work-account/Ingest.git';
 const TITLE = 'On base rates';
 
@@ -81,6 +84,9 @@ async function guided(page: Page, m: Made, phone: boolean) {
 
   await expect(heading('Your curator')).toBeFocused();
   await expect(dialog.getByRole('radio', { name: 'A new curator' })).toBeChecked();
+  await expect(dialog).toContainText('loam’s curator, named Curator,');
+  await expect(dialog.getByRole('textbox', { name: 'Soul' })).toBeHidden(); // folded: nothing to change unless you want to
+  await dialog.getByText('Change its instructions').click();
   await expect(dialog.getByLabel('Name')).toHaveValue('Curator');
   await expect(dialog.getByRole('textbox', { name: 'Soul' })).toHaveValue(/^---\nname: curator\n[\s\S]*You are the curator/);
   await fits(page);
@@ -122,6 +128,143 @@ async function guided(page: Page, m: Made, phone: boolean) {
   const skills = (await (await page.request.get('/ui/api/skills')).json()).skills as { name: string; used_by: Agent[] }[];
   expect(skills.map((s) => [s.name, s.used_by.map((a) => a.name)])).toEqual([['curate-knowledge', ['Curator']]]);
 }
+
+/** The setup opened from the article's Add to knowledge, and its helpers. */
+async function opened(page: Page, m: Made) {
+  await page.goto(`/#/reader/${m.doc}/highlights`);
+  const add = page.getByRole('group', { name: 'This article' }).getByRole('group', { name: 'Add to knowledge' });
+  await add.getByRole('button', { name: 'Add to knowledge' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set up Add to knowledge' });
+  const heading = (name: string) => dialog.getByRole('heading', { name, level: 3 });
+  const next = async (from: string) => {
+    await expect(heading(from)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+  };
+  return { add, dialog, heading, next };
+}
+
+test('an agent you have as the curator, raised to Private, asks for the 6-digit code', async ({ page }) => {
+  let m: Made | null = null;
+  try {
+    m = await setUp(page);
+    const filer = await page.request.post('/ui/api/agents', { headers: m.headers, data: { name: 'e2e-filer', scopes: ['assigned', 'write'] } });
+    expect(filer.status()).toBe(201);
+    const { add, dialog, heading, next } = await opened(page, m);
+    await next('Where your reading goes');
+    await next('Which notes the curator files too');
+    await dialog.getByRole('radio', { name: 'An agent you have' }).check();
+    await dialog.getByRole('combobox', { name: 'Agent' }).selectOption({ label: 'e2e-filer' });
+    await next('Your curator');
+    await expect(heading('What it may do')).toBeFocused();
+    await expect(dialog).toContainText('e2e-filer keeps what it may do now.');
+    await expect(dialog).not.toContainText('It can’t send mail or messages.');
+    await expect(dialog.getByRole('region', { name: 'What changes' })).toContainText('Wider');
+    await dialog.getByLabel('Clearance').selectOption('private');
+    await expect(dialog).toContainText('so Set it up asks for the 6-digit code your authenticator shows');
+    await next('What it may do');
+    await expect(dialog.getByLabel('Chief of staff')).not.toContainText('e2e-filer'); // never its own chief of staff
+    await dialog.getByLabel('Chief of staff').selectOption({ label: 'e2e-chief' });
+    await next('Your chief of staff');
+    await next('When it runs');
+    await expect(dialog.getByRole('list', { name: 'What Set it up does' })).toContainText('Your curator: e2e-filer, an agent you have, with the skill curate-knowledge.');
+    await dialog.getByRole('button', { name: 'Set it up' }).click();
+    await enterCode(page);
+    await expect(heading('It’s set up')).toBeFocused();
+    await dialog.getByRole('button', { name: 'Back to the article' }).click();
+    await expect(add).toContainText('Queued for tonight');
+    const agent = await (await page.request.get(`/ui/api/agents/${(await filer.json()).id}`)).json();
+    expect(agent).toMatchObject({ clearance: 'private', vault_grants: [{ vault_id: m.vault, level: 'write' }] });
+    expect(agent.scopes).toContain('reading');
+    expect(agent.skills).toHaveLength(1);
+  } finally {
+    await tearDown(page, m);
+  }
+});
+
+test('notes from a vault above the curator’s clearance: left out, or the clearance raised with the code', async ({ page }) => {
+  let m: Made | null = null;
+  let lint: number | null = null;
+  try {
+    m = await setUp(page);
+    const made = await page.request.post('/ui/api/integrations', { headers: m.headers, data: { code: await freshCode(),
+      kind: 'vault', name: 'Lint', permission: 'read_write', default_tags: ['home'], interval_s: 3600,
+      config: { url: 'https://github.test/work-account/Lint.git', level: 'private' }, secret_refs: { token: 'TEST_LINT_VAULT_TOKEN' } } });
+    expect(made.status(), await made.text()).toBe(201);
+    lint = (await made.json()).id as number;
+    expect((await page.request.patch(`/ui/api/integrations/${lint}`, { headers: m.headers, data: { enabled: true } })).status()).toBe(200);
+    const { add, dialog, heading, next } = await opened(page, m);
+    await dialog.getByLabel('Vault').selectOption({ label: 'Ingest' });
+    await next('Where your reading goes');
+    await dialog.getByRole('checkbox', { name: 'Notes in Ingest' }).check();
+    await dialog.getByRole('checkbox', { name: 'Notes in Lint' }).check();
+    await next('Which notes the curator files too');
+    await next('Your curator');
+    const warning = dialog.getByRole('alert').filter({ hasText: 'they’d wait and never be filed' });
+    await expect(warning).toContainText('Cleared to restricted, Curator can’t read the notes from Lint (private)');
+    await expect(dialog.getByRole('button', { name: 'Continue' })).toBeDisabled(); // never raised for you
+    await warning.getByRole('button', { name: 'Leave Lint out' }).click();
+    await expect(warning).toHaveCount(0);
+    await expect(dialog.getByLabel('Clearance')).toHaveValue('restricted');
+    await dialog.getByRole('button', { name: 'Back' }).click();
+    await dialog.getByRole('button', { name: 'Back' }).click();
+    await dialog.getByRole('checkbox', { name: 'Notes in Lint' }).check();
+    await next('Which notes the curator files too');
+    await next('Your curator');
+    await warning.getByRole('button', { name: 'Raise to Private' }).click();
+    await expect(warning).toHaveCount(0);
+    await expect(dialog).toContainText('so Set it up asks for the 6-digit code your authenticator shows');
+    await next('What it may do');
+    await dialog.getByLabel('Chief of staff').selectOption({ label: 'e2e-chief' });
+    await next('Your chief of staff');
+    await next('When it runs');
+    await dialog.getByRole('button', { name: 'Set it up' }).click();
+    await enterCode(page);
+    await expect(heading('It’s set up')).toBeFocused();
+    await dialog.getByRole('button', { name: 'Back to the article' }).click();
+    await expect(add).toContainText('Queued for tonight');
+    const curator = ((await (await page.request.get('/ui/api/agents')).json()).agents as (Agent & { clearance: string })[]).find((a) => a.name === 'Curator');
+    expect(curator?.clearance).toBe('private');
+    const jobs = (await (await page.request.get('/ui/api/ingest/jobs')).json()).jobs as { sources: { vault_id: number }[] }[];
+    expect(jobs[0].sources.map((x) => x.vault_id).sort()).toEqual([m.vault, lint].sort());
+  } finally {
+    await tearDown(page, m);
+    if (m && lint !== null) expect.soft((await page.request.delete(`/ui/api/integrations/${lint}`, { headers: m.headers })).ok()).toBe(true);
+  }
+});
+
+test('a setup changed in Settings meanwhile is said, and set up from what it is now', async ({ page }) => {
+  let m: Made | null = null;
+  try {
+    m = await setUp(page);
+    const { add, dialog, heading, next } = await opened(page, m);
+    for (const from of ['Where your reading goes', 'Which notes the curator files too', 'Your curator', 'What it may do']) await next(from);
+    await dialog.getByLabel('Chief of staff').selectOption({ label: 'e2e-chief' });
+    await next('Your chief of staff');
+    await next('When it runs');
+    // Meanwhile, in Settings: a job that files your reading, run by another agent.
+    const other = await page.request.post('/ui/api/agents', { headers: m.headers, data: { name: 'e2e-other', scopes: ['assigned', 'write', 'reading'],
+      vault_grants: [{ vault_id: m.vault, level: 'write' }] } });
+    expect(other.status()).toBe(201);
+    expect((await page.request.post('/ui/api/ingest/jobs', { headers: m.headers, data: { name: 'e2e-other-job', agent_id: (await other.json()).id,
+      reader_vault_id: m.vault, sources: [{ vault_id: m.vault, patterns: ['Daily/**'], target_vault_id: m.vault }] } })).status()).toBe(201);
+    await dialog.getByRole('button', { name: 'Set it up' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Your reading is now filed by e2e-other.');
+    await expect(heading('Where your reading goes')).toBeFocused(); // from the first step again: its folder is still to set
+    await expect(dialog).toContainText('Your articles are filed as notes in Ingest.');
+    await next('Where your reading goes');
+    await dialog.getByLabel('Chief of staff').selectOption({ label: 'e2e-chief' });
+    await next('Your chief of staff');
+    await next('When it runs');
+    await dialog.getByRole('button', { name: 'Set it up' }).click();
+    await expect(heading('It’s set up')).toBeFocused();
+    await dialog.getByRole('button', { name: 'Back to the article' }).click();
+    await expect(add).toContainText('Queued for tonight');
+    const names = ((await (await page.request.get('/ui/api/agents')).json()).agents as Agent[]).map((a) => a.name).sort();
+    expect(names).toEqual(['e2e-chief', 'e2e-other']); // no curator made beside it
+  } finally {
+    await tearDown(page, m);
+  }
+});
 
 test('add to knowledge with nothing set up opens the guided setup, which sets it up and queues the article', async ({ page }) => {
   let m: Made | null = null;

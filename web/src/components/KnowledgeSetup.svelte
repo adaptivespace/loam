@@ -8,7 +8,8 @@
   // all or nothing and queues the article. Something only Settings can fix (a paused agent, a read-only vault) is said
   // first, and then there's nothing to set up here. The server's answers, each in words: the code asked (CodeField, as
   // every clearance change), `setup_changed` (what changed, and the steps again from the setup as it is now),
-  // `setup_incomplete` (what's left), and any other (a 404 after the write: Try again is safe, the setup is kept).
+  // `setup_incomplete` (what's left, to change in Settings), a 404 (the setup read again: in place, and the article
+  // deleted meanwhile, it says so), and any other (Try again is safe, the setup is kept).
   // Never replaces anything: a curator, soul, skill or task you have is kept, as the server keeps it.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
@@ -19,8 +20,8 @@
   import { gateway } from '../lib/gateway.svelte';
   import { github } from '../lib/github.svelte';
   import { bind } from '../lib/keys';
-  import { blockers, changes, clearanceFor, clockIn, DAY_WORDS, needed, patternsOf, scheduled, stepsFor, tasksMade, widened,
-    type Status, type StepName } from '../lib/knowledgesetup';
+  import { blockers, bodyOf, changes, clockIn, DAY_WORDS, linterOf, madeAfter, needed, patternsOf, raiseTo, scheduled, stepsFor, tasksMade,
+    waiting, widened, type LintJob, type Read, type Status, type StepName } from '../lib/knowledgesetup';
   import type { KnowledgeState } from '../lib/reading';
   import { DAYS } from '../lib/recur';
   import { listed, rightsDiff, rightsOf, rightsSummary, type Rights, type RightsData } from '../lib/rights';
@@ -39,8 +40,9 @@
   let dialog = $state<HTMLDialogElement>();
   let heading = $state<HTMLElement>();
   let st = $state<Status | null>(null); // the setup the steps are built from
-  let steps = $state<StepName[]>([]);
+  let lintJobs = $state<LintJob[]>([]); // before there's a job, who runs the vault's lint (GET /lint/jobs)
   let at = $state(0);
+  let incomplete = $state(false); // Set it up said what only Settings can fix: nothing to try again here
   let loadError = $state('');
   let busy = $state(false);
   let problem = $state<string[]>([]); // what the last Set it up said, in words
@@ -68,9 +70,7 @@
   let when = $state({ filing: '21:00', lintDay: 'sun' as Day, lint: '20:00' });
 
   const list = $derived(vaults.list as Vault[]);
-  const step = $derived(steps[at]);
   const stuck = $derived(st ? blockers(st) : []);
-  const made = $derived(st ? tasksMade(st) : { filing: false, lint: false });
   const target = $derived(st?.job && st.vault ? st.vault.id : vaultId); // the vault your reading goes to
   const targetVault = $derived(list.find((v) => v.id === target) ?? null);
   const kept = $derived(st?.vault && st.vault.id === target ? st.vault.lint_paths : targetVault?.lint_paths ?? []);
@@ -79,12 +79,22 @@
   // The curator: the job's live agent, else the one you pick, else a new one (null).
   const existing = $derived<Agent | null>(st?.agent ? agentStore.list.find((a) => a.id === st!.agent!.id) ?? null
     : mode === 'have' ? agentStore.list.find((a) => a.id === haveId) ?? null : null);
+  const made = $derived(st ? tasksMade(st, linterOf(lintJobs, targetVault, agentStore.list), existing?.id ?? null) : { filing: false, lint: false });
+  const steps = $derived(st ? stepsFor(st, made.lint) : []);
+  const step = $derived(steps[at]);
   const name = $derived(st?.agent?.name ?? existing?.name ?? (form.name.trim() || 'Your curator'));
   const taken = $derived(!st?.agent && mode === 'new' && agentStore.list.some((a) => a.name.toLowerCase() === form.name.trim().toLowerCase()));
   const need = $derived(needed(sources, target));
   const start = $derived<SourceLevel>(existing?.clearance ?? NEW_AGENT);
-  const lowest = $derived(clearanceFor(start, [own.reading, ...[...need.keys()].flatMap((v) => list.find((x) => x.id === v)?.source_level ?? [])]));
-  const clearance = $derived(clearanceChoice && SOURCE_LEVELS.indexOf(clearanceChoice) >= SOURCE_LEVELS.indexOf(lowest) ? clearanceChoice : lowest);
+  const vaultName = (id: number | null) => list.find((v) => v.id === id)?.name ?? 'the vault';
+  // Its clearance: its own (a new one's, restricted) unless you raise it; never raised for you, nor lowered here.
+  const clearance = $derived(clearanceChoice && SOURCE_LEVELS.indexOf(clearanceChoice) >= SOURCE_LEVELS.indexOf(start) ? clearanceChoice : start);
+  const levelOf = (id: number): SourceLevel => list.find((v) => v.id === id)?.source_level ?? 'standard';
+  // What it reads, each at its level, and what of it would wait at this clearance (the server's `held` and `source_clearance`).
+  const reads = $derived<Read[]>([{ what: 'the articles you add', level: own.reading, vaultId: null, source: false },
+    ...(target === null ? [] : [{ what: `the notes in ${vaultName(target)}`, level: levelOf(target), vaultId: target, source: false }]),
+    ...[...new Set(sources.map((x) => x.vault_id))].filter((v) => v !== target).map((v) => ({ what: `the notes from ${vaultName(v)}`, level: levelOf(v), vaultId: v, source: true }))]);
+  const waits = $derived(waiting(reads, clearance));
   const before = $derived<Rights | null>(existing ? rightsOf(existing) : null);
   const after = $derived<Rights>(before
     ? { ...before, scopes: before.scopes.includes('reading') ? before.scopes : [...before.scopes, 'reading'], vault_grants: widened(before.vault_grants, need), clearance }
@@ -93,8 +103,8 @@
     calendars: reach.calendars, profileHeld: reach.profile_held });
   const summary = $derived(rightsSummary(after, data, existing?.id ?? null, name));
   const diff = $derived(before && existing ? rightsDiff(before, after, data, existing.id) : null);
+  const writes = $derived([...need].filter(([, l]) => l === 'write').map(([v]) => vaultName(v)));
   const chiefs = $derived(agentStore.list.filter((a) => a.id !== existing?.id));
-  const vaultName = (id: number | null) => list.find((v) => v.id === id)?.name ?? 'the vault';
 
   async function loadModels() {
     const runtime = form.runtime;
@@ -125,7 +135,8 @@
   async function load() {
     try {
       const [got, z] = await Promise.all([api.get<Status>('/reading/knowledge/setup'), api.get<{ timezone: string }>('/timezone'),
-        vaults.load(), agentStore.load(), api.get<OwnLevels>('/levels').then((l) => (own = l))]);
+        vaults.load(), agentStore.load(), api.get<OwnLevels>('/levels').then((l) => (own = l)),
+        api.get<{ jobs: LintJob[] }>('/lint/jobs').then((r) => (lintJobs = r.jobs))]);
       zone = z.timezone;
       void api.get<LevelReach>('/levels/reach').then((r) => (reach = r), () => {}); // only the summary's finer words need these
       void gateway.loadAccounts().catch(() => {});
@@ -140,11 +151,13 @@
     }
   }
 
-  /** The steps from this status, from the first. */
+  /** The steps from this status, from the first: a choice made for another curator is dropped. */
   function begin(s: Status) {
     st = s;
-    steps = stepsFor(s);
     at = 0;
+    clearanceChoice = null;
+    incomplete = false;
+    if (s.agent) [mode, haveId] = ['new', null];
     void focusHeading();
   }
 
@@ -154,6 +167,7 @@
   }
 
   function go(by: number) {
+    incomplete = false;
     changed = []; // said on the step it started again at
     // Your reading's own vault, ticked for its notes unless you ticked another
     if (step === 'where' && vaultId !== null && picked[vaultId] && !Object.values(picked).some((p) => p.on)) picked[vaultId].on = true;
@@ -173,19 +187,17 @@
     if (step === 'where') return target !== null && (kept.length > 0 || folder.trim() !== '');
     if (step === 'notes') return sources.length > 0;
     if (step === 'curator') return mode === 'have' ? existing !== null : !!form.name.trim() && !taken;
+    if (step === 'access') return !waits.length; // raised, or left out: else the setup refuses it
     return true;
   });
 
-  function body() {
-    const curator = st!.agent ? { agent_id: st!.agent.id } // the job's own: named, so the setup may add what it lacks
-      : mode === 'have' ? { agent_id: haveId } : { agent: { name: form.name.trim(), description: form.description.trim(), soul_md: form.soul, runtime: form.runtime, model: form.model.trim() } };
-    return gate.with({
-      ...(st!.job && st!.vault ? {} : { vault_id: vaultId }), folder: folder.trim() || 'knowledge/',
-      sources: st!.job ? [] : sources.map(({ vault_id, patterns }) => ({ vault_id, patterns })), ...curator,
-      ...(clearance !== start ? { clearance } : {}), skills: st!.agent ? [] : ['curate-knowledge'],
-      ...(steps.includes('chief') && chiefId !== null ? { chief_of_staff_id: chiefId } : {}),
-      filing_at: when.filing, lint_day: when.lintDay, lint_at: when.lint, document_id: docId, reason,
-    });
+  const body = () => gate.with(bodyOf(st!, steps, { vaultId, folder, sources, mode, haveId, clearance, start, chiefId, when,
+    agent: { name: form.name, description: form.description, soul_md: form.soul, runtime: form.runtime, model: form.model } }, docId, reason));
+
+  /** The done screen: what this setup scheduled, as the setup stands after it, and where the article is. */
+  function finish(after: Status, article: string) {
+    done = `${scheduled(madeAfter(made, after), when, clockIn(zone))} ${article}`;
+    void focusHeading();
   }
 
   async function setUp() {
@@ -197,13 +209,16 @@
       const out = await api.post<Status & { knowledge?: KnowledgeState }>('/reading/knowledge/setup', body());
       gate.done();
       result = out.knowledge ?? null;
-      const article = result?.state === 'done' ? 'The curator already filed this article as it is.' : 'This article is queued for the curator.';
-      done = `${scheduled(made, when, clockIn(zone))} ${article}`;
       busy = false;
-      await focusHeading();
+      finish(out, result?.state === 'done' ? 'The curator already filed this article as it is.' : 'This article is queued for the curator.');
     } catch (err) {
       busy = false;
       if (gate.caught(err)) return;
+      if (err instanceof HttpError && err.status === 404) {
+        // The article was deleted, before the setup or after it committed: the setup as it is now says which.
+        const now = await api.get<Status>('/reading/knowledge/setup').catch(() => null);
+        if (now?.available) return finish(now, 'This article was deleted meanwhile, so it isn’t queued.');
+      }
       if (err instanceof HttpError && err.code === 'setup_changed' && err.body?.status) {
         const now = err.body.status as Status;
         changed = changes(st!, now);
@@ -211,6 +226,7 @@
       } else if (err instanceof HttpError && err.code === 'setup_incomplete') {
         problem = ((err.body?.missing as { text: string }[] | undefined) ?? []).map((i) => i.text);
         if (!problem.length) problem = [err.message];
+        incomplete = true;
       } else problem = [err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection, then try again: it’s safe.'];
     }
   }
@@ -294,9 +310,12 @@
           <label class="tick"><input type="radio" bind:group={mode} value="have" disabled={!agentStore.list.length} /> An agent you have</label>
         </div>
         {#if mode === 'new'}
-          <p>loam’s curator files your reading and notes each evening, and looks over the vault each week. Below is its soul, its instructions: change anything you like.</p>
-          {#if taken}<p class="error" role="alert">You have an agent named {form.name.trim()}: choose another name, or pick it as an agent you have.</p>{/if}
-          <AgentProfile bind:form item={null} {offered} {offeredError} busy="" exportBlocked="" dirty={false} onRetry={loadModels} onDelete={() => {}} />
+          <p>loam’s curator, named <strong>{form.name.trim() || 'Curator'}</strong>, files your reading and notes each evening, and looks over the vault each week. Its instructions are ready: you needn’t change anything.</p>
+          {#if taken}<p class="error" role="alert">You have an agent named {form.name.trim()}: give the new one another name under Change its instructions, or pick yours as an agent you have.</p>{/if}
+          <details class="more" open={taken}>
+            <summary>Change its instructions</summary>
+            <AgentProfile bind:form item={null} {offered} {offeredError} busy="" exportBlocked="" dirty={false} onRetry={loadModels} onDelete={() => {}} />
+          </details>
         {:else}
           <label class="field"><span>Agent</span>
             <select class="input" bind:value={haveId} required>
@@ -307,14 +326,34 @@
           <p class="hint">It gets the curator’s skill, curate-knowledge, and the tasks below. Its soul stays as it is, so it should already know how to file your reading.</p>
         {/if}
       {:else if step === 'access'}
-        <p>The narrowest access that works: {name} reads the articles you add and the notes it files, and writes notes only in {listed([...need].filter(([, l]) => l === 'write').map(([v]) => vaultName(v)))}. It can’t send mail or messages.</p>
+        {#if existing}
+          <p>{name} keeps what it may do now. What this setup adds, so it can file your reading, is marked under What changes: reading the articles you add, and writing notes in {listed(writes)}.</p>
+        {:else}
+          <p>The narrowest access that works: {name} reads the articles you add and the notes it files, and writes notes only in {listed(writes)}. It can’t send mail or messages.</p>
+        {/if}
         <RightsSummary {summary} head="What {name} may do" changes={diff} id="{uid}-rights" />
         <label class="field"><span>Clearance</span>
           <select class="input" value={clearance} onchange={(e) => (clearanceChoice = e.currentTarget.value as SourceLevel)} aria-describedby="{uid}-level">
-            {#each SOURCE_LEVELS.slice(SOURCE_LEVELS.indexOf(lowest)) as l (l)}<option value={l}>{LEVEL_NAMES[l]}</option>{/each}
+            {#each SOURCE_LEVELS.slice(SOURCE_LEVELS.indexOf(start)) as l (l)}<option value={l}>{LEVEL_NAMES[l]}</option>{/each}
           </select>
         </label>
         <p class="hint" id="{uid}-level">{LEVEL_NAMES[clearance]}: {LEVEL_MEANS[clearance]}</p>
+        {#if waits.length}
+          {@const to = raiseTo(waits)}
+          <div class="notice warn" role="alert">
+            <p>Cleared to {LEVEL_NAMES[clearance].toLowerCase()}, {name} can’t read {listed(waits.map((w) => `${w.what} (${LEVEL_NAMES[w.level].toLowerCase()})`))}, so {waits.some((w) => !w.source) ? 'nothing would be filed' : 'they’d wait and never be filed'}. Raise its clearance to {LEVEL_NAMES[to].toLowerCase()}, which widens what it reads{waits.every((w) => w.source) ? ', or leave them out' : ''}.</p>
+            <div class="fixes">
+              <button type="button" class="btn" onclick={() => (clearanceChoice = to)}>Raise to {LEVEL_NAMES[to]}</button>
+              {#each waits.filter((w) => w.source) as w (w.vaultId)}
+                {#if st.job}
+                  <span class="hint">To leave out {vaultName(w.vaultId)}, change the job’s sources in Settings → Agents.</span>
+                {:else}
+                  <button type="button" class="btn quiet" disabled={sources.length < 2} onclick={() => (picked[w.vaultId!].on = false)}>Leave {vaultName(w.vaultId)} out</button>
+                {/if}
+              {/each}
+            </div>
+          </div>
+        {/if}
         {#if clearance !== start}
           <p class="notice warn">{LEVEL_NAMES[clearance]} lets {name} read more of yours than {existing ? 'it may now' : 'a new agent may'}, so Set it up asks for the 6-digit code your authenticator shows: only you can widen what an agent reads.</p>
         {/if}
@@ -345,7 +384,7 @@
           {#if steps.includes('where')}<li>Your reading goes to <strong>{vaultName(target)}</strong>; the curator’s notes in <code>{kept.length ? kept.join(', ') : folder.trim()}</code>.</li>{/if}
           {#if steps.includes('notes')}<li>It files your notes too: {listed(sources.map((x) => `${vaultName(x.vault_id)} (${x.patterns.join(' ')})`))}.</li>{/if}
           {#if steps.includes('curator')}<li>Your curator: {existing ? `${existing.name}, an agent you have` : `a new agent, ${form.name.trim()}`}, with the skill curate-knowledge.</li>{/if}
-          {#if steps.includes('access')}<li>{name} may read your articles and write notes in {listed([...need].filter(([, l]) => l === 'write').map(([v]) => vaultName(v)))}, cleared {LEVEL_NAMES[clearance].toLowerCase()}.</li>{/if}
+          {#if steps.includes('access')}<li>{name} may read your articles and write notes in {listed(writes)}, cleared {LEVEL_NAMES[clearance].toLowerCase()}.</li>{/if}
           {#if steps.includes('chief')}<li>{chiefId === null ? 'No chief of staff yet.' : `Its reports go to ${agentStore.list.find((a) => a.id === chiefId)?.name}.`}</li>{/if}
           {#if made.filing}<li>Filing every evening at {when.filing}.</li>{/if}
           {#if made.lint}<li>The vault lint every {DAY_WORDS[when.lintDay]} at {when.lint}.</li>{/if}
@@ -355,11 +394,14 @@
       {/if}
 
       {#if problem.length}
-        <div class="error" role="alert">{#if problem.length === 1}<p>{problem[0]}</p>{:else}<ul class="list">{#each problem as p (p)}<li>{p}</li>{/each}</ul>{/if}</div>
+        <div class="error" role="alert">{#if problem.length === 1}<p>{problem[0]}</p>{:else}<ul class="list">{#each problem as p (p)}<li>{p}</li>{/each}</ul>{/if}
+          {#if incomplete}<p>Nothing was changed. Change {problem.length === 1 ? 'it' : 'these'} in Settings, then add the article again.</p>{/if}</div>
       {/if}
       <div class="row">
         {#if at > 0}<button type="button" class="btn quiet" disabled={busy} onclick={() => go(-1)}>Back</button>{:else}<button type="button" class="btn quiet" disabled={busy} onclick={close}>Cancel</button>{/if}
-        {#if step === 'check'}
+        {#if step === 'check' && incomplete}
+          <button type="button" class="btn primary" onclick={close}>Close</button>
+        {:else if step === 'check'}
           <button class="btn primary" disabled={busy}>{busy ? 'Setting it up…' : problem.length ? 'Try again' : 'Set it up'}</button>
         {:else}
           <button class="btn primary" disabled={!ready}>Continue</button>
@@ -392,6 +434,8 @@
   .tick { display: inline-flex; align-items: center; gap: var(--s2); min-height: 32px; cursor: pointer; }
   .tick input { accent-color: var(--accent); margin: 0; }
   .indent { padding-left: var(--s5); }
+  .fixes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+  .more > summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); margin-bottom: var(--s3); }
   .mono, code { font-family: var(--mono); }
   .time { max-width: 10em; }
   .pair { display: flex; flex-wrap: wrap; gap: var(--s3); }

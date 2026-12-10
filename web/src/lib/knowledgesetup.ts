@@ -2,18 +2,20 @@
 // one body Set it up sends (POST /reading/knowledge/setup, loam.knowledge_setup), the curator's vault grants as the
 // server widens them, and what each answer says in words. Nothing here decides anything: the server judges the setup
 // again, all or nothing, and this mirrors it so each step can say first what it will do.
-import { SOURCE_LEVELS, type SourceLevel, type VaultGrant } from './agents';
+import { aboveClearance, SOURCE_LEVELS, type Agent, type Runtime, type SourceLevel, type VaultGrant, type VaultTarget } from './agents';
 import type { Day } from './store.svelte';
 
-export type Item = { item: string; text: string; fixable: boolean };
+export type Item = { item: string; text: string; fixable: boolean; vault_id?: number; level?: SourceLevel };
 export type JobSource = { vault_id: number; patterns: string[]; target_vault_id: number };
 export type Status = {
   agents_exist: boolean; complete: boolean; available: boolean; missing: Item[];
   job: { id: number; name: string; agent_id: number; sources: JobSource[]; reader_vault_id: number | null } | null;
   agent: { id: number; name: string } | null;
   vault: { id: number; name: string; lint_paths: string[] } | null;
+  lint_job: { id: number; vault_id: number; agent_id: number } | null;
   soul?: string; // GET only: the curator's soul loam ships
 };
+export type LintJob = { id: number; vault_id: number; agent_id: number };
 
 export type StepName = 'where' | 'notes' | 'curator' | 'access' | 'chief' | 'when' | 'check';
 
@@ -23,27 +25,67 @@ const has = (s: Status, ...keys: string[]) => s.missing.some((i) => keys.include
  *  and while any is there, Set it up would change nothing (`409 setup_incomplete`). */
 export const blockers = (s: Status): Item[] => s.missing.filter((i) => !i.fixable);
 
-/** The steps still to do, in order: only those the status finds missing. Check and set up is always the last. */
-export function stepsFor(s: Status): StepName[] {
+/** The steps still to do, in order: only those the status finds missing. Check and set up is always the last. `lint`:
+ *  whether the setup makes the vault lint's task (`tasksMade`). A vault chosen anew for a live curator is a write grant
+ *  it gets: What it may do says so. */
+export function stepsFor(s: Status, lint = tasksMade(s, null, null).lint): StepName[] {
   const fresh = !s.job; // no job: everything is chosen anew
   const curator = !s.agent; // no live curator: a new one, or one you have
   return ([
     ['where', fresh || has(s, 'vault', 'lint_paths')],
     ['notes', fresh],
     ['curator', curator],
-    ['access', curator || has(s, 'reading', 'grant', 'held')],
+    ['access', curator || has(s, 'reading', 'grant', 'held', 'vault', 'source_clearance')],
     ['chief', has(s, 'chief_of_staff')],
-    ['when', tasksMade(s).filing || tasksMade(s).lint],
+    ['when', tasksMade(s, null, null).filing || lint],
     ['check', true],
   ] as [StepName, boolean][]).filter(([, on]) => on).map(([name]) => name);
 }
 
-/** Which of the two repeating tasks the setup makes: the filing's when it has none, the lint's when the curator runs
- *  the vault lint and has none (a lint another agent runs is left as it is). */
-export const tasksMade = (s: Status) => ({
+/** The agent that runs the vault's lint and is left as it is: one live, whose grant reads the vault (as
+ *  loam.knowledge_setup._linter), else null. What the status can't say before a job names the vault (GET /lint/jobs). */
+export function linterOf(jobs: LintJob[], vault: Pick<VaultTarget, 'id' | 'source_level'> | null, agents: Agent[]): number | null {
+  const job = vault ? jobs.find((j) => j.vault_id === vault.id) : undefined;
+  const agent = job && agents.find((a) => a.id === job.agent_id);
+  return agent && vault && (agent.vault_grants ?? []).some((g) => g.vault_id === vault.id) && !aboveClearance(vault.source_level, agent.clearance)
+    ? agent.id : null;
+}
+
+/** Which of the two repeating tasks the setup makes: the filing's when the curator has none; the lint's when the
+ *  status says it's missing, or, before there's a job, unless another agent runs the vault's lint (`linter`, not the
+ *  curator `curatorId`): that one is left as it is, its task its own. */
+export const tasksMade = (s: Status, linter: number | null, curatorId: number | null) => ({
   filing: !s.agent || has(s, 'filing_task'),
-  lint: !s.agent || has(s, 'lint_task', 'lint_job'),
+  lint: s.job ? has(s, 'lint_task', 'lint_job') : linter === null || linter === curatorId,
 });
+
+/** What each step chose, for the body Set it up sends. */
+export type Draft = {
+  vaultId: number | null; folder: string; sources: JobSource[]; mode: 'new' | 'have'; haveId: number | null;
+  agent: { name: string; description: string; soul_md: string; runtime: Runtime; model: string };
+  clearance: SourceLevel; start: SourceLevel; chiefId: number | null; when: { filing: string; lintDay: Day; lint: string };
+};
+
+/** POST /reading/knowledge/setup's body: only what the steps shown asked. The job's live agent is always named
+ *  (`agent_id`), so a change to it behind the page's back is `409 setup_changed`; a clearance only from What it may do,
+ *  where it's said, so the code is never asked for a change you weren't shown; the shipped skill only for a curator the
+ *  setup picks. */
+export function bodyOf(s: Status, steps: StepName[], d: Draft, docId: string, reason: string) {
+  const curator = s.agent ? { agent_id: s.agent.id } : d.mode === 'have' ? { agent_id: d.haveId }
+    : { agent: { ...d.agent, name: d.agent.name.trim(), description: d.agent.description.trim(), model: d.agent.model.trim() } };
+  return {
+    ...(s.job && s.vault ? {} : { vault_id: d.vaultId }), folder: d.folder.trim() || 'knowledge/',
+    sources: s.job ? [] : d.sources.map(({ vault_id, patterns }) => ({ vault_id, patterns })), ...curator,
+    ...(steps.includes('access') && d.clearance !== d.start ? { clearance: d.clearance } : {}), skills: s.agent ? [] : ['curate-knowledge'],
+    ...(steps.includes('chief') && d.chiefId !== null ? { chief_of_staff_id: d.chiefId } : {}),
+    filing_at: d.when.filing, lint_day: d.when.lintDay, lint_at: d.when.lint, document_id: docId, reason,
+  };
+}
+
+/** What the done screen names, from the setup as it stands after it: the filing it scheduled, and the vault lint only
+ *  when this setup made its task and the curator runs it. */
+export const madeAfter = (made: { filing: boolean; lint: boolean }, after: Status) =>
+  ({ filing: made.filing, lint: made.lint && !!after.agent && after.lint_job?.agent_id === after.agent.id });
 
 /** The vault grants a job's agent needs, as loam.knowledge_setup._needed: write where your reading goes and where its
  *  notes are filed, read where it reads notes. */
@@ -60,10 +102,15 @@ export function widened(grants: VaultGrant[], need: Map<number, VaultGrant['leve
   return [...have].sort(([a], [b]) => a - b).map(([vault_id, level]) => ({ vault_id, level }));
 }
 
-/** The lowest clearance a curator may have to read all it's handed: its own (a new one's, restricted), or the
- *  highest level of what it reads when that's above it. */
-export const clearanceFor = (start: SourceLevel, levels: SourceLevel[]): SourceLevel =>
-  SOURCE_LEVELS[Math.max(...[start, ...levels].map((l) => SOURCE_LEVELS.indexOf(l)))];
+/** Something the curator reads, at its level: the articles you add, the vault they go to, or a source vault's notes. */
+export type Read = { what: string; level: SourceLevel; vaultId: number | null; source: boolean };
+
+/** What would wait at this clearance: each thing it reads above it (a run reads none of it, so nothing from it is
+ *  filed; the server says so too: `held`, `source_clearance`). Never raised on its own: the screen offers the raise. */
+export const waiting = (reads: Read[], clearance: SourceLevel): Read[] => reads.filter((r) => aboveClearance(r.level, clearance));
+
+/** The clearance that reads all of them: the highest of their levels. */
+export const raiseTo = (waits: Read[]): SourceLevel => SOURCE_LEVELS[Math.max(0, ...waits.map((w) => SOURCE_LEVELS.indexOf(w.level)))];
 
 /** Patterns as typed, space-separated: `Daily/** Inputs/**`. */
 export const patternsOf = (typed: string) => typed.split(/\s+/).filter(Boolean);
