@@ -25,7 +25,10 @@
   // Add to knowledge, beside Archive at the view's foot: queues the article for the curator's evening run, with one
   // short "Why it matters" behind its arrow, which says whether your highlights will lead. It reads Queued for tonight
   // with Undo until a run takes it, then Curator working; it doesn't archive. Shown only when a job takes the Reader's
-  // articles; an article already filed unchanged says so rather than going back in the queue. Once a run reported it,
+  // articles; an article already filed unchanged says so rather than going back in the queue. It shows once you have
+  // an agent; until a run would take the article (`available`: the job's agent, its Reading, its vault grant and its
+  // repeating task), Add to knowledge opens the guided setup over the Reader instead (KnowledgeSetup.svelte), which
+  // queues it once it's set up, and one queued meanwhile says it waits for the setup, with Finish setup. Once a run reported it,
   // "What this article added" sits below the highlights: each note the run added or updated, with its type, a link into
   // Knowledge and its one sentence on what changed, and a question it left you, linked to Needs you where it's resolved;
   // the latest report, the earlier ones folded under it. Its list row says it in short ("Added 1 note, updated 2"), with
@@ -85,6 +88,7 @@
   import HighlightsList from './HighlightsList.svelte';
   import Icon from './Icon.svelte';
   import InkMenu from './InkMenu.svelte';
+  import KnowledgeSetup from './KnowledgeSetup.svelte';
   import ListTabs from './ListTabs.svelte';
   import ReaderSources from './ReaderSources.svelte';
   import ShareLink from './ShareLink.svelte';
@@ -1129,8 +1133,11 @@
     if (whyOpen) whyField?.focus({ preventScroll: true });
   }
 
+  let setupOpen = $state(false); // the guided setup, over the article
+
   async function addKnowledge() {
     if (!doc || busy) return;
+    if (!knowledge?.available) return void (setupOpen = true);
     busy = 'knowledge';
     const done = await list.addToKnowledge(doc.id, why.trim());
     busy = '';
@@ -1140,6 +1147,18 @@
     why = '';
     focusOn(() => undoButton ?? addButton);
     if (done.value.state === 'done') toast('Nothing new since the curator took this: add a highlight or a new reason to send it again');
+  }
+
+  /** Set up (KnowledgeSetup.svelte): the article as it queued it, back on the article at its Undo. */
+  function setUpDone(id: string, k: KnowledgeState | null) {
+    setupOpen = false;
+    whyOpen = false;
+    why = '';
+    if (k) {
+      knowledge = k;
+      list.setUpKnowledge(id, k);
+    } else void list.knowledgeOf(id).then((got) => { if (openId === id) knowledge = got; }, () => {});
+    focusOn(() => undoButton ?? addButton);
   }
 
   async function undoKnowledge() {
@@ -1482,10 +1501,11 @@
                   {busy === 'archive' ? 'Archiving…' : 'Archive'}
                 </button>
               {/if}
-              {#if !book && knowledge && (knowledge.available || knowledge.state !== 'none')}
+              {#if !book && knowledge && (knowledge.agents_exist || knowledge.state !== 'none')}
                 <span class="kn" role="group" aria-label="Add to knowledge">
                   {#if knowledge.state === 'waiting'}
-                    <span class="kn-state" role="status">Queued for tonight</span>
+                    <span class="kn-state" role="status">{knowledge.available ? 'Queued for tonight' : 'Queued, waiting for the setup'}</span>
+                    {#if !knowledge.available && knowledge.agents_exist}<button class="btn" onclick={() => (setupOpen = true)} disabled={!!busy}>Finish setup</button>{/if}
                     <button class="btn quiet" bind:this={undoButton} onclick={undoKnowledge} disabled={!!busy}>Undo</button>
                   {:else if knowledge.state === 'working'}
                     <span class="kn-state" role="status">Curator working</span>
@@ -1523,6 +1543,10 @@
           {/if}
         </div>
       </section>
+    {/if}
+    {#if setupOpen && doc}
+      <KnowledgeSetup docId={doc.id} reason={why.trim()} onclose={() => { setupOpen = false; focusOn(() => undoButton ?? addButton); }}
+        ondone={(k) => setUpDone(doc!.id, k)} />
     {/if}
     {#if editing && doc && editing.doc === doc.id}
       <div class="editbar ink" bind:this={bar} role="group" aria-label="Edit the passage">

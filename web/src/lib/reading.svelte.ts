@@ -263,6 +263,11 @@ export class Reading {
     return this.queued(id, () => api.del<KnowledgeState>(`/reading/documents/${id}/knowledge`));
   }
 
+  /** The setup queued it (POST /reading/knowledge/setup, KnowledgeSetup.svelte): its list row says so. */
+  setUpKnowledge(id: string, k: KnowledgeState) {
+    this.patchListed(id, { knowledge: listedKnowledge(k) });
+  }
+
   private async queued(id: string, run: () => Promise<KnowledgeState>): Promise<Result<KnowledgeState>> {
     const done = await this.write(run);
     if (done.ok) this.patchListed(id, { knowledge: listedKnowledge(done.value) });
