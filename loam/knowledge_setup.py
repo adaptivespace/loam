@@ -54,7 +54,8 @@ LINT_TITLE, LINT_NOTES = "Lint the knowledge vaults", "Lint: vault {vault_id}"
 JOB_NAME = "knowledge-intake"  # a new ingest job's name
 FOLDER = "knowledge/"  # the curator's notes' folder (lint_paths) in a vault without one
 CURATOR_SCOPES = {"assigned", "write", "reading"}  # a new curator's: its own tasks, its reports back, your Reader library
-ADVISORY = frozenset({"lint_job", "lint_task", "lint_ceiling", "chief_of_staff"})  # missing, and a run still takes an article
+# Missing, and a run still takes an article: the vault lint, the chief of staff, a source vault whose notes alone wait.
+ADVISORY = frozenset({"lint_job", "lint_task", "lint_ceiling", "chief_of_staff", "source_clearance"})
 DEFAULTS = resources.files("loam") / "defaults" / "curator"  # the soul and the skill loam ships (the module's docstring)
 SKILL = "curate-knowledge"  # the shipped skill's name, as the soul names it
 
@@ -63,8 +64,24 @@ Conn = Annotated[sqlite3.Connection, Depends(get_db)]
 Today = Annotated[date, Depends(get_today)]
 
 
-def _item(key: str, text: str, fixable: bool = True) -> dict:
-    return {"item": key, "text": text, "fixable": fixable}
+def _item(key: str, text: str, fixable: bool = True, **more) -> dict:
+    return {"item": key, "text": text, "fixable": fixable, **more}
+
+
+def _source_clearance(conn: sqlite3.Connection, sources: list[dict], reader_vault_id: int | None, name: str, clearance: str) -> list[dict]:
+    """Each source vault above the curator's clearance (`clearance`: agents.cleared, what a run reads up to), whose notes
+    would wait (ingest.pending holds them, as a run would), with its id and the level it needs, so a screen can offer the
+    raise. The vault your reading goes to isn't asked here: a hold there is `held`, articles and all."""
+    out, seen = [], {reader_vault_id}
+    for v in (s["vault_id"] for s in sources):
+        if v in seen or (row := agents.vault(conn, v)) is None:
+            continue
+        seen.add(v)
+        if levels.above(level := agents.vault_level_of(row), clearance):
+            out.append(_item("source_clearance", f"Notes from {row['name']} are {level} and {name} is cleared to {clearance}, so they'd wait:"
+                                                 f" raise its clearance to {level} (your code is asked), or leave {row['name']} out.",
+                             vault_id=v, level=level))
+    return out
 
 
 def _job(conn: sqlite3.Connection) -> sqlite3.Row | None:
@@ -170,6 +187,7 @@ def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Ro
             missing.append(_item("read_only", f"loam only reads {row['name']}, so nothing can be filed in it: let loam write to it in Settings → Sources.", False))
         elif (have := _grant(agent, v)) is None or agents.VAULT_LEVELS.index(have) < agents.VAULT_LEVELS.index(want):
             missing.append(_item("grant", f"{name} can't {'write in' if want == 'write' else 'read'} {row['name']}."))
+    missing += _source_clearance(conn, json.loads(job["sources_json"]), found["id"] if found else None, name, agents.cleared(conn, agent))
     if found is not None:
         config = json.loads(found["config_json"])
         hold = ingest.holds(conn, agent)(ingest.READING, levels.own(conn)["reading"], found["id"])
@@ -330,9 +348,14 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
             raise Invalid("Choose the notes the curator files too: a job takes at least one vault's notes")
         need, skilled = _needed(sources, vault_id), _skill_ids(conn, body.skills)
         curator = _curator(conn, body, now.date())
+        if curator is None and body.agent is None:
+            raise Invalid("Choose your curator: a new agent, or one you have")
+        # Never raised on its own: a source above the clearance the curator will have refuses it, before anything is
+        # written, unless the body raises it (the code) or leaves that source out.
+        clearance = body.clearance or (curator["clearance"] if curator is not None else levels.NEW_AGENT)
+        if held := _source_clearance(conn, sources, vault_id, curator["name"] if curator is not None else body.agent.name, clearance):
+            raise ApiError(409, "setup_incomplete", " ".join(i["text"] for i in held), extra={"missing": held})
         if curator is None:
-            if body.agent is None:
-                raise Invalid("Choose your curator: a new agent, or one you have")
             made = agents.AgentCreate(**body.agent.model_dump(), scopes=CURATOR_SCOPES, vault_grants=_widened([], need), skills=skilled,
                                       clearance=body.clearance or levels.NEW_AGENT)
             curator = agents.create(conn, agents._fields(made.model_dump(exclude={"code"})))

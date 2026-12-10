@@ -9,7 +9,7 @@ import pytest
 
 from conftest import TIMEZONE
 from fake_vault import VaultRemote
-from test_ingest import API, R, UI, WORK, add, article, conn, job, orchestrator, reader_curator, remote, setup, work  # noqa: F401 (fixtures)
+from test_ingest import API, R, UI, WORK, add, article, conn, home_vault, job, orchestrator, reader_curator, remote, setup, work  # noqa: F401 (fixtures)
 from test_mcp import run_as
 from test_notes import connect
 from test_skills import imported
@@ -195,6 +195,49 @@ def test_a_folder_that_would_change_a_guarded_setting_is_left_to_settings(owner,
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "setup_incomplete", refused.text
     assert refused.json()["error"]["message"].startswith("Set Notes's folder for the curator's notes in Settings → Sources") and counts(conn) == before
     assert json.loads(conn.execute("SELECT config_json FROM integration WHERE id = ?", (bare,)).fetchone()[0]) == config
+
+
+def private(owner, vault_id: int) -> None:
+    config = owner.get(f"{UI}/integrations/{vault_id}").json()["config"]
+    assert owner.patch(f"{UI}/integrations/{vault_id}", json={"code": owner.code(), "config": config | {"level": "private"}}).status_code == 200
+
+
+def test_a_source_vault_above_the_curators_clearance_is_named_and_raised_only_when_you_ask(owner, conn, monkeypatch, remote, work, reader_curator, chief):
+    """Home's notes are a source; Home is made private later, above the curator's clearance (restricted): its notes
+    would wait on every run, so the status names it and the level it needs. Articles still come (`available`). The setup
+    never raises the clearance on its own: without the raise it refuses and writes nothing; with it (and the code), it's gone."""
+    home, _ = home_vault(owner, monkeypatch, remote, {"Inputs/Soil.md": "# Soil\n"})
+    grants = [{"vault_id": work, "level": "write"}, {"vault_id": home, "level": "read"}]
+    assert owner.patch(f"{UI}/agents/{reader_curator.id}", json={"vault_grants": grants}).status_code == 200
+    job(owner, work, reader_vault_id=work, sources=[{"vault_id": home, "patterns": ["Inputs/**"], "target_vault_id": work},
+                                                    {"vault_id": work, "patterns": ["Daily/**"], "target_vault_id": work}])
+    assert owner.post(SETUP, json={"chief_of_staff_id": chief}).status_code == 200
+    private(owner, home)
+    got = owner.get(SETUP).json()
+    assert got["missing"] == [{"item": "source_clearance", "fixable": True, "vault_id": home, "level": "private",
+                               "text": "Notes from Home are private and curator is cleared to restricted, so they'd wait: raise its clearance"
+                                       " to private (your code is asked), or leave Home out."}]
+    assert got["available"] is True and got["complete"] is False
+    before = counts(conn)
+    refused = owner.post(SETUP, json={"agent_id": reader_curator.id})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "setup_incomplete" and counts(conn) == before
+    assert [i["item"] for i in refused.json()["missing"]] == ["source_clearance"]
+    assert owner.get(f"{UI}/agents/{reader_curator.id}").json()["clearance"] == "restricted"
+    raised = owner.post(SETUP, json={"agent_id": reader_curator.id, "clearance": "private", "code": owner.code()})
+    assert raised.status_code == 200 and raised.json()["complete"] is True, raised.text
+    assert owner.get(f"{UI}/agents/{reader_curator.id}").json()["clearance"] == "private"
+
+
+def test_a_new_setup_with_a_source_above_the_new_curators_clearance_refuses_unless_left_out(owner, conn, monkeypatch, bare, chief):
+    remote = VaultRemote(monkeypatch, url="https://github.test/owner/diary.git", env="TEST_DIARY_TOKEN", notes={"Days/One.md": "# One\n"})
+    diary = connect(owner, remote, name="Diary", tags=("diary",), level="private")
+    body = full(bare, chief_of_staff_id=chief) | {"sources": [{"vault_id": bare, "patterns": ["Daily/**"]}, {"vault_id": diary, "patterns": ["Days/**"]}]}
+    before = counts(conn)
+    refused = owner.post(SETUP, json=body)
+    assert refused.status_code == 409 and refused.json()["missing"][0] | {"text": ""} == {
+        "item": "source_clearance", "fixable": True, "vault_id": diary, "level": "private", "text": ""}
+    assert counts(conn) == before and owner.get(f"{UI}/integrations/{bare}").json()["config"]["lint_paths"] == []
+    assert owner.post(SETUP, json=body | {"sources": body["sources"][:1]}).status_code == 200  # Diary left out
 
 
 def test_no_agent_reaches_the_setup(owner, work, reader_curator):
