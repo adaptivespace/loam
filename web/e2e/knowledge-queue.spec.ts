@@ -4,8 +4,9 @@ import { writeHeaders } from './helpers';
 
 // Add to knowledge, on the article's end view: a reason behind its arrow, which says your highlights will lead; Undo;
 // queued again with one tap; and the article's list row, Waiting for tonight and, once a run has it, Curator working. A
-// job needs a vault, so this connects server.py's fake Ingest.git, as ingest.spec.ts does, and leaves nothing behind. On a
-// desktop and at 360 px.
+// job needs a vault, so this connects server.py's fake Ingest.git, as ingest.spec.ts does, and the setup's one call
+// (POST /reading/knowledge/setup) gives its agent the tasks a run needs, so Add to knowledge queues rather than opening
+// the setup (knowledge-setup.spec.ts); it leaves nothing behind. On a desktop and at 360 px.
 const URL = 'https://github.test/work-account/Ingest.git';
 const TITLE = 'On base rates';
 const FIRST = 'Base rates beat stories.';
@@ -32,6 +33,9 @@ async function setUp(page: Page): Promise<Made> {
   const job = await page.request.post('/ui/api/ingest/jobs', { headers, data: {
     name: 'e2e-knowledge', agent_id: agentId, reader_vault_id: vault, sources: [{ vault_id: vault, patterns: ['Daily/**'], target_vault_id: vault }] } });
   expect(job.status()).toBe(201);
+  const setUp = await page.request.post('/ui/api/reading/knowledge/setup', { headers, data: { agent_id: agentId } });
+  expect(setUp.status(), await setUp.text()).toBe(200);
+  expect((await setUp.json()).available).toBe(true);
   const doc = (await (await page.request.post('/e2e/library', { data: { title: TITLE, html: `<p>${FIRST} Most forecasts ignore them.</p><p>${SECOND}</p>` } })).json()).id as string;
   for (const content of [FIRST, SECOND]) {
     expect((await page.request.post(`/ui/api/reading/documents/${doc}/highlights`, { headers, data: { content } })).status()).toBe(201);
@@ -44,6 +48,8 @@ async function tearDown(page: Page, m: Made | null) {
   const jobs = (await (await page.request.get('/ui/api/ingest/jobs')).json()).jobs as { id: number; name: string }[];
   for (const j of jobs.filter((j) => j.name.startsWith('e2e'))) expect.soft((await page.request.delete(`/ui/api/ingest/jobs/${j.id}`, { headers: m.headers })).ok()).toBe(true);
   expect.soft((await page.request.delete(`/ui/api/reading/documents/${m.doc}/knowledge`, { headers: m.headers })).ok()).toBe(true); // no job now, so nothing holds it
+  const tasks = (await (await page.request.get(`/ui/api/goals?assignee_id=${m.agent}&open=true`)).json()).goals as { id: string }[];
+  for (const t of tasks) expect.soft((await page.request.delete(`/ui/api/goals/${t.id}?apply=following`, { headers: m.headers })).status()).toBe(204);
   expect.soft((await page.request.delete(`/ui/api/agents/${m.agent}`, { headers: m.headers })).status()).toBe(204);
   expect.soft((await page.request.delete(`/ui/api/integrations/${m.vault}`, { headers: m.headers })).ok()).toBe(true);
   expect.soft((await page.request.delete('/e2e/library')).status()).toBe(204);

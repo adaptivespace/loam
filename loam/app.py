@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, mcp, password_reset, memory, notes, passage, private_rules, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
+from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, passage, private_rules, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
 from loam.config import Settings
 from loam.http import ApiError, install_error_handlers
 from loam.integrations import api as integrations_api, engine, push, scheduler, store as integration_store
@@ -176,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(refusals.owner_router, prefix="/ui/api", dependencies=owner_only)  # its Problems' refused writes: yours alone
     app.include_router(ingest.owner_router, prefix="/ui/api", dependencies=owner_only)  # ingest jobs and Needs you: yours alone
     app.include_router(vault_lint.owner_router, prefix="/ui/api", dependencies=owner_only)  # lint jobs: yours alone
+    app.include_router(knowledge_setup.owner_router, prefix="/ui/api", dependencies=owner_only)  # Add to knowledge's setup: yours alone
     if integrations_api.goal_changing not in goals.BEFORE_CHANGE:
         goals.BEFORE_CHANGE.append(integrations_api.goal_changing)
     goals.FROM_EVENT = integrations_api.goal_for_event

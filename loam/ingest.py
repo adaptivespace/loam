@@ -62,7 +62,7 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 from loam import agents, db, goals, highlights, levels, notes, reading, tags, unplanned
 from loam.errors import Invalid, NotFound
-from loam.http import ANSWER_MAX, ApiError, answer_size, clip, get_db, get_principal
+from loam.http import ANSWER_MAX, ApiError, answer_size, clip, get_db, get_principal, get_today
 from loam.integrations import store, vault
 from loam.integrations.html import html_text
 
@@ -405,10 +405,11 @@ class Queued(NamedTuple):
     version: str
 
 
-def _reader_job(conn: sqlite3.Connection) -> sqlite3.Row | None:
-    """The one job that takes the Reader's articles (_save keeps it to one) into a vault that's still there, or None."""
+def _reader_job(conn: sqlite3.Connection, there: bool = True) -> sqlite3.Row | None:
+    """The one job that takes the Reader's articles (_save keeps it to one) into a vault that's still there, or None;
+    with `there` False, whether or not its vault is (loam.knowledge_setup asks which)."""
     job = conn.execute("SELECT * FROM ingest_job WHERE reader_vault_id IS NOT NULL").fetchone()
-    return job if job is not None and agents.vault(conn, job["reader_vault_id"]) is not None else None
+    return job if job is not None and (not there or agents.vault(conn, job["reader_vault_id"]) is not None) else None
 
 
 def _clear_queue(conn: sqlite3.Connection) -> None:
@@ -1058,6 +1059,7 @@ def changelog(conn: sqlite3.Connection, request: Request, scope: list[int], befo
 
 router = APIRouter()
 Conn = Annotated[sqlite3.Connection, Depends(get_db)]
+Today = Annotated[date, Depends(get_today)]
 
 
 @router.get("/ingest/inputs")
@@ -1089,23 +1091,27 @@ class KnowledgeIn(BaseModel):
     reason: Annotated[str, StringConstraints(max_length=REASON_MAX, strip_whitespace=True)] = ""
 
 
-def _knowledge_json(conn: sqlite3.Connection, doc_id: str, state: str | None = None) -> dict:
+def _knowledge_json(conn: sqlite3.Connection, doc_id: str, today: date, state: str | None = None) -> dict:
     """Where a document stands with the curator: `none`, `waiting`, `working` (a run has it: no Undo now) or, answering an
-    add of something the job has had unchanged, `done`. `available`: whether a job takes the Reader's articles at all."""
+    add of something the job has had unchanged, `done`. What the Reader decides Add or Set up by (loam.knowledge_setup):
+    `available`, a run would take it; `agents_exist`; `setup_complete`, nothing is missing."""
+    from loam import knowledge_setup  # it reads this module: imported here, not at the top
     row = conn.execute("SELECT reason, queued_at FROM reader_queue WHERE document_id = ?", (doc_id,)).fetchone()
+    setup = knowledge_setup.status(conn, today)
     return {"document_id": doc_id, "state": state or reading.knowledge_states(conn, agents.OWNER_ID).get(doc_id, "none"), "reason": row["reason"] if row else "",
-            "queued_at": row["queued_at"] if row else None, "available": _reader_job(conn) is not None}
+            "queued_at": row["queued_at"] if row else None, "available": setup["available"], "agents_exist": setup["agents_exist"],
+            "setup_complete": setup["complete"]}
 
 
 @owner_router.get("/reading/documents/{doc_id}/knowledge")
-def get_knowledge(conn: Conn, doc_id: reading.ReaderId) -> dict:
-    """Whether a document is queued for the curator, and whether Add to knowledge is on offer at all."""
+def get_knowledge(conn: Conn, doc_id: reading.ReaderId, today: Today) -> dict:
+    """Whether a document is queued for the curator, and whether Add to knowledge would be filed or needs setting up."""
     reading.document_row(conn, doc_id)
-    return _knowledge_json(conn, doc_id)
+    return _knowledge_json(conn, doc_id, today)
 
 
 @owner_router.put("/reading/documents/{doc_id}/knowledge")
-def put_knowledge(conn: Conn, request: Request, doc_id: reading.ReaderId, body: KnowledgeIn) -> dict:
+def put_knowledge(conn: Conn, request: Request, doc_id: reading.ReaderId, body: KnowledgeIn, today: Today) -> dict:
     """Queue it for the curator's evening run, with your reason (queued already: your new reason). No reason means no new
     one: it keeps the one queued, or the last the curator reported. Yours alone: this router is /ui/api only. A version the
     job has had, unchanged (no new highlight, note or reason), isn't queued: `done`.
@@ -1128,23 +1134,23 @@ def put_knowledge(conn: Conn, request: Request, doc_id: reading.ReaderId, body: 
         # Done only if the article is still as read: a highlight added or a reason queued since is a newer version.
         if (not queued_now and conn.execute("SELECT 1 FROM ingest WHERE job_id = ? AND document_id = ? AND sha = ?", (job["id"], doc_id, version)).fetchone()
                 and _articles(conn, [doc_id])[doc_id][-1] == read):
-            return _knowledge_json(conn, doc_id, "done")
+            return _knowledge_json(conn, doc_id, today, "done")
         # No reason given keeps the stored one: the reason read above, before the lock, is only for a fresh row;
         # writing it over an existing row would undo a reason set meanwhile in another tab.
         conn.execute("INSERT INTO reader_queue (document_id, reason, queued_at) VALUES (?, ?, ?)"
                      " ON CONFLICT (document_id) DO UPDATE SET reason = CASE WHEN ? THEN excluded.reason ELSE reader_queue.reason END",
                      (doc_id, reason, goals.now_iso(), bool(body.reason)))
-    return _knowledge_json(conn, doc_id)
+    return _knowledge_json(conn, doc_id, today)
 
 
 @owner_router.delete("/reading/documents/{doc_id}/knowledge")
-def delete_knowledge(conn: Conn, doc_id: reading.ReaderId) -> dict:
+def delete_knowledge(conn: Conn, doc_id: reading.ReaderId, today: Today) -> dict:
     """Undo, while it still waits. `409 taken` once a run has it: the curator is working from it now."""
     with db.write(conn):
         if reading.knowledge_states(conn, agents.OWNER_ID).get(doc_id) == "working":
             raise ApiError(409, "taken", "The curator has this one now; it can't be undone")
         conn.execute("DELETE FROM reader_queue WHERE document_id = ?", (doc_id,))
-    return _knowledge_json(conn, doc_id)
+    return _knowledge_json(conn, doc_id, today)
 
 
 @owner_router.get("/reading/documents/{doc_id}/receipt")

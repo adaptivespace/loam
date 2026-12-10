@@ -39,7 +39,10 @@ export type Doc = {
 
 /** Where a document stands with the curator. `done`: the answer to adding what it already has, unchanged. */
 export type QueuedState = 'waiting' | 'working';
-export type KnowledgeState = { document_id: string; state: 'none' | 'done' | QueuedState; reason: string; queued_at: string | null; available: boolean };
+/** `available`: a run would take it (else Add to knowledge opens the setup, KnowledgeSetup.svelte); `agents_exist`: Add to
+ *  knowledge shows at all; `setup_complete`: nothing is missing, the vault lint and a chief of staff included. */
+export type KnowledgeState = { document_id: string; state: 'none' | 'done' | QueuedState; reason: string; queued_at: string | null; available: boolean;
+  agents_exist: boolean; setup_complete: boolean };
 
 /** Why it matters: as long as the field takes (loam.ingest's REASON_MAX). */
 export const REASON_MAX = 200;

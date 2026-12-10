@@ -722,7 +722,8 @@ def test_the_queue_is_yours_no_agent_or_run_token_may_add_undo_or_read_it(owner,
 
 def test_add_undo_add_again_and_where_it_stands(owner, conn, work, reader_curator):
     doc = article(conn, owner)
-    assert owner.get(f"{R}/documents/{doc}/knowledge").json() == {"document_id": doc, "state": "none", "reason": "", "queued_at": None, "available": False}
+    assert owner.get(f"{R}/documents/{doc}/knowledge").json() == {"document_id": doc, "state": "none", "reason": "", "queued_at": None, "available": False,
+                                                                 "agents_exist": True, "setup_complete": False}
     assert owner.put(f"{R}/documents/{doc}/knowledge", json={}).json()["error"]["code"] == "no_job"
     reader_job(owner, work)
     assert add(owner, doc)["state"] == "waiting"
@@ -985,7 +986,7 @@ def test_an_article_reported_while_added_again_without_a_reason_is_queued_again_
         return version(*args)
 
     monkeypatch.setattr(ingest, "_version", meanwhile)
-    assert add(owner, doc) | {"queued_at": None} == {"document_id": doc, "state": "waiting", "reason": "A reason", "queued_at": None, "available": True}
+    assert {k: v for k, v in add(owner, doc).items() if k in ("document_id", "state", "reason")} == {"document_id": doc, "state": "waiting", "reason": "A reason"}
     assert articles(run) == []
     assert conn.execute("SELECT count(*) FROM reader_queue").fetchone()[0] == 0
 
@@ -1198,7 +1199,7 @@ def test_re_adding_with_no_reason_keeps_the_reason_filed(app, owner, orchestrato
     assert add(owner, doc)["state"] == "done"
     assert conn.execute("SELECT count(*) FROM reader_queue").fetchone()[0] == 0
     assert owner.post(f"{R}/documents/{doc}/highlights", json={"content": "Write the base rate down first."}).status_code == 201
-    assert add(owner, doc) | {"queued_at": None} == {"document_id": doc, "state": "waiting", "reason": "A reason", "queued_at": None, "available": True}  # a change: the reason stays
+    assert {k: v for k, v in add(owner, doc).items() if k in ("document_id", "state", "reason")} == {"document_id": doc, "state": "waiting", "reason": "A reason"}  # a change: the reason stays
     assert run.post(f"{API}/runs/{run.run_id}/end", json={"status": "ok", "summary": "ok"}).status_code in (200, 204)
     assert add(owner, doc, "  ")["reason"] == "A reason"  # queued, and no new one: the one it has
     assert articles(run_as(app, owner, orchestrator, reader_curator))[0]["reason"] == "A reason"
@@ -1251,7 +1252,7 @@ def test_a_vault_that_went_cant_be_queued_for_and_doesnt_stop_the_jobs_notes(app
     assert owner.patch(f"{UI}/agents/{reader_curator.id}", json={"vault_grants": grants}).status_code == 200
     job(owner, work, reader_vault_id=home)
     queued_before, later = article(conn, owner), article(conn, owner, title="Later")
-    assert add(owner, queued_before)["available"] is True
+    assert add(owner, queued_before)["state"] == "waiting"  # `available` asks for more than a job (tests/test_knowledge_setup.py)
     assert owner.delete(f"/ui/api/integrations/{home}").status_code == 204
     state = owner.get(f"{R}/documents/{later}/knowledge").json()
     assert state["available"] is False and owner.put(f"{R}/documents/{later}/knowledge", json={}).json()["error"]["code"] == "no_job"
