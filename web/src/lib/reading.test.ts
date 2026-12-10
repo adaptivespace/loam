@@ -18,7 +18,7 @@ describe('add to knowledge', () => {
   });
 
   it('labels a list row only while it waits or a run has it', () => {
-    const at = (state: KnowledgeState['state']): KnowledgeState => ({ document_id: 'd', state, reason: '', queued_at: null, available: true });
+    const at = (state: KnowledgeState['state']): KnowledgeState => ({ document_id: 'd', state, reason: '', queued_at: null, available: true, agents_exist: true, setup_complete: true });
     expect(knowledgeLabel('waiting')).toBe('Waiting for tonight');
     expect(knowledgeLabel('working')).toBe('Curator working');
     expect((['none', 'done', 'waiting', 'working'] as const).map((s) => listedKnowledge(at(s)))).toEqual([null, null, 'waiting', 'working']);
