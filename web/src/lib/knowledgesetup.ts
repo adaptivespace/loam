@@ -109,6 +109,10 @@ export type Read = { what: string; level: SourceLevel; vaultId: number | null; s
  *  filed; the server says so too: `held`, `source_clearance`). Never raised on its own: the screen offers the raise. */
 export const waiting = (reads: Read[], clearance: SourceLevel): Read[] => reads.filter((r) => aboveClearance(r.level, clearance));
 
+/** The source vaults the screen may offer to leave out: only when the setup makes the job (an existing job keeps its
+ *  sources, so those are Settings → Agents' to change). */
+export const leavable = (s: Status, waits: Read[]): Read[] => (s.job ? [] : waits.filter((w) => w.source));
+
 /** The clearance that reads all of them: the highest of their levels. */
 export const raiseTo = (waits: Read[]): SourceLevel => SOURCE_LEVELS[Math.max(0, ...waits.map((w) => SOURCE_LEVELS.indexOf(w.level)))];
 

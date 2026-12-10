@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Agent } from './agents';
 import { blockers, bodyOf, changes, clockIn, linterOf, madeAfter, needed, patternsOf, scheduled, stepsFor, tasksMade, widened,
-  raiseTo, waiting, type Draft, type Item, type Read, type Status } from './knowledgesetup';
+  leavable, raiseTo, waiting, type Draft, type Item, type Read, type Status } from './knowledgesetup';
 
 const item = (key: string, fixable = true): Item => ({ item: key, text: `${key} is missing.`, fixable });
 const status = (more: Partial<Status> = {}): Status => ({ agents_exist: true, complete: false, available: false, missing: [], job: null, agent: null, vault: null, lint_job: null, ...more });
@@ -87,6 +87,9 @@ describe('what the curator may do', () => {
     expect(waiting(reads, 'standard').map((r) => r.vaultId)).toEqual([null, 3]);
     expect(waiting(reads, 'private')).toEqual([]);
     expect(raiseTo(waiting(reads, 'restricted'))).toBe('private');
+    // Left out only from a job the setup makes: an existing job keeps its sources.
+    expect(leavable(status({ missing: [item('job')] }), waiting(reads, 'standard')).map((r) => r.vaultId)).toEqual([3]);
+    expect(leavable(set, waiting(reads, 'standard'))).toEqual([]);
   });
 
   it('reads patterns as typed', () => expect(patternsOf('  Daily/**   Inputs/** ')).toEqual(['Daily/**', 'Inputs/**']));

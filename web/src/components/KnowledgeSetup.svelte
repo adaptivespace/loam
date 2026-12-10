@@ -21,7 +21,7 @@
   import { github } from '../lib/github.svelte';
   import { bind } from '../lib/keys';
   import { blockers, bodyOf, changes, clockIn, DAY_WORDS, linterOf, madeAfter, needed, patternsOf, raiseTo, scheduled, stepsFor, tasksMade,
-    waiting, widened, type LintJob, type Read, type Status, type StepName } from '../lib/knowledgesetup';
+    leavable, waiting, widened, type LintJob, type Read, type Status, type StepName } from '../lib/knowledgesetup';
   import type { KnowledgeState } from '../lib/reading';
   import { DAYS } from '../lib/recur';
   import { listed, rightsDiff, rightsOf, rightsSummary, type Rights, type RightsData } from '../lib/rights';
@@ -341,16 +341,13 @@
         {#if waits.length}
           {@const to = raiseTo(waits)}
           <div class="notice warn" role="alert">
-            <p>Cleared to {LEVEL_NAMES[clearance].toLowerCase()}, {name} can’t read {listed(waits.map((w) => `${w.what} (${LEVEL_NAMES[w.level].toLowerCase()})`))}, so {waits.some((w) => !w.source) ? 'nothing would be filed' : 'they’d wait and never be filed'}. Raise its clearance to {LEVEL_NAMES[to].toLowerCase()}, which widens what it reads{waits.every((w) => w.source) ? ', or leave them out' : ''}.</p>
+            <p>Cleared to {LEVEL_NAMES[clearance].toLowerCase()}, {name} can’t read {listed(waits.map((w) => `${w.what} (${LEVEL_NAMES[w.level].toLowerCase()})`))}, so {waits.some((w) => !w.source) ? 'nothing would be filed' : 'they’d wait and never be filed'}. Raise its clearance to {LEVEL_NAMES[to].toLowerCase()}, which widens what it reads{leavable(st, waits).length === waits.length ? ', or leave them out' : ''}.</p>
             <div class="fixes">
               <button type="button" class="btn" onclick={() => (clearanceChoice = to)}>Raise to {LEVEL_NAMES[to]}</button>
-              {#each waits.filter((w) => w.source) as w (w.vaultId)}
-                {#if st.job}
-                  <span class="hint">To leave out {vaultName(w.vaultId)}, change the job’s sources in Settings → Agents.</span>
-                {:else}
-                  <button type="button" class="btn quiet" disabled={sources.length < 2} onclick={() => (picked[w.vaultId!].on = false)}>Leave {vaultName(w.vaultId)} out</button>
-                {/if}
+              {#each leavable(st, waits) as w (w.vaultId)}
+                <button type="button" class="btn quiet" disabled={sources.length < 2} onclick={() => (picked[w.vaultId!].on = false)}>Leave {vaultName(w.vaultId)} out</button>
               {/each}
+              {#if st.job && waits.some((w) => w.source)}<span class="hint">Or take those notes out of the job’s sources in Settings → Agents.</span>{/if}
             </div>
           </div>
         {/if}
