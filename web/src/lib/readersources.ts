@@ -3,9 +3,9 @@
 //
 // Its addresses:
 // - #/reader/sources: the list;
-// - #/reader/sources?add=page|feed|newsletter: with that kind's form open, ?url= filling in a page's address (the
-//   bookmarklet's #/reader/save lands here);
-// - #/reader/sources/feed/<id>, #/reader/sources/newsletter/<sender>, #/reader/sources/pages: a source in the pane.
+// - #/reader/sources/feed/<id>, #/reader/sources/newsletter/<sender>, #/reader/sources/pages: a source in the pane;
+// - any of these with ?add=page|feed|newsletter: that kind's form in the pane in its place, ?url= filling in a page's
+//   address (the bookmarklet's #/reader/save lands on #/reader/sources?add=page&url=…); closed, the pane is as before.
 import type { IconName } from '../components/Icon.svelte';
 
 import { ago, dayLabel, loamDay, loamToday } from './format';
@@ -63,8 +63,9 @@ export const ADD_CHOICES = [
   { kind: 'feed', label: 'Follow a feed', icon: 'feed' },
   { kind: 'newsletter', label: 'Get a newsletter', icon: 'mail' },
 ] as const satisfies readonly { kind: AddKind; label: string; icon: IconName }[];
-/** Sources with a kind's form open (and, for a page, its address filled in). */
-export const addHref = (kind: AddKind, url?: string | null) => `${SOURCES}?add=${kind}${url ? `&url=${encodeURIComponent(url)}` : ''}`;
+/** Sources with a kind's form open (and, for a page, its address filled in), over the source `at` in the pane. */
+export const addHref = (kind: AddKind, url?: string | null, at: Pane = null) =>
+  `${at ? paneHref(at) : SOURCES}?add=${kind}${url ? `&url=${encodeURIComponent(url)}` : ''}`;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const day = (iso: string) => dayLabel(loamDay(iso), loamToday());

@@ -43,6 +43,7 @@ describe('Sources addresses', () => {
 
   it('makes a form’s address, a page’s address escaped', () => {
     expect(addHref('feed')).toBe(`${SOURCES}?add=feed`);
+    expect(addHref('feed', null, { kind: 'feed', id: 3 })).toBe(`${feedHref(3)}?add=feed`); // closed, its pane is back
     expect(addHref('page', 'https://a.example/p?x=1&y=2')).toBe(`${SOURCES}?add=page&url=https%3A%2F%2Fa.example%2Fp%3Fx%3D1%26y%3D2`);
     expect(sourcesRoute(addHref('page', 'https://a.example/p?x=1&y=2'))?.url).toBe('https://a.example/p?x=1&y=2');
   });

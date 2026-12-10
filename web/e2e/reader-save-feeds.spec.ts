@@ -1,4 +1,5 @@
-// The Reader's Sources, where every way in is added and managed: save a web page, from Save a page, from
+// The Reader's Sources, where every way in is added and managed, each add form in the pane beside the list, Cancel or
+// Esc putting the pane back as it was: save a web page, from Save a page, from
 // the bookmarklet (run on a fixture page) or Android's Share (the manifest's share_target), those two filling the form in for
 // you to Save, never saving by a link alone (ADR 0028); follow a feed by a site's address, see its documents
 // arrive, filter the Inbox by it, and rename it, pause it and unfollow it in its pane; newsletters by sender, renamed and
@@ -119,15 +120,52 @@ test('the Reader’s +: a menu of the Sources tab’s add choices, by mouse and 
   await expect(menu).toBeVisible();
   await page.mouse.click(400, 300);
   await expect(menu).toHaveCount(0);
-  // On a phone with a source's pane open: the pane makes way for the list, where the form is.
+  // On a phone with a source's pane open: the form takes the pane, the source under it, back on Cancel, the focus on the +.
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto(`${SOURCES}/pages`);
   await expect(pane(page)).toBeVisible();
   await add.click();
   await menu.getByRole('menuitem', { name: 'Save a page' }).click();
-  await expect(page).toHaveURL(/#\/reader\/sources\?add=page$/);
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages\?add=page$/);
   await expect(page.getByLabel('Address of a web page to save')).toBeVisible();
   await expect(page.getByLabel('Address of a web page to save')).toBeFocused();
+  await expect(pane(page)).toBeHidden();
+  await page.getByRole('region', { name: 'Save a page' }).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages$/);
+  await expect(pane(page).getByRole('heading', { name: 'Saved pages' })).toBeVisible();
+  await expect(add).toBeFocused();
+});
+
+test('an add form opens in the pane, the list beside it; Esc or Cancel puts the pane back and the focus where it was', async ({ page }) => {
+  await page.goto(`${SOURCES}/pages`);
+  await expect(pane(page).getByRole('heading', { name: 'Saved pages' })).toBeVisible();
+  const choice = sourcesList(page).getByRole('button', { name: 'Follow a feed' });
+  await choice.click();
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages\?add=feed$/);
+  const form = page.getByRole('region', { name: 'Follow a feed' });
+  await expect(form.getByRole('heading', { name: 'Follow a feed' })).toBeVisible();
+  await expect(form.getByLabel('Feed or site address')).toBeFocused();
+  await expect(choice).toHaveAttribute('aria-expanded', 'true');
+  await expect(pane(page)).toBeHidden(); // the form in its place
+  await expect(sourcesList(page).getByRole('link', { name: /Saved pages/ })).toBeVisible(); // the list beside it
+  await expect(sourcesList(page).getByRole('link', { name: /Saved pages/ })).not.toHaveAttribute('aria-current', /.+/);
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages$/);
+  await expect(pane(page).getByRole('heading', { name: 'Saved pages' })).toBeVisible();
+  await expect(form).toHaveCount(0);
+  await expect(choice).toBeFocused();
+  // A row followed in the list meanwhile closes it too, the focus staying on the row.
+  await choice.click();
+  await sourcesList(page).getByRole('link', { name: /Saved pages/ }).click();
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages$/);
+  await expect(form).toHaveCount(0);
+  await expect(sourcesList(page).getByRole('link', { name: /Saved pages/ })).toBeFocused();
+  // The saved pages' own Save a page: Cancel goes back onto it.
+  await pane(page).getByRole('button', { name: 'Save a page' }).click();
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages\?add=page$/);
+  await page.getByRole('region', { name: 'Save a page' }).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages$/);
+  await expect(pane(page).getByRole('button', { name: 'Save a page' })).toBeFocused();
 });
 
 test('save a web page from Sources; a second save is the same document; one loam never fetches is refused', async ({ page }) => {
@@ -173,6 +211,8 @@ test('the bookmarklet opens Save a page with the page it’s clicked on, and Sav
   await loam.bringToFront();
   await expect(field).toBeFocused();
   await expect(loam).toHaveURL(/#\/reader\/sources\?add=page&url=/);
+  await expect(loam.getByRole('region', { name: 'Save a page' }).getByLabel('Address of a web page to save')).toBeVisible(); // in the pane, the list beside it
+  await expect(sourcesList(loam).getByRole('heading', { name: 'Feeds' })).toBeVisible();
   expect((await (await loam.request.get('/ui/api/reading/documents')).json()).documents).toEqual([]); // nothing saved by the link alone
   await loam.keyboard.press('Enter');
   await expect(loam.locator('article').getByText(WORDS).first()).toBeVisible();
@@ -298,8 +338,18 @@ test('Get a newsletter gives the Reader’s address, or says where to set a mail
   await page.getByRole('button', { name: 'Get a newsletter' }).click();
   await expect(page).toHaveURL(/#\/reader\/sources\?add=newsletter$/);
   await expect(page.getByRole('link', { name: 'set one up in the Reader’s settings' })).toBeVisible(); // this server's Reader has no mailbox
+  // No field: its heading takes the focus, so Esc closes it.
+  await expect(page.getByRole('region', { name: 'Get a newsletter' }).getByRole('heading', { name: 'Get a newsletter' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/reader\/sources$/);
+  await expect(page.getByRole('button', { name: 'Get a newsletter' })).toBeFocused();
+  await page.getByRole('button', { name: 'Get a newsletter' }).click();
   await page.getByRole('button', { name: 'Get a newsletter' }).click(); // again: closed
   await expect(page).toHaveURL(/#\/reader\/sources$/);
+  await page.getByRole('button', { name: 'Get a newsletter' }).click();
+  await page.getByRole('region', { name: 'Get a newsletter' }).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/reader\/sources$/);
+  await expect(page.getByRole('button', { name: 'Get a newsletter' })).toBeFocused();
 });
 
 // an article opened from a source's pane goes back to that pane, by its link ("‹ <the newsletter's name>"), on a
@@ -354,12 +404,22 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: /^Reader: show the list/ }).tap();
     await expect(sourcesList(page).getByRole('link', { name: /Saved pages/ })).toBeVisible();
     await expect(pane(page)).toBeHidden();
-    // Save a page from the saved pages' pane: the pane makes way for the list, where its form is.
+    // An add button in the widened list: its form takes the screen; Cancel shows the feed again, the focus on its heading,
+    // the button folded away with the list.
+    await sourcesList(page).getByRole('button', { name: 'Follow a feed' }).click();
+    await expect(page.getByLabel('Feed or site address')).toBeFocused();
+    await page.getByRole('region', { name: 'Follow a feed' }).getByRole('button', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/#\/reader\/sources\/feed\/\d+$/);
+    await expect(pane(page).getByRole('heading', { name: 'Café Feed' })).toBeFocused();
+    await page.getByRole('button', { name: /^Reader: show the list/ }).tap();
+    // Save a page from the saved pages' pane: its form takes the screen, beside the list's strip, as the pane did.
     await sourcesList(page).getByRole('link', { name: /Saved pages/ }).click();
     await pane(page).getByRole('button', { name: 'Save a page' }).click();
-    await expect(page).toHaveURL(/#\/reader\/sources\?add=page$/);
+    await expect(page).toHaveURL(/#\/reader\/sources\/pages\?add=page$/);
     await expect(page.getByLabel('Address of a web page to save')).toBeVisible();
     await expect(pane(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: /^Reader: show the list/ })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
     await page.goto('/#/reader');
     await page.getByLabel('Show one feed’s documents').selectOption({ label: 'From Café Feed' });
     await expect(page.getByRole('link', { name: /Feed issue/ })).toHaveCount(3);
