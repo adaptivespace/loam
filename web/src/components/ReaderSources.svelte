@@ -97,7 +97,8 @@
       } else if (opener) {
         const to = opener;
         opener = null;
-        void tick().then(() => to.isConnected && to.focus());
+        // Only when the focus went with the form: not from a row followed in the list meanwhile, which keeps it.
+        if (!document.activeElement || document.activeElement === document.body) void tick().then(() => to.isConnected && to.focus());
       }
     });
   });

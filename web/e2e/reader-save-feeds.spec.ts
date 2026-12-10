@@ -154,6 +154,12 @@ test('an add form opens in the pane, the list beside it; Esc or Cancel puts the 
   await expect(pane(page).getByRole('heading', { name: 'Saved pages' })).toBeVisible();
   await expect(form).toHaveCount(0);
   await expect(choice).toBeFocused();
+  // A row followed in the list meanwhile closes it too, the focus staying on the row.
+  await choice.click();
+  await sourcesList(page).getByRole('link', { name: /Saved pages/ }).click();
+  await expect(page).toHaveURL(/#\/reader\/sources\/pages$/);
+  await expect(form).toHaveCount(0);
+  await expect(sourcesList(page).getByRole('link', { name: /Saved pages/ })).toBeFocused();
   // The saved pages' own Save a page: Cancel goes back onto it.
   await pane(page).getByRole('button', { name: 'Save a page' }).click();
   await expect(page).toHaveURL(/#\/reader\/sources\/pages\?add=page$/);
