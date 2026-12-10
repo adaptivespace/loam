@@ -19,12 +19,18 @@ article you add to be filed, and one call that sets up what isn't. Yours alone: 
   yours to pick, the curator files without one, and the answer's `missing` still says so. A clearance other than a new agent's, or a change of an existing one's,
   takes a fresh code (agents._gated). The article you added from is queued after the write (loam.ingest.put_knowledge),
   so its text isn't read under the write lock.
+- **The defaults** loam ships (loam/defaults/curator): the curator's soul, which the screens offer a new curator, and its
+  skill `curate-knowledge`. When the setup names that skill and none by that name is there, it's imported from the
+  package through the skill import's checks (loam.skills.examine, save) inside the setup's one write, so a refusal
+  leaves nothing made; one you have by that name is kept as it is, never replaced.
 """
 
+import io
 import json
 import re
 import sqlite3
 from datetime import date, datetime, timedelta
+from importlib import resources
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -43,6 +49,8 @@ JOB_NAME = "knowledge-intake"  # a new ingest job's name
 FOLDER = "knowledge/"  # the curator's notes' folder (lint_paths) in a vault without one
 CURATOR_SCOPES = {"assigned", "write", "reading"}  # a new curator's: its own tasks, its reports back, your Reader library
 ADVISORY = frozenset({"lint_job", "lint_task", "chief_of_staff"})  # missing, and a run still takes an article
+DEFAULTS = resources.files("loam") / "defaults" / "curator"  # the soul and the skill loam ships (the module's docstring)
+SKILL = "curate-knowledge"  # the shipped skill's name, as the soul names it
 
 owner_router = APIRouter()
 Conn = Annotated[sqlite3.Connection, Depends(get_db)]
@@ -221,12 +229,28 @@ def _curator(conn: sqlite3.Connection, body: SetupIn) -> sqlite3.Row | None:
     return row
 
 
+def soul() -> str:
+    """The curator's soul loam ships: what the screens offer a new curator."""
+    return (DEFAULTS / "soul.md").read_text(encoding="utf-8")
+
+
+def _shipped_skill(conn: sqlite3.Connection) -> int:
+    """The skill loam ships, imported as any skill is (all the import's checks; a refusal is 422 skill_refused) as a new
+    skill, base version 0, so it never replaces one: its id. Inside the setup's write, which rolls it back with the rest."""
+    data = (DEFAULTS / SKILL / "SKILL.md").read_bytes()
+    entries = [skills.Entry("SKILL.md", "file", len(data), lambda: io.BytesIO(data))]
+    return skills.save(conn, skills.examine(entries, skills.free_space(conn)), 0)[0]["id"]
+
+
 def _skill_ids(conn: sqlite3.Connection, names: list[str]) -> list[int]:
     out = []
     for name in names:
-        if (row := skills._named(conn, name)) is None:
+        if (row := skills._named(conn, name)) is not None:
+            out.append(row["skill_id"])
+        elif name == SKILL:
+            out.append(_shipped_skill(conn))
+        else:
             raise Invalid(f"No skill named {name}: import it in Settings → Skills first")
-        out.append(row["skill_id"])
     return out
 
 
@@ -312,8 +336,9 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
 
 @owner_router.get("/reading/knowledge/setup")
 def get_setup(conn: Conn, today: Today) -> dict:
-    """What's in place for Add to knowledge to be filed, and each thing missing in plain words (`status`)."""
-    return status(conn, today)
+    """What's in place for Add to knowledge to be filed, and each thing missing in plain words (`status`); and `soul`,
+    the curator's soul loam ships, which the screens offer a new curator."""
+    return status(conn, today) | {"soul": soul()}
 
 
 @owner_router.post("/reading/knowledge/setup")
