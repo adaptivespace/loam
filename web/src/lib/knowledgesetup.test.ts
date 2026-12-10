@@ -107,7 +107,7 @@ describe('in words', () => {
   });
 
   it('reads the clock in loam’s zone', () => {
-    expect(clockIn('Europe/Zurich', new Date('2026-12-10T19:05:00Z'))).toBe('20:05');
+    expect(clockIn('America/New_York', new Date('2026-12-10T19:05:00Z'))).toBe('14:05');
   });
 
   it('says what changed meanwhile', () => {

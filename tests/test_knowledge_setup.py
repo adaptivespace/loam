@@ -27,7 +27,7 @@ def bare(owner, monkeypatch):
 
 @pytest.fixture
 def chief(owner) -> int:
-    made = owner.post(f"{UI}/agents", json={"name": "lena", "scopes": ["write"]})
+    made = owner.post(f"{UI}/agents", json={"name": "chief", "scopes": ["write"]})
     assert made.status_code == 201, made.text
     return made.json()["id"]
 
