@@ -405,10 +405,11 @@ class Queued(NamedTuple):
     version: str
 
 
-def _reader_job(conn: sqlite3.Connection) -> sqlite3.Row | None:
-    """The one job that takes the Reader's articles (_save keeps it to one) into a vault that's still there, or None."""
+def _reader_job(conn: sqlite3.Connection, there: bool = True) -> sqlite3.Row | None:
+    """The one job that takes the Reader's articles (_save keeps it to one) into a vault that's still there, or None;
+    with `there` False, whether or not its vault is (loam.knowledge_setup asks which)."""
     job = conn.execute("SELECT * FROM ingest_job WHERE reader_vault_id IS NOT NULL").fetchone()
-    return job if job is not None and agents.vault(conn, job["reader_vault_id"]) is not None else None
+    return job if job is not None and (not there or agents.vault(conn, job["reader_vault_id"]) is not None) else None
 
 
 def _clear_queue(conn: sqlite3.Connection) -> None:

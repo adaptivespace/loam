@@ -4,21 +4,27 @@ article you add to be filed, and one call that sets up what isn't. Yours alone: 
 - **The status** (`status`) reads what a run would meet: the job that takes the Reader's articles and its vault;
   its agent there, not paused, with Reading and the vault grants its sources need (write on each vault it files
   in, read on each it reads); the vault's folder for the curator's notes (`lint_paths`), and nothing holding an article
-  there (loam.ingest.holds, as a run judges it); a vault lint job on that vault whose agent has a grant on it; an open
+  there (loam.ingest.holds, as a run judges it); a vault lint job on that vault whose agent's grant reads it; an open
   repeating task for each job; and a chief of staff picked, whom the curator's soul reports to (agents.CHIEF_OF_STAFF).
-  Each thing missing is one item in plain words, and whether Set it up can fix it from what the setup asks (`fixable`).
-  `available`: a run would take an article now; the vault lint and the chief of staff don't decide that.
-- **A task counts for a job** when it's open (not deleted, its series not ended), repeats, is assigned to the job's
-  agent, has the title the setup gives it and a line in its notes naming the job (FILING_*, LINT_*): how the curator's
-  soul finds its work, so a task it wouldn't recognise isn't counted. staff-engineer: loam doesn't link a task to a job;
-  this reads the task's words, so a task you wrote yourself counts only if it says them, and loam can't tell whether a
-  run then does what it says. A link from a task to its job (a column) is the upgrade if this proves too loose.
-- **The setup** (`setup`) makes, in one write, only what the status finds missing; what's there is kept, and the body's
-  fields for it aren't used, so a retry changes nothing. It ends complete or changes nothing: what it couldn't fix is
-  `409 setup_incomplete`, everything rolled back. The chief of staff alone is set only when the body names one: it's
-  yours to pick, the curator files without one, and the answer's `missing` still says so. A clearance other than a new agent's, or a change of an existing one's,
-  takes a fresh code (agents._gated). The article you added from is queued after the write (loam.ingest.put_knowledge),
-  so its text isn't read under the write lock.
+  A vault lint another agent runs there is left as it is: its task is that agent's business. Each thing missing is one
+  item in plain words, and whether Set it up can fix it from what the setup asks (`fixable`). `available`: a run
+  would take an article now; the vault lint and the chief of staff don't decide that.
+- **A task counts for a job** when you made it (an agent's task never counts: it could pass for yours and keep the
+  setup from making it), it's open (not deleted, its series not ended), repeats, is assigned to the job's agent, has
+  the title the setup gives it and a line in its notes naming the job (FILING_*, LINT_*), and its ceiling, if it has
+  one, lets its run read what the job reads (else every article is held: an item of its own). That's how the
+  curator's soul finds its work, so a task it wouldn't recognise isn't counted. staff-engineer: loam doesn't link a
+  task to a job; this reads the task's words, so a task you wrote yourself counts only if it says them, and loam can't
+  tell whether a run then does what it says. A link from a task to its job (a column) is the upgrade.
+- **The setup** (`setup`) makes, in one write, only what the status finds missing; what's there is kept, so a retry
+  changes nothing. It changes an agent you have only when the body names it (`agent_id`): the job's agent with
+  another named, or a change to it unnamed, is `409 setup_changed` with the status now (Settings may have changed the
+  job since the page read it). It ends complete or changes nothing: what it couldn't fix is `409 setup_incomplete`,
+  everything rolled back, as is a vault setting that would take the code (store.moves). The chief of staff alone is
+  set only when the body names one: it's yours to pick, the curator files without one, and the answer's `missing`
+  still says so. A clearance other than a new agent's, or a change of an existing one's, takes a fresh code
+  (agents._gated). The article you added from is queued after the write (loam.ingest.put_knowledge), so its text
+  isn't read under the write lock.
 - **The defaults** loam ships (loam/defaults/curator): the curator's soul, which the screens offer a new curator, and its
   skill `curate-knowledge`. When the setup names that skill and none by that name is there, it's imported from the
   package through the skill import's checks (loam.skills.examine, save) inside the setup's one write, so a refusal
@@ -48,7 +54,7 @@ LINT_TITLE, LINT_NOTES = "Lint the knowledge vaults", "Lint: vault {vault_id}"
 JOB_NAME = "knowledge-intake"  # a new ingest job's name
 FOLDER = "knowledge/"  # the curator's notes' folder (lint_paths) in a vault without one
 CURATOR_SCOPES = {"assigned", "write", "reading"}  # a new curator's: its own tasks, its reports back, your Reader library
-ADVISORY = frozenset({"lint_job", "lint_task", "chief_of_staff"})  # missing, and a run still takes an article
+ADVISORY = frozenset({"lint_job", "lint_task", "lint_ceiling", "chief_of_staff"})  # missing, and a run still takes an article
 DEFAULTS = resources.files("loam") / "defaults" / "curator"  # the soul and the skill loam ships (the module's docstring)
 SKILL = "curate-knowledge"  # the shipped skill's name, as the soul names it
 
@@ -62,8 +68,8 @@ def _item(key: str, text: str, fixable: bool = True) -> dict:
 
 
 def _job(conn: sqlite3.Connection) -> sqlite3.Row | None:
-    """The job that takes the Reader's articles (ingest._save keeps it to one), whether or not its vault is still there."""
-    return conn.execute("SELECT * FROM ingest_job WHERE reader_vault_id IS NOT NULL").fetchone()
+    """The job that takes the Reader's articles, whether or not its vault is still there."""
+    return ingest._reader_job(conn, there=False)
 
 
 def _live(conn: sqlite3.Connection, agent_id: int) -> sqlite3.Row | None:
@@ -93,13 +99,25 @@ def _widened(grants: list[dict], need: dict[int, str]) -> list[dict]:
     return [{"vault_id": v, "level": level} for v, level in sorted(have.items())]
 
 
-def _tasked(conn: sqlite3.Connection, agent_id: int, title: str, line: str, today: date) -> bool:
-    """Whether an open repeating task assigned to the agent has this title and this line in its notes (any segment of
-    a series: each has its own title and notes)."""
+def _tasked(conn: sqlite3.Connection, agent_id: int, title: str, line: str, level: str, today: date) -> bool | None:
+    """Whether you gave the agent an open repeating task with this title and this line in its notes (any segment of a
+    series: each has its own title and notes) whose run may read `level` (no ceiling, or one at it or above): True;
+    None when such tasks are there but each one's ceiling is below it; False when there's none."""
     named = re.compile(rf"^\s*{re.escape(line)}\s*$", re.MULTILINE | re.IGNORECASE)
-    return any(r["title"].strip() == title and named.search(r["notes_md"] or "") for r in conn.execute(
-        "SELECT title, notes_md FROM goal WHERE assignee_id = ? AND recur_freq IS NOT NULL AND deleted_at IS NULL"
-        " AND (recur_until IS NULL OR recur_until >= ?)", (agent_id, today.isoformat())))
+    ceilings = [r["ceiling"] for r in conn.execute(
+        "SELECT title, notes_md, ceiling FROM goal WHERE assignee_id = ? AND created_by_id = ? AND recur_freq IS NOT NULL"
+        " AND deleted_at IS NULL AND (recur_until IS NULL OR recur_until >= ?)", (agent_id, agents.OWNER_ID, today.isoformat()))
+        if r["title"].strip() == title and named.search(r["notes_md"] or "")]
+    return True if any(c is None or c >= levels.rank(level) for c in ceilings) else None if ceilings else False
+
+
+def _task_items(key: str, tasked: bool | None, name: str, title: str, level: str, missing: str) -> list[dict]:
+    """The item for a job's task as `_tasked` found it: none when it's there, its ceiling when that holds it."""
+    if tasked is None:
+        return [_item("ceiling" if key == "filing_task" else "lint_ceiling",
+                      f"{name}'s task “{title}” has a ceiling below {level}, so its runs can't read what it's for: raise or"
+                      " remove the ceiling on the task (it takes the 6-digit code).", False)]
+    return [] if tasked else [_item(key, missing)]
 
 
 def status(conn: sqlite3.Connection, today: date) -> dict:
@@ -124,6 +142,8 @@ def status(conn: sqlite3.Connection, today: date) -> dict:
             out["agent"] = {"id": agent["id"], "name": agent["name"]}
             missing += _agent_missing(conn, job, agent, found, today)
         if found is not None:
+            lint, _ = _linter(conn, found["id"])
+            out["lint_job"] = vault_lint.job_json(lint) if lint is not None else None
             missing += _lint_missing(conn, found, agent, today)
     if agents.chief_of_staff(conn) is None:
         missing.append(_item("chief_of_staff", "No chief of staff is picked, so the curator's reports reach no one."))
@@ -159,24 +179,32 @@ def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Ro
             missing.append(_item("lint_paths", f"Agents can't see {found['name']}'s folder for the curator's notes: change it in Settings → Sources.", False))
         if hold is not None and hold.why != ingest.LINT_PATHS:  # a level, or a clearance: only the clearance is the setup's
             missing.append(_item("held", hold.reason(name), hold.why == ingest.CLEARANCE))
-    if not _tasked(conn, agent["id"], FILING_TITLE, FILING_NOTES.format(job=job["name"]), today):
-        missing.append(_item("filing_task", f"No repeating task asks {name} to file your reading, so it never runs."))
-    return missing
+    # What a filing run reads: your reading library, and the vault's notes it's handed as link candidates.
+    level = max([levels.own(conn)["reading"], *([agents.vault_level_of(found)] if found else [])], key=levels.rank)
+    return missing + _task_items("filing_task", _tasked(conn, agent["id"], FILING_TITLE, FILING_NOTES.format(job=job["name"]), level, today),
+                                 name, FILING_TITLE, level, f"No repeating task asks {name} to file your reading, so it never runs.")
+
+
+def _linter(conn: sqlite3.Connection, vault_id: int) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+    """The vault's lint job, and its agent while it's live and its grant reads the vault (else None: the setup gives
+    the job to the curator)."""
+    job = conn.execute("SELECT * FROM lint_job WHERE vault_id = ?", (vault_id,)).fetchone()
+    agent = _live(conn, job["agent_id"]) if job is not None else None
+    return job, agent if agent is not None and agents.vault_level(conn, agent["id"], vault_id) is not None else None
 
 
 def _lint_missing(conn: sqlite3.Connection, found: sqlite3.Row, curator: sqlite3.Row | None, today: date) -> list[dict]:
-    """The vault lint of the Reader's vault: a job whose agent has a grant on it, and its open repeating task. Without
-    one, the setup gives it to the curator, so its task is asked of the curator."""
-    job = conn.execute("SELECT * FROM lint_job WHERE vault_id = ?", (found["id"],)).fetchone()
-    agent = _live(conn, job["agent_id"]) if job is not None else None
-    if job is None or agent is None or _grant(agent, found["id"]) is None:
-        why = "has no vault lint" if job is None else "has a vault lint whose agent was deleted" if agent is None else f"has a vault lint {agent['name']} can't reach"
-        return [_item("lint_job", f"Nothing checks {found['name']}'s notes: it {why}."),
-                *([] if curator is not None and _tasked(conn, curator["id"], LINT_TITLE, LINT_NOTES.format(vault_id=found["id"]), today)
-                  else [_item("lint_task", f"No repeating task runs {found['name']}'s vault lint.")])]
-    if not _tasked(conn, agent["id"], LINT_TITLE, LINT_NOTES.format(vault_id=found["id"]), today):
-        return [_item("lint_task", f"No repeating task asks {agent['name']} to run {found['name']}'s vault lint.")]
-    return []
+    """The vault lint of the Reader's vault: a job whose agent's grant reads it, and the curator's open repeating task
+    for it. One another agent runs is left as it is (your decision): its task isn't asked here. Without a working one,
+    the setup gives it to the curator, so its task is asked of the curator."""
+    job, agent = _linter(conn, found["id"])
+    if agent is not None and (curator is None or agent["id"] != curator["id"]):
+        return []
+    level, name = agents.vault_level_of(found), curator["name"] if curator is not None else "the curator"
+    tasked = _tasked(conn, curator["id"], LINT_TITLE, LINT_NOTES.format(vault_id=found["id"]), level, today) if curator is not None else False
+    why = "has no vault lint" if job is None else "has a vault lint whose agent was deleted, or can't read it"
+    return ([] if agent is not None else [_item("lint_job", f"Nothing checks {found['name']}'s notes: it {why}.")]) \
+        + _task_items("lint_task", tasked, name, LINT_TITLE, level, f"No repeating task asks {name} to run {found['name']}'s vault lint.")
 
 
 # --- the setup -------------------------------------------------------------------------------------------------------
@@ -204,7 +232,7 @@ class SetupIn(BaseModel):
     vault_id: int | None = None  # where your reading is filed: needed when no job takes it, or its vault went
     folder: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] = FOLDER  # its lint_paths, when it has none
     sources: Annotated[list[SetupSource], Field(max_length=10)] = []  # a new job's vault notes: at least one then
-    agent_id: int | None = None  # the curator, when the job has no live agent: one you have …
+    agent_id: int | None = None  # the curator: one you have (the job's own, to change it) …
     agent: NewCurator | None = None  # … or a new one
     clearance: levels.Level | None = None  # None: a new curator's is levels.NEW_AGENT, one you have keeps its own. Else `code`
     code: agents.Code = ""
@@ -217,10 +245,20 @@ class SetupIn(BaseModel):
     reason: Annotated[str, StringConstraints(max_length=ingest.REASON_MAX, strip_whitespace=True)] = ""
 
 
-def _curator(conn: sqlite3.Connection, body: SetupIn) -> sqlite3.Row | None:
-    """The curator: the job's agent while it's live, else the one the body names; None for a new one."""
+def _changed(conn: sqlite3.Connection, today: date) -> ApiError:
+    """The job's agent isn't the one the body names: the page read the setup before it changed (Settings, another tab)."""
+    return ApiError(409, "setup_changed", "Your knowledge setup changed meanwhile: look at it again before you set it up",
+                    extra={"status": status(conn, today)})
+
+
+def _curator(conn: sqlite3.Connection, body: SetupIn, today: date) -> sqlite3.Row | None:
+    """The curator: the job's agent while it's live (`409 setup_changed` when the body names another), else the one
+    the body names; None for a new one. A new one named as the job's agent is (names are unique, any case): the same
+    setup sent again, whose first answer was lost."""
     job = _job(conn)
     if job is not None and (row := _live(conn, job["agent_id"])) is not None:
+        if (body.agent is not None and body.agent.name.casefold() != row["name"].casefold()) or body.agent_id not in (None, row["id"]):
+            raise _changed(conn, today)
         return row
     if body.agent_id is None:
         return None
@@ -273,8 +311,12 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
     now = datetime.now(ZoneInfo(request.app.state.settings.timezone))
 
     def moves() -> bool:
-        curator = _curator(conn, body)
-        return (body.clearance or levels.NEW_AGENT) != levels.NEW_AGENT if curator is None else body.clearance not in (None, curator["clearance"])
+        curator = _curator(conn, body, now.date())
+        if curator is None:
+            return (body.clearance or levels.NEW_AGENT) != levels.NEW_AGENT
+        if body.clearance not in (None, curator["clearance"]) and body.agent_id != curator["id"]:  # before the code is asked
+            raise _changed(conn, now.date())
+        return body.clearance not in (None, curator["clearance"])
 
     def change() -> sqlite3.Row:
         job = _job(conn)
@@ -287,7 +329,7 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         if not sources:
             raise Invalid("Choose the notes the curator files too: a job takes at least one vault's notes")
         need, skilled = _needed(sources, vault_id), _skill_ids(conn, body.skills)
-        curator = _curator(conn, body)
+        curator = _curator(conn, body, now.date())
         if curator is None:
             if body.agent is None:
                 raise Invalid("Choose your curator: a new agent, or one you have")
@@ -300,33 +342,40 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
                 | ({"vault_grants_json": json.dumps(grants)} if grants != agents.vault_grants(curator) else {}) \
                 | ({"skills_json": json.dumps(sorted(held | set(skilled)))} if set(skilled) - held else {}) \
                 | ({"clearance": body.clearance} if body.clearance not in (None, curator["clearance"]) else {})
+            if changes and body.agent_id != curator["id"]:  # an agent you have is changed only when you named it
+                raise _changed(conn, now.date())
             if changes:
                 curator = agents.update(conn, curator["id"], changes)
         config = json.loads(found["config_json"])
         if not config.get("lint_paths"):
-            store.update_integration(conn, vault_id, {"config": config | {"lint_paths": [body.folder]}})
+            new = {"config": config | {"lint_paths": [body.folder]}}
+            if store.moves(found, new):  # a setting the code guards would change with it (a level it lacks): Settings' to make
+                why = f"Set {found['name']}'s folder for the curator's notes in Settings → Sources: saving it there asks for the 6-digit code."
+                raise ApiError(409, "setup_incomplete", why, extra={"missing": [_item("lint_paths", why, False)]})
+            store.update_integration(conn, vault_id, new)
         if job is None:
             job = ingest._save(conn, ingest.JobIn(name=JOB_NAME, agent_id=curator["id"], sources=sources, reader_vault_id=vault_id))
         elif (job["agent_id"], job["reader_vault_id"]) != (curator["id"], vault_id):
             job = ingest._save(conn, ingest.JobIn(name=job["name"], agent_id=curator["id"], sources=sources, cap=job["cap"], since=job["since"],
                                                   reader_vault_id=vault_id), job["id"])
-        lint = conn.execute("SELECT * FROM lint_job WHERE vault_id = ?", (vault_id,)).fetchone()
-        linter = _live(conn, lint["agent_id"]) if lint is not None else None
-        if linter is None or _grant(linter, vault_id) is None:
+        lint, linter = _linter(conn, vault_id)
+        if linter is None:
             lint = vault_lint._save(conn, vault_lint.JobIn(vault_id=vault_id, agent_id=curator["id"], **({"cap": lint["cap"]} if lint else {})),
                                     lint["id"] if lint else None)
-        today = now.date()
-        if not _tasked(conn, curator["id"], FILING_TITLE, line := FILING_NOTES.format(job=job["name"]), today):
+        today, at = now.date(), agents.vault_level_of(found)
+        reads = max(levels.own(conn)["reading"], at, key=levels.rank)
+        if _tasked(conn, curator["id"], FILING_TITLE, line := FILING_NOTES.format(job=job["name"]), reads, today) is False:
             _task(conn, curator["id"], FILING_TITLE, line, body.filing_at, {"freq": "daily"}, now)
-        if not _tasked(conn, lint["agent_id"], LINT_TITLE, line := LINT_NOTES.format(vault_id=vault_id), today):
-            _task(conn, lint["agent_id"], LINT_TITLE, line, body.lint_at, {"freq": "weekly", "days": [body.lint_day]}, now)
+        # Another agent's vault lint is left as it is (your decision): its task is that agent's business.
+        if lint["agent_id"] == curator["id"] and _tasked(conn, curator["id"], LINT_TITLE, line := LINT_NOTES.format(vault_id=vault_id), at, today) is False:
+            _task(conn, curator["id"], LINT_TITLE, line, body.lint_at, {"freq": "weekly", "days": [body.lint_day]}, now)
         if body.chief_of_staff_id is not None and agents.chief_of_staff(conn) is None:
             agents.put_chief_of_staff(conn, agents.ChiefOfStaff(agent_id=body.chief_of_staff_id))
         if left := [i for i in status(conn, today)["missing"] if i["item"] != "chief_of_staff"]:  # all or nothing: rolled back with the rest
             raise ApiError(409, "setup_incomplete", " ".join(i["text"] for i in left), extra={"missing": left})
         return curator
 
-    before = _curator(conn, body)
+    before = _curator(conn, body, now.date())
     agents._gated(conn, request, body.code, before["id"] if before is not None else None, moves, change)
     out = status(conn, now.date())
     if body.document_id is not None:

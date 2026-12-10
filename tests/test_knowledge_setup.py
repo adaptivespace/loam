@@ -1,6 +1,8 @@
 """Add to knowledge's setup (loam.knowledge_setup): what's in place for an article to be filed, each missing thing in
 plain words, and the one call that sets up only what's missing, all or nothing. Every note and name is made up."""
 
+import json
+
 import pytest
 
 from conftest import TIMEZONE
@@ -78,20 +80,72 @@ def test_one_call_sets_it_all_up_queues_the_article_and_a_retry_changes_nothing(
 
 
 def test_a_partial_setup_fixes_only_whats_missing_and_widens_nothing_else(owner, conn, work, reader_curator, chief):
-    """An existing job whose agent lost Reading and has no tasks: the setup adds Reading, the tasks and the lint, keeps
-    the lint paths it has, and the body's agent is not used, as the job has a live one."""
+    """An existing job whose agent lost Reading and has no tasks: the setup adds Reading, the tasks and the lint, and
+    keeps the lint paths it has, once you name that agent; naming another, or changing it unnamed, changes nothing."""
     job(owner, work, reader_vault_id=work)
     assert owner.patch(f"{UI}/agents/{reader_curator.id}", json={"scopes": ["write"]}).status_code == 200
     got = owner.get(SETUP).json()
     assert items(got) == ["reading", "filing_task", "lint_job", "lint_task", "chief_of_staff"] and got["available"] is False
-    assert "curator can't read your Reader library." in [i["text"] for i in got["missing"]]
-    done = owner.post(SETUP, json={"agent": {"name": "another"}, "folder": "elsewhere/", "chief_of_staff_id": chief})
+    assert got["lint_job"] is None and "curator can't read your Reader library." in [i["text"] for i in got["missing"]]
+    before = counts(conn)
+    for body in ({"agent": {"name": "another"}}, {"agent_id": chief}, {}):  # another agent, or the job's own changed unnamed
+        changed = owner.post(SETUP, json=body | {"chief_of_staff_id": chief})
+        assert changed.status_code == 409 and changed.json()["error"]["code"] == "setup_changed", changed.text
+        assert changed.json()["status"]["agent"]["id"] == reader_curator.id
+    assert counts(conn) == before and "reading" not in owner.get(f"{UI}/agents/{reader_curator.id}").json()["scopes"]
+    done = owner.post(SETUP, json={"agent_id": reader_curator.id, "folder": "elsewhere/", "chief_of_staff_id": chief})
     assert done.status_code == 200, done.text
     assert done.json()["missing"] == [] and done.json()["agent"]["id"] == reader_curator.id
+    assert (done.json()["lint_job"]["agent_id"], done.json()["lint_job"]["vault_id"]) == (reader_curator.id, work)
     agent = owner.get(f"{UI}/agents/{reader_curator.id}").json()
     assert set(agent["scopes"]) == {"write", "reading"} and agent["vault_grants"] == [{"vault_id": work, "level": "write"}]
     assert owner.get(f"{UI}/integrations/{work}").json()["config"]["lint_paths"] == ["Knowledge/"]  # kept
     assert "another" not in [a["name"] for a in owner.get(f"{UI}/agents").json()["agents"]]
+
+
+def test_a_clearance_is_changed_only_on_the_agent_you_name(owner, conn, work, reader_curator, chief):
+    """The job's agent raised by a body that named a new one (or none) would raise an agent you didn't pick: refused
+    before the code is asked, and the clearance stays."""
+    job(owner, work, reader_vault_id=work)
+    for body in ({"agent": {"name": "fresh"}}, {}):
+        r = owner.post(SETUP, json=body | {"clearance": "private", "code": owner.code(), "chief_of_staff_id": chief})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "setup_changed", r.text
+    assert owner.get(f"{UI}/agents/{reader_curator.id}").json()["clearance"] == "restricted"
+    done = owner.post(SETUP, json={"agent_id": reader_curator.id, "clearance": "private", "code": owner.code(), "chief_of_staff_id": chief})
+    assert done.status_code == 200, done.text
+    assert owner.get(f"{UI}/agents/{reader_curator.id}").json()["clearance"] == "private"
+
+
+def test_an_agents_task_never_counts_nor_one_whose_ceiling_holds_the_articles(owner, conn, work, reader_curator, chief):
+    """A task an agent made could pass for yours and keep the setup from making it: only yours count. A task whose
+    ceiling is below what the filing reads holds every article: an item the setup can't fix (the ceiling takes the code)."""
+    job(owner, work, reader_vault_id=work)
+    assert owner.post(SETUP, json={"chief_of_staff_id": chief}).status_code == 200
+    conn.execute("UPDATE goal SET created_by_id = ? WHERE title = ?", (chief, ks.FILING_TITLE))
+    conn.commit()
+    got = owner.get(SETUP).json()
+    assert items(got) == ["filing_task"] and got["available"] is False
+    assert owner.post(SETUP, json={}).status_code == 200  # yours, beside the agent's
+    assert conn.execute("SELECT count(*) FROM goal WHERE title = ? AND created_by_id = 0", (ks.FILING_TITLE,)).fetchone()[0] == 1
+    conn.execute("UPDATE goal SET ceiling = 0 WHERE title = ? AND created_by_id = 0", (ks.FILING_TITLE,))  # standard, below your reading
+    conn.commit()
+    got = owner.get(SETUP).json()
+    assert items(got) == ["ceiling"] and got["available"] is False and got["missing"][0]["fixable"] is False
+    assert "ceiling below restricted" in got["missing"][0]["text"]
+    before = counts(conn)
+    refused = owner.post(SETUP, json={})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "setup_incomplete" and counts(conn) == before
+
+
+def test_a_vault_lint_another_agent_runs_is_left_as_it_is(owner, conn, work, reader_curator, chief):
+    linter = owner.post(f"{UI}/agents", json={"name": "linter", "scopes": ["write"], "vault_grants": [{"vault_id": work, "level": "write"}]})
+    assert linter.status_code == 201, linter.text
+    assert owner.post(f"{UI}/lint/jobs", json={"vault_id": work, "agent_id": linter.json()["id"]}).status_code == 201
+    job(owner, work, reader_vault_id=work)
+    assert items(owner.get(SETUP).json()) == ["filing_task", "chief_of_staff"]  # no lint item: it's linter's
+    done = owner.post(SETUP, json={"chief_of_staff_id": chief})
+    assert done.status_code == 200 and done.json()["missing"] == [] and done.json()["lint_job"]["agent_id"] == linter.json()["id"]
+    assert [t[0] for t in tasks(conn)] == [ks.FILING_TITLE]  # no lint task made, for anyone
 
 
 def test_available_needs_an_open_task_that_names_the_job(owner, conn, work, reader_curator, chief):
@@ -111,6 +165,41 @@ def test_available_needs_an_open_task_that_names_the_job(owner, conn, work, read
     assert owner.patch(f"{UI}/agents/{reader_curator.id}", json={"state": "paused"}).status_code == 200
     paused = owner.get(SETUP).json()
     assert paused["available"] is False and {"item": "paused", "text": "curator is paused, so it never runs: resume it in Settings → Agents.", "fixable": False} in paused["missing"]
+
+
+def test_a_whole_setup_that_ends_held_is_rolled_back(owner, conn, monkeypatch, chief):
+    """Everything made, then the check finds your reading (restricted) can't be filed in a standard vault: nothing kept,
+    no agent, no folder, no job, no lint job, no task, the vault's settings as they were."""
+    remote = VaultRemote(monkeypatch, url="https://github.test/owner/open.git", notes=WORK)
+    open_vault = connect(owner, remote, name="Open", tags=("open",), level="standard")
+    config = owner.get(f"{UI}/integrations/{open_vault}").json()["config"]
+    before = counts(conn)
+    refused = owner.post(SETUP, json=full(open_vault, chief_of_staff_id=chief))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "setup_incomplete", refused.text
+    assert [i["item"] for i in refused.json()["missing"]] == ["held"]
+    assert counts(conn) == before and owner.get(f"{UI}/integrations/{open_vault}").json()["config"] == config
+    assert conn.execute("SELECT chief_of_staff_id FROM owner").fetchone()[0] is None
+
+
+def test_a_folder_that_would_change_a_guarded_setting_is_left_to_settings(owner, conn, bare, chief):
+    """A vault saved before levels has none (read as private): writing its folder would save the default level with it,
+    a change that takes the code. The setup leaves it to Settings → Sources, and changes nothing."""
+    config = json.loads(conn.execute("SELECT config_json FROM integration WHERE id = ?", (bare,)).fetchone()[0])
+    del config["level"]
+    conn.execute("UPDATE integration SET config_json = ? WHERE id = ?", (json.dumps(config), bare))
+    conn.commit()
+    before = counts(conn)
+    refused = owner.post(SETUP, json=full(bare, clearance="private", code=owner.code(), chief_of_staff_id=chief))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "setup_incomplete", refused.text
+    assert refused.json()["error"]["message"].startswith("Set Notes's folder for the curator's notes in Settings → Sources") and counts(conn) == before
+    assert json.loads(conn.execute("SELECT config_json FROM integration WHERE id = ?", (bare,)).fetchone()[0]) == config
+
+
+def test_no_agent_reaches_the_setup(owner, work, reader_curator):
+    for path in (f"{API}/reading/knowledge/setup", SETUP):
+        assert reader_curator.get(path).status_code in (401, 403, 404)
+        assert reader_curator.post(path, json={}).status_code in (401, 403, 404)
+    assert reader_curator.get(f"{API}/reading/knowledge/setup").status_code == 404  # no such route at /api/v1
 
 
 def test_what_it_cant_fix_changes_nothing(owner, conn, work, reader_curator, chief):
