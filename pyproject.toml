@@ -6,10 +6,10 @@ license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi>=0.165.0",
+    "fastapi>=0.165.1",
     "uvicorn>=0.55.0",
     "argon2-cffi>=25.1",
-    "pyotp>=2.12.2",
+    "pyotp>=2.12.4",
     "cryptography>=50",
     "segno>=1.6",
     "httpx>=0.29.0",
