@@ -2,8 +2,8 @@
 # (entrypoint.mjs). Built by scripts/runner-setup.sh on loam's host, with the runtimes you pick, and never published.
 # loam's orchestrator starts it with LOAM_URL, LOAM_RUN_ID and LOAM_RUN_TOKEN, on its runtime's internal
 # network, with a read-only root filesystem and tmpfs on /tmp (scratch) and /home/runner.
-# The base is pinned by digest: the multi-arch index of node:24.22.3-slim (Debian 12 bookworm), checked on Docker Hub
-# 2026-12-06, so a rebuild starts from the same image whatever the tag points at later.
+# The base is pinned by digest: the multi-arch index of the tag on the FROM line (Debian 12 bookworm), checked on Docker
+# Hub 2026-12-12, so a rebuild starts from the same image whatever the tag points at later.
 FROM node:24.23.0-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 # curl: how an agent allowed `bash` reaches loam's API during a run (the primer in loam/bundle.py). python3: what a
 # skill's Python scripts run on (ADR 0022; +37 MB), the standard library only: a skill carries any other package.
