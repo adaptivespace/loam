@@ -4,7 +4,7 @@
 # network, with a read-only root filesystem and tmpfs on /tmp (scratch) and /home/runner.
 # The base is pinned by digest: the multi-arch index of node:24.22.3-slim (Debian 12 bookworm), checked on Docker Hub
 # 2026-12-06, so a rebuild starts from the same image whatever the tag points at later.
-FROM node:24.22.3-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+FROM node:24.23.0-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 # curl: how an agent allowed `bash` reaches loam's API during a run (the primer in loam/bundle.py). python3: what a
 # skill's Python scripts run on (ADR 0022; +37 MB), the standard library only: a skill carries any other package.
 # ripgrep: OpenCode's skill, grep and glob tools run `rg` and fail without it ("ripgrep execution failed"), as
