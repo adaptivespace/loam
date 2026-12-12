@@ -378,7 +378,7 @@ function altText(tokens: Token[]): string {
 export function renderNote(md: string, ctx: Context): { html: string; headings: Heading[] } {
   const { html, headings } = noteParts(md, ctx);
   const root = DOMPurify.sanitize(html, { ...SANITIZE, ALLOWED_URI_REGEXP: URIS, RETURN_DOM_FRAGMENT: true });
-  if (!root) return { html: '', headings: [] }; // nothing the sanitiser kept: show nothing
+  if (!root) return { html: '', headings: [] }; // no <body> to sanitise (e.g. a frameset document): show nothing
   loading(root, ctx.vault);
   const out = root.ownerDocument.createElement('div'); // in the sanitiser's inert document: nothing in it loads
   out.append(root);

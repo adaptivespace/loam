@@ -78,7 +78,7 @@ export function sanitizeArticle(html: string, title = '', mail = false): string 
     });
   }
   const clean = purify.sanitize(html, { FORBID_TAGS, FORBID_ATTR, ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|\/ui\/api\/reading\/images\/)/i, RETURN_DOM_FRAGMENT: true });
-  if (!clean) return ''; // nothing the sanitiser kept: show nothing
+  if (!clean) return ''; // no <body> to sanitise (e.g. a frameset document): show nothing
   clean.querySelectorAll('img:not([src])').forEach((n) => n.remove());
   if (mail) markLayout(clean);
   const first = clean.firstElementChild;
