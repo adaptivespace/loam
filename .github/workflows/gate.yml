@@ -54,7 +54,7 @@ jobs:
       # Each job starts on a fresh machine, so without these caches every job downloads Python, the wheels and the
       # npm packages again. uv as the Dockerfile pins it; it reads the Python version from .python-version.
       - &setup-uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.3"
           enable-cache: true
@@ -62,7 +62,7 @@ jobs:
           cache-python: true
 
       - &setup-node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
