@@ -172,10 +172,11 @@ def test_a_codex_agent_runs_with_its_bundle_on_openais_network(app, owner):
     agent = made.json()
     orchestrator = bearer(app, owner.post("/ui/api/orchestrator/tokens").json()["token"])
     assert owner.post(f"{AGENTS}/{agent['id']}/run-now").status_code == 200
-    assert orchestrator.get(f"{API}/runs/due").json()["due"] == [{"agent_id": agent["id"], "name": "codex", "trigger": "manual", "runtime": "codex"}]
+    assert orchestrator.get(f"{API}/runs/due").json()["due"] == [{"agent_id": agent["id"], "name": "codex", "trigger": "manual", "runtime": "codex",
+                                                                  "egress": "chatgpt.com"}]
     run = orchestrator.post(f"{API}/agents/{agent['id']}/runs").json()
     from loam import orchestrator as orch
-    assert orch.spec(run["run_id"], run["run_token"], run["runtime"])["HostConfig"]["NetworkMode"] == "loam-runners-openai"
+    assert orch.spec(run["run_id"], run["run_token"], run["egress"])["HostConfig"]["NetworkMode"] == "loam-runners-openai"
     got = bearer(app, run["run_token"]).get(f"{API}/runs/{run['run_id']}/bundle")
     assert got.status_code == 200, got.text
     b = got.json()

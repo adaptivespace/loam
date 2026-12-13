@@ -58,7 +58,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
-from loam import agents, attachments, auth, bundle, chat, comments, db, desk, goals, inbox, levels, memory, passage, periods, secrets, skills, targets, tokens, user_md, wake
+from loam import agents, attachments, auth, bundle, chat, comments, db, desk, goals, inbox, levels, memory, passage, periods, providers, secrets, skills, targets, tokens, user_md, wake
 from loam.config import Settings
 from loam.errors import NotFound
 from loam.http import LOG_PAGE, ApiError, get_db
@@ -199,7 +199,8 @@ def due(conn: sqlite3.Connection, tz: ZoneInfo, *, built: frozenset[str] | None)
             continue
         trigger, _ = _trigger(conn, agent, now, tz)
         if trigger and not _capped(conn, agent, now, tz, trigger):
-            out.append({"agent_id": agent["id"], "name": agent["name"], "trigger": trigger, "runtime": agent["runtime"]})
+            out.append({"agent_id": agent["id"], "name": agent["name"], "trigger": trigger, "runtime": agent["runtime"],
+                        "egress": providers.egress(agent)})
     return out
 
 
@@ -461,8 +462,8 @@ class RunProgress(BaseModel):
 
 @api_router.get("/runs/due")
 async def get_due(request: Request, wait: Annotated[int, Query(ge=0)] = 0) -> dict:
-    """Orchestrator only: the agents to start now, with why (`chat`, `manual` or `inbox`) and their runtime, which
-    picks the runner's network (loam.orchestrator). With `wait` (seconds, at most WAIT_MAX), a long poll: while
+    """Orchestrator only: the agents to start now, with why (`chat`, `manual` or `inbox`), their runtime, and their
+    `egress`, the one host their provider's runs reach, which picks the runner's network (loam.orchestrator). With `wait` (seconds, at most WAIT_MAX), a long poll: while
     nothing is due it waits, checking again whenever the bell rings (loam.wake), and answers what's due then, or
     nothing once the time is up. Async, so a waiting poll holds no worker thread; each check runs on one."""
     tz, path, bell, built = _tz(request), request.app.state.settings.db_path, request.app.state.bell, _built(request)
@@ -483,12 +484,15 @@ async def get_due(request: Request, wait: Annotated[int, Query(ge=0)] = 0) -> di
 @api_router.post("/agents/{agent_id}/runs", status_code=201)
 def post_run(request: Request, conn: Conn, agent_id: int) -> dict:
     """Orchestrator only: start a due agent's run (409 not_due otherwise). The run token is shown once; it acts as
-    the agent until the run ends. `runtime` picks the runner's network, as in GET /runs/due."""
+    the agent until the run ends. Its `egress`, from the version it's pinned to, picks the runner's network, as in GET
+    /runs/due: the network that run's credential works on."""
     row, token = start(conn, agent_id, _tz(request), built=_built(request))
     if row["trigger"] == "chat":
         wake.chat(request)  # its turn is starting
     pinned = conn.execute("SELECT snapshot_json FROM agent_version WHERE agent_id = ? AND version = ?", (agent_id, row["version"])).fetchone()
-    return {"run_id": row["id"], "run_token": token, "expires_at": row["expires_at"], "runtime": json.loads(pinned[0])["runtime"]}
+    definition = json.loads(pinned[0])
+    return {"run_id": row["id"], "run_token": token, "expires_at": row["expires_at"], "runtime": definition["runtime"],
+            "egress": providers.egress(definition)}
 
 
 @api_router.get("/runs/{run_id}/bundle")

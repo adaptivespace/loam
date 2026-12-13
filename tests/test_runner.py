@@ -17,8 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import yaml
 
-from loam import orchestrator
+from loam import orchestrator, providers
 
 ROOT = Path(__file__).resolve().parent.parent
 ENTRYPOINT = ROOT / "runner" / "entrypoint.mjs"
@@ -676,7 +677,7 @@ def test_a_skill_the_runner_cant_write_safely_fails_the_run(runner, change):
 # --- The runner's container, as the orchestrator creates it (loam.orchestrator.spec) ---------------------------------
 
 def test_the_runner_container_is_locked_down():
-    spec = orchestrator.spec(7, RUN_TOKEN, "claude-code")
+    spec = orchestrator.spec(7, RUN_TOKEN, "api.anthropic.com")
     assert spec["Image"] == "loam-agent-runner:local"
     assert spec["Env"] == ["LOAM_URL=http://loam:8484", "LOAM_RUN_ID=7", f"LOAM_RUN_TOKEN={RUN_TOKEN}"]
     host = spec["HostConfig"]
@@ -699,7 +700,7 @@ def test_the_runner_container_is_locked_down():
 def test_the_runner_never_asks_for_more_cpus_than_the_host_has(monkeypatch, cpus, nano):
     # Docker refuses a container whose limit is above the host's CPUs (400), so on a 1-vCPU host every run failed.
     monkeypatch.setattr(orchestrator.os, "process_cpu_count", lambda: cpus)
-    assert orchestrator.spec(7, RUN_TOKEN, "codex")["HostConfig"]["NanoCpus"] == nano
+    assert orchestrator.spec(7, RUN_TOKEN, "chatgpt.com")["HostConfig"]["NanoCpus"] == nano
 
 
 def an_opencode_bundle(url: str) -> dict:
@@ -802,12 +803,32 @@ def test_a_home_the_runner_cant_write_to_fails_the_run_before_the_agent_starts(r
                                                           " its tmpfs needs the runner's uid (loam/orchestrator.py)"}]
 
 
-def test_the_agent_page_names_the_hosts_the_egress_proxies_let_through():
-    """The agent page shows what each runtime's runner reaches besides loam; it must be what its proxy allows."""
+def test_each_providers_runs_are_on_a_network_whose_proxy_lets_its_host_through_and_nothing_else():
+    """The network spec (ADR 0004, 0045, 0071; #75): each provider's runs go on the network the orchestrator keys by its
+    `egress` host. That network is internal, loam is on it, and one proxy is, answering as loam-egress (the name the
+    runner image's HTTPS_PROXY has), whose hosts file lists that host alone. No proxy is on two runner networks, so a
+    ChatGPT run (which with Shell reads your ChatGPT history, ADR 0006) can't reach openrouter.ai, nor an OpenRouter run
+    chatgpt.com. And the agent page names the same host for each."""
+    compose = yaml.safe_load((ROOT / "compose.yml").read_text())
+    key_of = {n.get("name", key): key for key, n in compose["networks"].items()}
+    nets = lambda s: s.get("networks") if isinstance(s.get("networks"), dict) else dict.fromkeys(s.get("networks") or [])  # noqa: E731
+    runner_networks = {key_of[n] for n in orchestrator.NETWORKS.values()}
+    assert set(orchestrator.NETWORKS) == {p.egress for p in providers.PROVIDERS.values()} and len(runner_networks) == 3
     shown = (ROOT / "web" / "src" / "lib" / "agents.ts").read_text()
-    for runtime, hosts in (("claude-code", "egress-claude.hosts"), ("codex", "egress-openai.hosts"), ("opencode", "egress-openai.hosts")):
-        allowed = [h for h in (ROOT / "runner" / hosts).read_text().split() if not h.startswith("#")]
-        assert f"{json.dumps(runtime) if '-' in runtime else runtime}: {json.dumps(allowed)}".replace('"', "'") in shown
+    for p in providers.PROVIDERS.values():
+        network = orchestrator.NETWORKS[p.egress]
+        key = key_of[network]
+        assert compose["networks"][key]["internal"] is True and key in nets(compose["services"]["loam"]), p.kind
+        [proxy] = [s for s in compose["services"].values() if key in nets(s) and "squid" in s.get("image", "")]
+        assert set(nets(proxy)) & runner_networks == {key}, p.kind  # on its own runner network, and no other
+        # loam and that proxy alone: never the socket proxy or the orchestrator, which would hand runs Docker
+        assert {name for name, s in compose["services"].items() if key in nets(s)} == {"loam", next(
+            name for name, s in compose["services"].items() if s is proxy)}, p.kind
+        assert proxy["container_name"] == "loam-egress" or (nets(proxy)[key] or {}).get("aliases") == ["loam-egress"], p.kind
+        [hosts] = [v.split(":")[0] for v in proxy["volumes"] if v.endswith(":/etc/squid/hosts:ro")]
+        assert [h for h in (ROOT / hosts).read_text().split() if not h.startswith("#")] == [p.egress], p.kind
+        assert orchestrator.spec(7, RUN_TOKEN, p.egress)["HostConfig"]["NetworkMode"] == network
+        assert f"{p.kind}: ['{p.egress}']" in shown, p.kind
 
 
 def test_the_agent_holds_no_credential_but_its_run_token_and_its_subscription_token(runner):

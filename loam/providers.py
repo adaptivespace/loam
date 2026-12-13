@@ -32,6 +32,15 @@ audits. Check now and the agent page's model list ask Anthropic the same with th
 makes the card Failing until a check works or another key is saved, remembered in this process only. Remove takes the
 code too. Anthropic caps spending per workspace, not per key: the page says to keep loam's key in a workspace of its own
 and to set that workspace's monthly spend limit.
+
+**An OpenRouter key is pasted here too** (#75), as OPENROUTER_API_KEY, the same way. Its runs are OpenCode's, on a
+runner network and egress proxy of their own that reach openrouter.ai only (loam.orchestrator.NETWORKS by the
+provider's host): not ChatGPT's, whose runs can read your ChatGPT history (ADR 0006). Its check is OpenRouter's GET
+/api/v1/key, from loam's server too, which also says the key's credit limit and what's left of it: three numbers are
+read (never its label), and a management key, which can't run models, is refused in words. The key's credit limit is
+the cap on what its agents spend (no cost per run is required, ADR 0071): the card says what's left as the last check
+said, remembered in this process only like Failing, and warns when the key has none. Its model list is OpenRouter's
+public one, asked without the key: the models that can call tools, as an agent needs them to reach loam.
 """
 
 import json
@@ -50,7 +59,7 @@ from pydantic import BaseModel, SecretStr
 
 from loam import agents, auth, chatgpt, db, secrets, secrets_api
 from loam.http import ApiError, get_db
-from loam.secrets import ANTHROPIC_KEY, CLAUDE_TOKEN
+from loam.secrets import ANTHROPIC_KEY, CLAUDE_TOKEN, OPENROUTER_KEY
 
 log = logging.getLogger("loam")
 
@@ -71,7 +80,8 @@ class Provider:
 CHATGPT = Provider("chatgpt", "ChatGPT", f"held:{chatgpt.LOGIN}", ("opencode", "codex"), "chatgpt.com", "device_code")
 CLAUDE = Provider("claude", "Claude", CLAUDE_TOKEN, ("claude-code",), "api.anthropic.com", "host")
 ANTHROPIC = Provider("anthropic", "Anthropic API key", ANTHROPIC_KEY, ("claude-code",), "api.anthropic.com", "api_key")
-PROVIDERS = {p.kind: p for p in (CHATGPT, CLAUDE, ANTHROPIC)}
+OPENROUTER = Provider("openrouter", "OpenRouter", OPENROUTER_KEY, ("opencode",), "openrouter.ai", "api_key")
+PROVIDERS = {p.kind: p for p in (CHATGPT, CLAUDE, ANTHROPIC, OPENROUTER)}
 SUBSCRIPTIONS = [p for p in PROVIDERS.values() if p.add != "api_key"]  # what an agent without a `provider` runs on
 KEYED = {p.kind: p for p in PROVIDERS.values() if p.add == "api_key"}  # what an agent's `provider` may name (loam.agents)
 RUNTIME_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
@@ -89,6 +99,12 @@ def _iso(dt: datetime) -> str:
 def runs_on(agent: sqlite3.Row | dict) -> str:
     """The kind of provider an agent runs on: its `provider`, or its runtime's subscription."""
     return agent["provider"] or next(p.kind for p in SUBSCRIPTIONS if agent["runtime"] in p.runtimes)
+
+
+def egress(definition: sqlite3.Row | dict) -> str:
+    """The one host an agent's runs reach, its provider's: what picks a run's network (loam.orchestrator.NETWORKS). A
+    version from before agent.provider ran on its runtime's subscription."""
+    return PROVIDERS[runs_on({"provider": "", **dict(definition)})].egress
 
 
 # --- where Claude's token is (Setup's Agents screen asks the same, loam.agent_setup) -----------------------------------
@@ -138,7 +154,7 @@ def _elsewhere(store: secrets.SecretStore, p: Provider, built: frozenset[str] | 
     except secrets.Unavailable:
         down.add("infisical")
     if down:
-        what = "your Claude token" if p is CLAUDE else f"your {p.label}"
+        what = "your Claude token" if p is CLAUDE else f"your {KEY_NAME[p.kind]}"
         return {"state": "unavailable", "message": f"loam can’t reach Infisical to see whether it has {what}. Try again later."}
     return None
 
@@ -159,6 +175,21 @@ def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime,
 # An API key's kind whose provider refused it at the last check, with when loam's copy then was saved: Failing until a
 # check works, or another key is saved, however (here, Settings → Secrets).
 _refused: dict[str, str | None] = {}
+# OpenRouter's credit as the last check said (_credit_of), with when, and when loam's copy of the key then was saved (as
+# _refused): shown only while that copy is the one it was seen on, so a key saved since (Settings → Secrets too) shows
+# none, and the page asks for a check. In this process only; GET /providers asks OpenRouter nothing.
+_credit: dict[str, tuple[str | None, dict]] = {}
+
+
+def _saved(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider) -> str | None:
+    """When loam's copy of `p`'s key was saved, or None: what _refused and _credit follow the key by."""
+    kept = _kept(conn, store, p.credential)
+    return kept[0] if kept else None
+
+
+def _credit_now(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider) -> dict | None:
+    seen = _credit.get(p.kind)
+    return seen[1] if seen and seen[0] == _saved(conn, store, p) else None
 
 
 def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider, built: frozenset[str] | None, down: set[str]) -> dict:
@@ -183,7 +214,8 @@ def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
     """Each provider's card, never a value: its state (`connected`, `expiring`, `expired`, `needs_sign_in`, `failing`,
     `unreadable`, `elsewhere`, `unavailable` or `not_connected`), where it's kept, when it was saved, about when it expires
     (Claude's in loam's store), its runtimes and host, whether the runner has a runtime of it (and else the command that
-    adds one), and the agents on it (with whether each has Shell: on ChatGPT that reads your ChatGPT history, ADR 0006)."""
+    adds one), the agents on it (with whether each has Shell: on ChatGPT that reads your ChatGPT history, ADR 0006), and
+    for OpenRouter its `credit` as the last check said (null: none since loam started)."""
     store = request.app.state.integrations.secrets
     built = store.settings.runner_runtimes
     now = request.app.state.integrations.now()
@@ -198,7 +230,8 @@ def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
                     "runtimes": list(p.runtimes), "egress": p.egress, "add": p.add, "runnable": runnable,
                     "not_built": agents.not_built(p.runtimes[0], built) if runnable is False else None,
                     "used_by": [{"id": a["id"], "name": a["name"], "shell": "bash" in json.loads(a["builtin_tools_json"])}
-                                for a in live if runs_on(a) == p.kind]})
+                                for a in live if runs_on(a) == p.kind],
+                    "credit": _credit_now(conn, store, p) if p.kind in _credit and found["state"] != "not_connected" else None})
     return out
 
 
@@ -353,13 +386,16 @@ def remove_chatgpt(body: Code, session: auth.Session, request: Request, conn: Co
 @owner_router.post("/providers/{kind}/test")
 def check_provider(kind: str, request: Request, conn: Conn) -> dict:
     """Check now. ChatGPT: the account asked for its models, which refreshes the login first when it needs it. An API key:
-    its provider asked for its models with the key a run would get. Not gated (ADR 0061: it reaches only what you
-    chose). Claude: 409, loam asks Anthropic nothing with your token (ADR 0062)."""
+    its service asked about it with the key a run would get (Anthropic for its models, OpenRouter for the key's credit).
+    Not gated (ADR 0061: it reaches only what you chose). Claude: 409, loam asks Anthropic nothing with your token (ADR
+    0062)."""
     if kind == CLAUDE.kind:
         raise ApiError(409, "not_testable", "loam doesn’t check your Claude token with Anthropic itself: an agent’s next run shows it works.")
     if kind in KEYED:
-        listed = _key_models(KEYED[kind], request, conn)
-        return {"ok": True, "detail": f"Works: Anthropic lists {len(listed)} Claude model{'s' * (len(listed) != 1)} for the key."}
+        said = _key_facts(KEYED[kind], request, conn)
+        if "credit" in said:
+            return {"ok": True, "detail": f"Works: {credit_words(said['credit'])}."}
+        return {"ok": True, "detail": f"Works: Anthropic lists {len(said['models'])} Claude model{'s' * (len(said['models']) != 1)} for the key."}
     if kind != CHATGPT.kind:
         raise ApiError(404, "not_found", f"No provider {kind!r}")
     env = request.app.state.integrations
@@ -379,8 +415,10 @@ def provider_models(kind: str, request: Request, conn: Conn, runtime: Literal["c
     """For the agent page's Model list, your session only: what the provider offers that the agent can run, its default
     first. ChatGPT (`?runtime=codex` or `opencode`): the models your account offers in Codex that the runtime can run
     (loam.chatgpt.runnable); 409 without a working login or a model the runtime can run, 503 when Codex can't answer now.
-    An API key: the Claude models Anthropic lists for it, newest first; 409 without a key or when Anthropic refuses it,
-    503 when it can't answer now. Claude's subscription: 409, as loam asks Anthropic nothing with its token."""
+    The Anthropic API key: the Claude models Anthropic lists for it, newest first; 409 without a key or when Anthropic
+    refuses it, 503 when it can't answer now. OpenRouter: its public list's models that can call tools, newest first, asked
+    without the key (none is needed); 503 when it can't answer now. Claude's subscription: 409, as loam asks Anthropic
+    nothing with its token."""
     if kind == CHATGPT.kind:
         if runtime is None:
             raise ApiError(422, "invalid", "Say which runtime the models are for: ?runtime=codex or ?runtime=opencode")
@@ -389,28 +427,47 @@ def provider_models(kind: str, request: Request, conn: Conn, runtime: Literal["c
     if kind == CLAUDE.kind:
         raise ApiError(409, "not_listable", "loam doesn’t ask Anthropic with your Claude token: type the model’s name, or leave it"
                        " empty for Claude Code’s default.")
+    if kind == OPENROUTER.kind:
+        return {"models": _openrouter_models(request.app.state.integrations.transport)}
     if kind not in KEYED:
         raise ApiError(404, "not_found", f"No provider {kind!r}")
-    return {"models": _key_models(KEYED[kind], request, conn)}
+    return {"models": _key_facts(KEYED[kind], request, conn)["models"]}
 
 
-# --- An API key: an Anthropic one, pasted here (#74) -----------------------------------------------------------------
+# --- An API key: Anthropic's (#74) or OpenRouter's (#75), pasted here --------------------------------------------------
 
 ANTHROPIC_API = "https://api.anthropic.com"  # fixed in code, never typed: a key is only ever sent here
+OPENROUTER_API = "https://openrouter.ai/api/v1"  # the same for an OpenRouter key
 ANTHROPIC_VERSION = "2023-06-01"  # the Messages API's version header, which every request to it carries
+BRAND = {"anthropic": "Anthropic", "openrouter": "OpenRouter"}  # who checks the key, in words
+CONSOLE = {"anthropic": "console.anthropic.com", "openrouter": "openrouter.ai/keys"}  # where it's made and deleted
+KEY_NAME = {"anthropic": "Anthropic API key", "openrouter": "OpenRouter key"}  # the key, in words
+SUBSCRIPTION_TOKEN = ("sk-ant-oat", "That’s a Claude subscription token, from claude setup-token, not an API key. loam doesn’t take"
+                                    " it here: see Claude, on this page. Nothing was saved.")
 # A clearly wrong credential, refused before anything else, in words, never echoed.
-WRONG = {"anthropic": (("sk-ant-oat", "That’s a Claude subscription token, from claude setup-token, not an API key. loam doesn’t "
-                                      "take it here: see Claude, on this page. Nothing was saved."),
+WRONG = {"anthropic": (SUBSCRIPTION_TOKEN,
                        ("sk-ant-admin", "That’s an Admin API key, which manages your Anthropic organization: never one for agents. "
                                         "Make an API key scoped to one workspace, the one you keep for loam. Nothing was saved."),
-                       ("sk-or-", "That’s an OpenRouter key, not an Anthropic one. Nothing was saved."))}
-KEY_REFUSED = ("Anthropic didn’t accept that key. Check you copied all of it, and that it hasn’t been deleted at "
-               "console.anthropic.com. Nothing was saved.")
-KEY_DEAD = "Anthropic doesn’t accept the key loam has any more: replace it, or check it wasn’t deleted at console.anthropic.com."
+                       ("sk-or-", "That’s an OpenRouter key, not an Anthropic one: connect it under OpenRouter, on this page. Nothing was saved.")),
+         "openrouter": (SUBSCRIPTION_TOKEN,
+                        ("sk-ant-", "That’s an Anthropic key, not an OpenRouter one: connect it as the Anthropic API key, on this page."
+                                    " Nothing was saved."))}
 WORKSPACE = ("Anthropic didn’t take that key as it is (400): a key scoped to the organization needs a workspace named, which "
              "loam doesn’t do. Make a key scoped to one workspace, the one you keep for loam, and use that.")
+# staff-engineer: OpenRouter's management keys look like any other (sk-or-v1-), so only its GET /key tells one.
+MANAGEMENT = ("That’s an OpenRouter management key, which manages your account and can’t run models. Make an ordinary API key "
+              "at openrouter.ai/keys, with a credit limit, and use that.")
 SAVING = "Saving a key your agents run on needs the 6-digit code your authenticator app shows now."
 REMOVING_KEY = "Removing a key your agents run on stops them, so it needs the 6-digit code your authenticator app shows now."
+
+
+def _key_refused(p: Provider) -> str:
+    return (f"{BRAND[p.kind]} didn’t accept that key. Check you copied all of it, and that it hasn’t been deleted at "
+            f"{CONSOLE[p.kind]}. Nothing was saved.")
+
+
+def _key_dead(p: Provider) -> str:
+    return f"{BRAND[p.kind]} doesn’t accept the key loam has any more: replace it, or check it wasn’t deleted at {CONSOLE[p.kind]}."
 
 
 class KeyIn(BaseModel):
@@ -425,66 +482,126 @@ def _key_kind(kind: str) -> Provider:
 
 
 class _Refused(Exception):
-    """Anthropic refused the key: `workspace` when it answered 400, as it does a key scoped to the organization without a
-    workspace named (loam names none), rather than a key it doesn't take at all (401, 403)."""
+    """The service refused the key. `said`: why, when it's a key of the wrong sort rather than one it doesn't take at all
+    (401, 403): Anthropic answering 400, as it does a key scoped to the organization without a workspace named (loam names
+    none: WORKSPACE), or an OpenRouter management key (MANAGEMENT)."""
 
-    def __init__(self, workspace: bool):
-        self.workspace = workspace
+    def __init__(self, said: str | None = None):
+        self.said = said
 
 
-def _listed(key: str, transport: httpx.BaseTransport | None) -> list[str]:
-    """The Claude models Anthropic lists for `key`, newest first; _Refused when it refuses the key. Only the answer's status
-    and its models' ids are read: its body is never answered or logged. 429 busy while two checks run already (connections'
-    own bound, secrets_api._CHECKS: each may wait out its timeout); 503 provider_unavailable when Anthropic can't be reached
-    or answers anything else."""
-    unavailable = "loam couldn’t reach Anthropic just now. Check the computer loam runs on is online, then try again."
+def _ask(p: Provider, url: str, transport: httpx.BaseTransport | None, headers: dict | None = None,
+         params: dict | None = None) -> httpx.Response:
+    """GET `url`, a constant here, from loam's server, 10 s at most. 429 busy while two checks run already (connections'
+    own bound, secrets_api._CHECKS: each may wait out its timeout); 503 provider_unavailable when it can't be reached."""
     if not secrets_api._CHECKS.acquire(blocking=False):
         raise ApiError(429, "busy", "loam is checking other connections right now. Try again in a minute")
     try:
-        # staff-engineer: one page of 1,000 models, Anthropic's most; it lists a few dozen.
-        with httpx.Client(base_url=ANTHROPIC_API, timeout=secrets.HTTP_TIMEOUT, transport=transport, headers={"User-Agent": "loam/1 (+agents)"}) as client:
-            r = client.get("/v1/models", params={"limit": 1000}, headers={"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION})
+        with httpx.Client(timeout=secrets.HTTP_TIMEOUT, transport=transport, headers={"User-Agent": "loam/1 (+agents)"}) as client:
+            return client.get(url, params=params, headers=headers)
     except httpx.HTTPError as exc:
-        log.info("Anthropic not reached: %s", type(exc).__name__)
-        raise ApiError(503, "provider_unavailable", unavailable) from None
+        log.info("%s not reached: %s", BRAND[p.kind], type(exc).__name__)
+        raise ApiError(503, "provider_unavailable", f"loam couldn’t reach {BRAND[p.kind]} just now. Check the computer loam runs on is"
+                                                    " online, then try again.") from None
     finally:
         secrets_api._CHECKS.release()
-    if r.status_code in (400, 401, 403):
-        raise _Refused(workspace=r.status_code == 400)
+
+
+def _read(p: Provider, r: httpx.Response, read):
+    """`read` of a 200's JSON. Only what `read` takes is read: the body is never answered or logged. 503
+    provider_unavailable for anything else, or a body `read` can't take."""
     try:
-        ids = [m["id"] for m in r.json()["data"]] if r.status_code == 200 else None
-    except (ValueError, KeyError, TypeError):
-        ids = None
-    if ids is None:
-        log.info("Anthropic's model list answered %s", r.status_code)
-        raise ApiError(503, "provider_unavailable", f"Anthropic didn’t answer as expected ({r.status_code}). Try again in a minute.")
-    return [i for i in ids if isinstance(i, str) and i.startswith("claude-")]
+        if r.status_code == 200:
+            return read(r.json())
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    log.info("%s answered %s", BRAND[p.kind], r.status_code)
+    raise ApiError(503, "provider_unavailable", f"{BRAND[p.kind]} didn’t answer as expected ({r.status_code}). Try again in a minute.")
 
 
-def _key_models(p: Provider, request: Request, conn: sqlite3.Connection) -> list[str]:
-    """`_listed` with the key a run would get (Infisical, the environment, then loam's store): the card is Failing while
-    Anthropic refuses it (409 provider_refused), connected again once it doesn't or another key is saved."""
+def _credit_of(body: dict) -> dict:
+    """OpenRouter's GET /key, its numbers only (never its label): the key's credit limit (None: it has none), what's left
+    of it and what it has used, in US dollars, and whether it's a management key."""
+    data = body["data"]
+    limit, left, used = data["limit"], data.get("limit_remaining"), data.get("usage") or 0
+    for v in (limit, left, used):
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v)):
+            raise TypeError("not a number")
+    return {"limit": limit, "left": None if limit is None else left, "used": used, "management": data.get("is_management_key") is True}
+
+
+def _tried(p: Provider, key: str, transport: httpx.BaseTransport | None) -> dict:
+    """What the key's service says of it, asked from loam's server: Anthropic `{"models": [its Claude models' ids, newest
+    first]}`, OpenRouter `{"credit": {limit, left, used}}`; _Refused when it refuses the key."""
+    if p is ANTHROPIC:  # staff-engineer: one page of 1,000 models, Anthropic's most; it lists a few dozen.
+        r = _ask(p, f"{ANTHROPIC_API}/v1/models", transport, {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}, {"limit": 1000})
+        if r.status_code in (400, 401, 403):
+            raise _Refused(WORKSPACE if r.status_code == 400 else None)
+        return {"models": _read(p, r, lambda body: [m["id"] for m in body["data"] if isinstance(m["id"], str) and m["id"].startswith("claude-")])}
+    r = _ask(p, f"{OPENROUTER_API}/key", transport, {"Authorization": f"Bearer {key}"})
+    if r.status_code in (401, 403):
+        raise _Refused()
+    credit = _read(p, r, _credit_of)
+    if credit.pop("management"):
+        raise _Refused(MANAGEMENT)
+    return {"credit": credit}
+
+
+def _key_facts(p: Provider, request: Request, conn: sqlite3.Connection) -> dict:
+    """`_tried` with the key a run would get (Infisical, the environment, then loam's store): the card is Failing while the
+    service refuses it (409 provider_refused), connected again once it doesn't or another key is saved."""
     try:
         key = request.app.state.integrations.secrets.resolve(p.credential)
     except secrets.SecretError as exc:
         raise ApiError(503, "secrets_unavailable", f"loam can't read {p.credential} now: {exc}") from None
     if not key:
-        raise ApiError(409, "subscription_missing", f"loam has no {p.label}: connect one in Settings → Agents → Providers.")
+        raise ApiError(409, "subscription_missing", f"loam has no {KEY_NAME[p.kind]}: connect one in Settings → Agents → Providers.")
     try:
-        listed = _listed(key, request.app.state.integrations.transport)
+        said = _tried(p, key, request.app.state.integrations.transport)
     except _Refused as refused:
-        kept = _kept(conn, request.app.state.integrations.secrets, p.credential)
-        _refused[p.kind] = kept[0] if kept else None
-        raise ApiError(409, "provider_refused", WORKSPACE if refused.workspace else KEY_DEAD) from None
+        _refused[p.kind] = _saved(conn, request.app.state.integrations.secrets, p)
+        _credit.pop(p.kind, None)
+        raise ApiError(409, "provider_refused", refused.said or _key_dead(p)) from None
+    _seen(p, said, request, conn)
+    return said
+
+
+def _seen(p: Provider, said: dict, request: Request, conn: sqlite3.Connection) -> None:
+    """A check the key passed: not Failing; OpenRouter's credit kept, with when, for the copy of the key loam has now."""
     _refused.pop(p.kind, None)
-    return listed
+    if "credit" in said:
+        _credit[p.kind] = (_saved(conn, request.app.state.integrations.secrets, p),
+                           said["credit"] | {"checked_at": _iso(request.app.state.integrations.now())})
+
+
+def _money(usd: float) -> str:
+    return f"${usd:,.2f}"
+
+
+def credit_words(credit: dict) -> str:
+    """"$6.90 credit left of a $10.00 limit", or that the key has none, with what it used."""
+    if credit["limit"] is None:
+        return f"the key has no credit limit, so nothing caps what agents spend ({_money(credit['used'])} used)"
+    if credit["left"] is None:  # OpenRouter didn't say: never shown as $0.00
+        return f"a {_money(credit['limit'])} credit limit, what's left of it unknown"
+    return f"{_money(credit['left'])} credit left of a {_money(credit['limit'])} limit"
+
+
+def _openrouter_models(transport: httpx.BaseTransport | None) -> list[str]:
+    """OpenRouter's public model list (no key sent), in its order, newest first: only the models that can call tools (its
+    `supported_parameters` has `tools`), as an agent needs them to reach loam, and only ids an agent's Model takes."""
+    r = _ask(OPENROUTER, f"{OPENROUTER_API}/models", transport)
+    listed = _read(OPENROUTER, r, lambda body: [m for m in body["data"] if isinstance(m, dict)])
+    return [m["id"] for m in listed if isinstance(m.get("id"), str) and agents.OPENROUTER_MODEL.fullmatch(m["id"])
+            and len(m["id"]) <= agents.MODEL_MAX and "tools" in (m.get("supported_parameters") or [])]
 
 
 @owner_router.post("/providers/{kind}/connect")
 def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request, conn: Conn) -> dict:
     """Connect or replace an API key, as the module says: the body (422), the lockout (429), the name set elsewhere (409,
-    503), the key tried with its provider (400 provider_refused, counted against the lockouts unless it's Anthropic asking
-    for a workspace; 429 busy; 503 provider_unavailable), the code (400), then one write. Answers the card."""
+    503), the key tried with its service (400 provider_refused, counted against the lockouts unless it's a key of the
+    wrong sort: Anthropic asking for a workspace, an OpenRouter management key; 429 busy; 503 provider_unavailable), the
+    code (400), then one write. Answers the card, with OpenRouter's credit."""
     p = _key_kind(kind)
     key = body.key.get_secret_value().strip()
     if why := secrets_api._unkept(key):
@@ -496,19 +613,19 @@ def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request,
     secrets_api._refuse_elsewhere(store, [p.credential])
     secrets.remember_for(key, secrets_api.CHECKING_S)  # while it's checked: whatever that logs is scrubbed of it
     try:
-        _listed(key, request.app.state.integrations.transport)
+        tried = _tried(p, key, request.app.state.integrations.transport)
     except _Refused as refused:
-        if not refused.workspace:  # a key Anthropic doesn't take: a browser left logged in can't try keys for free
+        if not refused.said:  # a key the service doesn't take: a browser left logged in can't try keys for free
             auth.count_failure(conn, request)
-        raise ApiError(400, "provider_refused", f"{WORKSPACE} Nothing was saved." if refused.workspace else KEY_REFUSED) from None
-    step = auth.code_if_needed(conn, request, body.code, True, f"Connecting the {p.label}", SAVING)
+        raise ApiError(400, "provider_refused", f"{refused.said} Nothing was saved." if refused.said else _key_refused(p)) from None
+    step = auth.code_if_needed(conn, request, body.code, True, f"Connecting the {KEY_NAME[p.kind]}", SAVING)
     ip = auth.client_ip(request)
     with db.write(conn):
         auth.claim_step(conn, step)
         secrets.remember(key)  # the change accepted: scrubbed for good, as POST /secrets does
         done = secrets.write(conn, store.stored, {p.credential: key}, [], ip, session["id_hash"][:16])
     secrets.log_changes(done, ip)  # committed: only now does the log say it happened
-    _refused.pop(kind, None)
+    _seen(p, tried, request, conn)
     return next(c for c in listing(conn, request) if c["kind"] == kind)
 
 
@@ -519,10 +636,10 @@ def remove_key(kind: str, body: Code, session: auth.Session, request: Request, c
     told, so the key works there until it's deleted there."""
     p = _key_kind(kind)
     auth.refuse_if_locked(conn, request)
-    gone = ApiError(404, "not_found", f"loam keeps no {p.label}")
+    gone = ApiError(404, "not_found", f"loam keeps no {KEY_NAME[p.kind]}")
     if not conn.execute("SELECT 1 FROM stored_secret WHERE name = ?", (p.credential,)).fetchone():
         raise gone
-    step = auth.code_if_needed(conn, request, body.code, True, f"Removing the {p.label}", REMOVING_KEY)
+    step = auth.code_if_needed(conn, request, body.code, True, f"Removing the {KEY_NAME[p.kind]}", REMOVING_KEY)
     ip = auth.client_ip(request)
     try:
         with db.write(conn):
@@ -532,4 +649,5 @@ def remove_key(kind: str, body: Code, session: auth.Session, request: Request, c
         raise gone from None
     secrets.log_changes(done, ip)
     _refused.pop(kind, None)
+    _credit.pop(kind, None)
     return Response(status_code=204)

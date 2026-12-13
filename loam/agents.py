@@ -14,7 +14,7 @@ the newest. Pause is not a version: it's the kill switch, and restoring an old v
 enabled or paused, nothing else (Disabled was dropped: Pause is the off switch, Delete removes it).
 
 What it runs on is part of the definition: its runtime, and `provider`, an API key's provider from loam.providers'
-registry (`anthropic`) or '' for the runtime's subscription (ADR 0071). The allowed built-in tools, the daily run cap
+registry (`anthropic`, `openrouter`) or '' for the runtime's subscription (ADR 0071). The allowed built-in tools, the daily run cap
 and the cost limit per run are too, so they are versioned; so is whether it keeps memories (`keep_memories`, ADR 0063's 4a′: loam.memory reads it at each write). When an agent is due, and its runs, live in loam.runs; its inbox in loam.inbox.
 
 Data flow (ADR 0066): every source has a level (loam.levels: `standard`, `restricted`, `private`). An agent is
@@ -96,6 +96,9 @@ MAX_CHAIN = 3  # an inbox item an agent's write would put at this chain depth is
 # Any other tool, and any of these not allowed, is denied: runs are headless, so nothing can stop to ask.
 BUILTIN_TOOLS = ("bash", "edit", "glob", "grep", "read", "webfetch", "websearch", "write")
 OPENAI_MODEL = re.compile(r"^(openai/)?(gpt|o\d|codex)[\w.-]*$")  # what OpenCode and Codex run on a ChatGPT subscription
+# An OpenRouter model's id as its list names it: vendor/model, `~vendor/…-latest` for its aliases, `:free` and the like
+# for a variant. OpenCode runs it as openrouter/<id> (loam.bundle); its list's answer is not trusted (loam.providers).
+OPENROUTER_MODEL = re.compile(r"~?[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(:[a-z0-9._-]+)?")
 
 
 def _iso(dt: datetime) -> str:
@@ -752,6 +755,20 @@ def _check(fields: dict) -> None:
     if not 0 <= fields["max_cost_usd"] <= MAX_COST:
         raise Invalid(f"Cost per run: 0 (no limit) to {MAX_COST} US dollars")
     _check_provider(fields)
+    _check_model(fields)
+    if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):
+        raise Invalid(why)
+
+
+def _check_model(fields: dict) -> None:
+    """A model its provider runs: on OpenRouter (OpenCode, as _check_provider said), one of OpenRouter's ids, not ChatGPT's;
+    else, for OpenCode and Codex, one your ChatGPT account may offer (OpenCode: one its pinned list knows), and for Claude
+    Code no OpenAI model."""
+    if fields.get("provider") == "openrouter":
+        if not OPENROUTER_MODEL.fullmatch(fields["model"]):
+            raise Invalid("An agent on OpenRouter runs a model from OpenRouter's list, such as anthropic/claude-haiku-4.5: pick one from"
+                          " the Model list")
+        return
     openai = OPENAI_MODEL.match(fields["model"]) is not None
     named = {"codex": "Codex", "opencode": "OpenCode"}.get(fields["runtime"])
     if named and not openai:  # no default: what a ChatGPT plan offers changes (loam.chatgpt.models)
@@ -761,8 +778,6 @@ def _check(fields: dict) -> None:
         raise Invalid(f"OpenCode in loam's agent runner can't run {fields['model']}: pick one from the Model list")
     if fields["runtime"] == "claude-code" and openai:
         raise Invalid("Claude Code runs Claude models; for an OpenAI model pick the OpenCode or Codex runtime")
-    if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):
-        raise Invalid(why)
 
 
 def _check_provider(fields: dict) -> None:
@@ -775,7 +790,8 @@ def _check_provider(fields: dict) -> None:
     if given and keyed is None:
         raise Invalid(f"Runs on: an API key's provider ({', '.join(providers.KEYED)}), or nothing for the runtime's subscription")
     if keyed and fields["runtime"] not in keyed.runtimes:
-        raise Invalid(f"The {keyed.label} runs {' or '.join(providers.RUNTIME_NAMES[r] for r in keyed.runtimes)} agents: pick that runtime")
+        raise Invalid(f"The {providers.KEY_NAME[given]} runs {' or '.join(providers.RUNTIME_NAMES[r] for r in keyed.runtimes)} agents:"
+                      " pick that runtime")
 
 
 def _name_taken(name: str) -> ApiError:
@@ -1101,7 +1117,8 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200), AfterValidator(_printable)]
 Soul = Annotated[str, StringConstraints(max_length=100_000)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, max_length=16)]  # loam.auth.Code, which imports this module
-Model = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80, pattern=r"^[A-Za-z0-9._:/@-]*$")]
+MODEL_MAX = 80  # characters of an agent's model
+Model = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MODEL_MAX, pattern=r"^[A-Za-z0-9._:/@~-]*$")]
 Scopes = Annotated[set[Literal[SCOPES]], Field(min_length=1)]
 Runtime = Literal["claude-code", "codex", "opencode"]
 ProviderKind = Annotated[str, StringConstraints(max_length=40)]  # '' or an API key's provider: checked against loam.providers

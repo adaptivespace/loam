@@ -1,14 +1,17 @@
 // Settings → Agents → Providers (loam.providers, ADR 0071): what agents run on, a card each, as GET /providers answers
 // it. Each card shows one state, and every state but Connected, Set on the computer loam runs on and Can’t be checked
 // now (Infisical out of reach: try again later) has exactly one next action. Claude's token goes in on the computer loam runs on (Anthropic's terms, ADR 0062): its card shows the
-// command, never a field. An Anthropic API key is pasted on its card (#74), checked by loam with Anthropic first.
+// command, never a field. An API key is pasted on its card, checked by loam with its service first: Anthropic's (#74), or
+// OpenRouter's (#75), whose card says the key's credit as the last check said, and warns when the key has no limit.
 
 export type ProviderState = 'connected' | 'expiring' | 'expired' | 'needs_sign_in' | 'failing' | 'unreadable' | 'elsewhere' | 'unavailable' | 'not_connected';
 export type UsedBy = { id: number; name: string; shell: boolean };
+/** An OpenRouter key's credit as loam's last check said, in US dollars: its limit (null: none) and what's left of it. */
+export type Credit = { limit: number | null; left: number | null; used: number; checked_at: string };
 export type Provider = {
-  kind: 'chatgpt' | 'claude' | 'anthropic'; label: string; state: ProviderState; where: 'loam' | 'elsewhere' | null; saved_at: string | null;
+  kind: 'chatgpt' | 'claude' | 'anthropic' | 'openrouter'; label: string; state: ProviderState; where: 'loam' | 'elsewhere' | null; saved_at: string | null;
   expires_around: string | null; runtimes: string[]; egress: string; add: 'device_code' | 'host' | 'api_key'; runnable: boolean | null;
-  not_built: string | null; used_by: UsedBy[]; message: string | null;
+  not_built: string | null; used_by: UsedBy[]; message: string | null; credit?: Credit | null;
 };
 export type Providers = { providers: Provider[]; runtimes: string[] | null };
 
@@ -25,6 +28,21 @@ const RUNTIME_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', co
 
 /** "a", "a and b", "a, b and c" (or `word` for and). */
 export const join = (xs: string[], word = 'and') => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${word} ${xs[xs.length - 1]}`);
+
+/** An API key's service, where its keys are made and deleted, and the key in words (loam.providers' BRAND, CONSOLE, KEY_NAME). */
+export const KEYS: Record<string, { brand: string; console: string; key: string }> = {
+  anthropic: { brand: 'Anthropic', console: 'console.anthropic.com', key: 'Anthropic API key' },
+  openrouter: { brand: 'OpenRouter', console: 'openrouter.ai/keys', key: 'OpenRouter key' },
+};
+
+/** "$6.90 left of a $10.00 limit", or "No limit · $3.10 used". */
+export const creditText = (c: Credit) => {
+  const usd = (n: number) => `$${n.toFixed(2)}`;
+  if (c.limit === null) return `No limit · ${usd(c.used)} used`;
+  return c.left === null ? `A ${usd(c.limit)} limit, what’s left unknown` : `${usd(c.left)} left of a ${usd(c.limit)} limit`;
+};
+/** The warning on an OpenRouter key with no credit limit: nothing caps what its agents spend (ADR 0071). */
+export const NO_LIMIT = 'This key has no credit limit, so agents can spend without a cap. Make a key with a limit at openrouter.ai and replace this one.';
 
 /** "Codex and OpenCode", the provider's runtimes by name. */
 export const runtimeNames = (p: Provider, word = 'and') => join([...p.runtimes].sort().map((r) => RUNTIME_NAMES[r] ?? r), word);
@@ -43,7 +61,8 @@ export function meta(p: Provider): string {
   if (p.state === 'not_connected' || p.state === 'unavailable') {
     return { chatgpt: 'For ChatGPT Plus or Pro. Agents run in Codex or OpenCode, within your plan’s limits.',
       claude: 'For Claude Pro or Max. Agents run in Claude Code, within your plan’s limits. Set up on the computer loam runs on.',
-      anthropic: 'Claude models without a subscription, billed per use at Anthropic. Added here, in the browser.' }[p.kind];
+      anthropic: 'Claude models without a subscription, billed per use at Anthropic. Added here, in the browser.',
+      openrouter: 'Models from many companies with one key, billed per use at OpenRouter. Agents run in OpenCode.' }[p.kind];
   }
   const used = p.used_by.map((a) => a.name);
   return [p.add === 'api_key' ? 'API key, billed per use' : `${p.label} subscription`, `runs in ${runtimeNames(p)}`,
@@ -60,33 +79,34 @@ export function notice(p: Provider, expires: string): string | null {
   if (p.state === 'unavailable') return p.message;
   if (p.state === 'expired') return `Your Claude token likely expired around ${expires}: make a new one. ${who ? `${who} can’t run` : 'No agent can run on it'} until then.`;
   if (p.state === 'expiring') return `Your Claude token expires around ${expires}. Make a new one before then${who ? `, or ${who} ${p.used_by.length === 1 ? 'stops' : 'stop'} running` : ''}.`;
-  if (p.state === 'failing') return `Anthropic didn’t accept the key at the last check: ${who ? `${who} can’t run` : 'no agent can run on it'}. Make a new key at console.anthropic.com and replace this one.`;
+  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check: ${who ? `${who} can’t run` : 'no agent can run on it'}. Make a new key at ${KEYS[p.kind].console} and replace this one.`;
   if (p.state === 'unreadable') {
     const what = p.kind === 'chatgpt' ? ['the login', 'sign in again'] : p.add === 'api_key' ? ['the key', 'save it again'] : ['the token', 'make a new one'];
     return `loam can’t read ${what[0]}: its own key changed since it was saved. ${who ? `${who} can’t run` : 'No agent can run on it'} until you ${what[1]}.`;
   }
+  if (p.credit?.limit === null && (p.state === 'connected' || p.state === 'elsewhere')) return NO_LIMIT;
   return null;
 }
 
 /** What Remove says before it asks for the code: the agents that stop, and what it doesn't do. */
 export function removeText(p: Provider): string {
   const who = users(p);
-  return `Remove ${p.label === 'ChatGPT' ? p.label : `the ${p.label}`}? ${who ? `${who} will stop running until it’s connected again.` : 'No agent runs on it.'} ${p.add === 'api_key'
-    ? 'This removes loam’s copy. To revoke the key itself, delete it at console.anthropic.com.' : 'This removes loam’s copy of the login; your ChatGPT account isn’t changed.'}`;
+  return `Remove ${p.add === 'api_key' ? `the ${KEYS[p.kind].key}` : p.label}? ${who ? `${who} will stop running until it’s connected again.` : 'No agent runs on it.'} ${p.add === 'api_key'
+    ? `This removes loam’s copy. To revoke the key itself, delete it at ${KEYS[p.kind].console}.` : 'This removes loam’s copy of the login; your ChatGPT account isn’t changed.'}`;
 }
 
 /** What the agent page says under Runs on when its provider can't run it now, before the link to Providers; null when it
  *  can (or loam couldn't say). `who`: the agent's name. */
 export function runsOnNotice(p: Provider | undefined, who: string): string | null {
   if (!p) return null;
-  const what = { chatgpt: 'the ChatGPT login', claude: 'your Claude token', anthropic: 'the Anthropic API key' }[p.kind];
+  const what = { chatgpt: 'the ChatGPT login', claude: 'your Claude token', anthropic: 'the Anthropic API key', openrouter: 'the OpenRouter key' }[p.kind];
   if (p.state === 'not_connected') {
     return p.kind === 'claude' ? `Your Claude subscription isn’t set up, so ${who} can’t run on it. Set it up in`
-      : `${p.add === 'api_key' ? `The ${p.label}` : p.label} isn’t connected, so ${who} can’t run on it. Connect it in`;
+      : `${p.add === 'api_key' ? `The ${KEYS[p.kind].key}` : p.label} isn’t connected, so ${who} can’t run on it. Connect it in`;
   }
   if (p.state === 'needs_sign_in') return `OpenAI ended loam’s ChatGPT login, so ${who} can’t run until you sign in again in`;
   if (p.state === 'expired') return `Your Claude token likely expired, so ${who} can’t run until you make a new one in`;
-  if (p.state === 'failing') return `Anthropic didn’t accept the key at the last check, so ${who}’s runs fail until you replace it in`;
+  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check, so ${who}’s runs fail until you replace it in`;
   if (p.state === 'unreadable') return `loam can’t read ${what}, so ${who} can’t run until it’s saved again in`;
   return null;
 }

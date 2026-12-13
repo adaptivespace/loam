@@ -7,7 +7,7 @@
   // Each warning sits next to the setting that causes it.
   import { onMount } from 'svelte';
   import { api, HttpError } from '../lib/api';
-  import { aboveClearance, actNote, privateGoalsNote, capabilities, codexProblem, costLimitNote, definitionLevel, definitionOf, EGRESS, githubReach, OWN_START, onChatGPT, profileNeed, RUNTIMES, skillsNote,
+  import { aboveClearance, actNote, privateGoalsNote, capabilities, codexProblem, costLimitNote, definitionLevel, definitionOf, EGRESS, githubReach, OWN_START, onChatGPT, profileNeed, runsOn, skillsNote,
     LEVEL_NAMES, SOURCE_LEVELS, TOOLS, withGitHubGrant, withGrant, withRepo, withVaultGrant, writeRefused, type Agent, type AgentForm, type GitHubLevel,
     type GitHubRepo, type Levelled, type OwnLevels, type SkillTarget, type Tool, type VaultLevel } from '../lib/agents';
   import { board } from '../lib/board.svelte';
@@ -316,13 +316,13 @@
 
 <fieldset class="group">
   <legend>Network</legend>
-  <p class="net">During a run {who} reaches loam and <span class="mono">{EGRESS[form.runtime].join(', ')}</span>, {RUNTIMES.find(([r]) => r === form.runtime)?.[1]}’s model provider. Nothing else: the runner’s egress proxy refuses every other host, whatever its tools.</p>
+  <p class="net">During a run {who} reaches loam and <span class="mono">{EGRESS[runsOn(form)].join(', ')}</span>, its model provider. Nothing else: the runner’s egress proxy refuses every other host, whatever its tools.</p>
   {#if form.tools.includes('webfetch')}
     <p class="notice warn" role="status">Web fetch reaches only those hosts in the runner: any other site is refused.</p>
   {/if}
   <details class="how">
     <summary>How this works</summary>
-    <p>Each runtime’s runners sit on a network of their own, with loam and an egress proxy that lets through HTTPS to that runtime’s provider and nothing else, not even names to look up. That holds even for an agent allowed Shell; <span class="mono">scripts/runner-check.sh</span> proves it on the server.</p>
+    <p>Each provider’s runners sit on a network of their own, with loam and an egress proxy that lets through HTTPS to that provider and nothing else, not even names to look up. That holds even for an agent allowed Shell; <span class="mono">scripts/runner-check.sh</span> proves it on the server.</p>
     <p>Other hosts per agent aren’t possible yet: every agent of a runtime reaches the same ones.</p>
   </details>
 </fieldset>
@@ -337,7 +337,7 @@
     <span class="hint">1 to 1000: the messages it answers in Chat a day, each one run; new agents start at 100.</span></label>
   <label class="field"><span>Cost per run, US$</span>
     <input class="input narrow" type="number" min="0" max="1000" step="0.01" bind:value={form.maxCost} aria-label="Cost per run" />
-    <span class="hint" class:warn-text={onChatGPT(form.runtime) && !!form.maxCost}>{costLimitNote(form.runtime, form.maxCost)}</span></label>
+    <span class="hint" class:warn-text={onChatGPT(form.runtime) && !!form.maxCost}>{costLimitNote(form.runtime, form.maxCost, form.provider)}</span></label>
   <div class="field"><span>Transcripts</span>
     <label class="check"><input type="checkbox" bind:checked={form.keep} /> Keep transcripts of its runs</label>
     <span class="hint" class:warn-text={form.keep}>{form.keep ? 'Each run’s transcript holds whatever it read and wrote, your mail included. Kept 30 days, on its Runs tab.' : 'Off: loam keeps what each run did (its tools, its messages), not what it read or said.'}</span></div>

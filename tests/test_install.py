@@ -1329,7 +1329,7 @@ def test_update_backs_up_moves_to_the_newest_release_and_rebuilds_the_runner(hos
         assert (host.loam / name).read_bytes() == (release / name).read_bytes(), name
     calls = host.docker_calls().split(f"docker pull {pinned(NEXT)}\n", 1)[1]  # the update's, after its pull
     assert calls.index("exec loam loam backup") < calls.index("build --build-arg RUNTIMES=claude-code -t loam-agent-runner:local") < calls.index(" up -d")
-    assert "restart loam-egress loam-egress-openai" in calls  # they read runner/'s lists anew
+    assert "restart loam-egress loam-egress-openai loam-egress-openrouter" in calls  # they read runner/'s lists anew
     assert sorted(p.name for p in host.loam.iterdir() if p.name.startswith(".")) == [".env"] and restores(host) == []
 
     # With the token there, the next update restarts the orchestrator on the new version along with loam

@@ -90,6 +90,10 @@ describe('the Model list of an OpenCode agent', () => {
   });
   it('marks no default in a list that has none, as an API key’s', () => {
     expect(modelOptions(['claude-opus-5-5', 'claude-haiku-4-5'], 'claude-haiku-4-5', '')[0]).toEqual({ value: 'claude-opus-5-5', label: 'claude-opus-5-5' });
+    // OpenRouter names OpenAI's models openai/<id> itself: one saved so is its own, not ChatGPT's <id>
+    const routed = ['anthropic/claude-haiku-4.5', 'openai/gpt-6.3-astra'];
+    expect(modelOptions(routed, 'openai/gpt-6.3-astra', '')).toEqual(routed.map((m) => ({ value: m, label: m })));
+    expect(modelFor(routed, 'openai/gpt-6.3-astra', 'opencode', null)).toBe('openai/gpt-6.3-astra');
   });
   it('tells an OpenAI model from a Claude one, as loam does', () => {
     expect([isOpenAIModel('gpt-6.1-sol'), isOpenAIModel('openai/o3'), isOpenAIModel('claude-opus-5-5'), isOpenAIModel('')]).toEqual([true, true, false, false]);
@@ -99,16 +103,18 @@ describe('the Model list of an OpenCode agent', () => {
 describe('Runs on', () => {
   it('is the agent’s provider, or its runtime’s subscription', () => {
     expect([runsOn({ provider: '', runtime: 'claude-code' }), runsOn({ provider: '', runtime: 'codex' }), runsOn({ provider: 'anthropic', runtime: 'claude-code' }),
-      runsOn({ runtime: 'opencode' })]).toEqual(['claude', 'chatgpt', 'anthropic', 'chatgpt']); // a version from before agent.provider
+      runsOn({ runtime: 'opencode' }), runsOn({ provider: 'openrouter', runtime: 'opencode' })]).toEqual(['claude', 'chatgpt', 'anthropic', 'chatgpt', 'openrouter']); // a version from before agent.provider
   });
   it('picks what the agent saves, keeping a runtime the provider runs', () => {
     expect(pickRunsOn('anthropic', 'opencode')).toEqual({ provider: 'anthropic', runtime: 'claude-code' });
     expect(pickRunsOn('claude', 'claude-code')).toEqual({ provider: '', runtime: 'claude-code' });
     expect(pickRunsOn('chatgpt', 'claude-code')).toEqual({ provider: '', runtime: 'opencode' });
     expect(pickRunsOn('chatgpt', 'codex')).toEqual({ provider: '', runtime: 'codex' });
+    expect(pickRunsOn('openrouter', 'codex')).toEqual({ provider: 'openrouter', runtime: 'opencode' }); // OpenCode alone runs on OpenRouter
   });
   it('asks its provider for the Model list, ChatGPT’s for its runtime, and none for Claude’s subscription', () => {
     expect(modelsPath({ provider: 'anthropic', runtime: 'claude-code' })).toBe('/providers/anthropic/models');
+    expect(modelsPath({ provider: 'openrouter', runtime: 'opencode' })).toBe('/providers/openrouter/models');
     expect(modelsPath({ provider: '', runtime: 'codex' })).toBe('/providers/chatgpt/models?runtime=codex');
     expect(modelsPath({ provider: '', runtime: 'claude-code' })).toBeNull();
   });
@@ -185,6 +191,7 @@ describe('the agent page’s draft', () => {
     expect(costLimitNote('claude-code', 0.5)).toMatch(/^Claude Code stops a run once its API-equivalent cost reaches \$0\.5;/);
     expect(costLimitNote('opencode', 0.5)).toMatch(/^Not enforced for OpenCode/);
     expect(costLimitNote('codex', 0.5)).toMatch(/^Not enforced for Codex/);
+    expect(costLimitNote('opencode', 0, 'openrouter')).toBe('Cost per run isn’t enforced on OpenRouter: the key’s credit limit is your cap.');
   });
   it('offers Codex only when the runner has it, or the agent runs on it', () => {
     const names = (built: string[] | null, current: Runtime | null) => runtimeOptions(built, current).map(([r]) => r);

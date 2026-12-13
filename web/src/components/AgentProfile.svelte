@@ -31,9 +31,12 @@
 
   function pick(to: string) {
     const next = pickRunsOn(to, form.runtime);
+    const across = kind === 'openrouter' || to === 'openrouter'; // OpenRouter's ids are no other provider's
     [form.provider, form.runtime] = [next.provider, next.runtime];
-    if (!onChatGPT(next.runtime) && isOpenAIModel(form.model)) form.model = ''; // Claude Code's default, or the key's list's first
+    if (across || (!onChatGPT(next.runtime) && isOpenAIModel(form.model))) form.model = ''; // Claude Code's default, or the list's first
   }
+  const HINT: Record<string, string> = { anthropic: 'What Anthropic lists for this key now, newest first.',
+    openrouter: 'From OpenRouter’s list now: only models that can use tools, which agents need to reach loam.' };
 </script>
 
 <div class="group">
@@ -49,10 +52,10 @@
     <label class="field"><span>Model</span>
       {#if listed && offered}
         <select class="input mono" bind:value={form.model} aria-label="Model">{#each modelOptions(offered, form.model, form.provider ? '' : ' (default)') as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
-        <span class="hint">{form.provider ? 'What Anthropic lists for this key now, newest first.' : form.runtime === 'opencode' ? 'What your ChatGPT plan offers now that OpenCode can run, its default first.'
-          : 'What your ChatGPT plan offers in Codex now, its default first.'}</span>
+        <span class="hint">{HINT[form.provider] ?? (form.runtime === 'opencode' ? 'What your ChatGPT plan offers now that OpenCode can run, its default first.'
+          : 'What your ChatGPT plan offers in Codex now, its default first.')}</span>
       {:else}
-        <input class="input mono" bind:value={form.model} maxlength="80" placeholder={!listed ? 'claude-opus-5-5' : offeredError ? (form.provider ? 'claude-…' : 'gpt-…') : 'Asking…'} aria-label="Model" autocomplete="off" spellcheck="false" />
+        <input class="input mono" bind:value={form.model} maxlength="80" placeholder={!listed ? 'claude-opus-5-5' : offeredError ? ({ anthropic: 'claude-…', openrouter: 'vendor/model' }[form.provider] ?? 'gpt-…') : 'Asking…'} aria-label="Model" autocomplete="off" spellcheck="false" />
         {#if listed && offeredError}
           <span class="hint">{offeredError} <button type="button" class="link" onclick={onRetry}>Try again</button></span>
         {:else if !listed}

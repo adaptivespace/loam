@@ -3,11 +3,12 @@
   // behind inert, Esc cancels), full screen on a phone. The key goes in a password field and is sent once, in the body of a
   // plain POST: loam checks it with the provider from its server first, then asks for the 6-digit code (lib/freshcode),
   // and the next send carries both. A key the provider refused is emptied from the field. Nothing here goes into a URL, a
-  // toast or the browser's storage, and nothing shows the key again.
+  // toast or the browser's storage, and nothing shows the key again. Anthropic's or OpenRouter's (#75): for OpenRouter, the
+  // done step says the key's credit, and warns when it has no limit, the only cap on what its agents spend.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import { FreshCode } from '../lib/freshcode.svelte';
-  import type { Provider } from '../lib/providers';
+  import { creditText, KEYS, NO_LIMIT, type Credit, type Provider } from '../lib/providers';
   import CodeField from './CodeField.svelte';
   import Icon from './Icon.svelte';
 
@@ -23,7 +24,10 @@
   let said = $state(''); // why it wasn't saved, in the server's words
   let busy = $state(false);
   let done = $state(false);
+  let credit = $state<Credit | null>(null); // OpenRouter's, as its check said
   const gate = new FreshCode();
+  const k = $derived(KEYS[p.kind]);
+  const make = $derived(p.kind === 'openrouter' ? 'https://openrouter.ai/keys' : 'https://console.anthropic.com/settings/keys');
 
   onMount(() => dialog?.showModal());
 
@@ -31,7 +35,7 @@
     e.preventDefault();
     [busy, said] = [true, ''];
     try {
-      await api.post(`/providers/${p.kind}/connect`, gate.with({ key }));
+      credit = (await api.post<Provider>(`/providers/${p.kind}/connect`, gate.with({ key }))).credit ?? null;
       [key, done] = ['', true];
       gate.done();
       onconnected();
@@ -56,25 +60,30 @@
 
 <dialog bind:this={dialog} class="flow" aria-modal="true" aria-labelledby="{uid}-h" oncancel={(e) => { e.preventDefault(); close(); }}>
   <header>
-    <h2 id="{uid}-h">{replacing ? `Replace the ${p.label}` : `Connect an ${p.label}`}</h2>
+    <h2 id="{uid}-h">{replacing ? `Replace the ${k.key}` : p.kind === 'openrouter' ? 'Connect OpenRouter' : `Connect an ${p.label}`}</h2>
     <button type="button" class="iconbtn" aria-label="Close" onclick={close}><Icon name="close" size={18} /></button>
   </header>
   <ol class="steps" aria-label="Steps">
     {#each STEPS as s, i (s)}<li class:done={i < +done} class:now={i === +done} aria-current={i === +done ? 'step' : undefined}>{s}</li>{/each}
   </ol>
   {#if !done}
-    <p>Billed per use at Anthropic, not your Claude subscription. Agents on it run in Claude Code. Anthropic caps spending per
-      workspace, not per key: make the key in a workspace you keep for loam, and set that workspace’s monthly spend limit in the
-      Claude Console, under <a href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener noreferrer">Spend limits<Icon name="out" size={13} /></a>.
-      It’s the cap on what they spend.</p>
-    <p><a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Make a key at console.anthropic.com<Icon name="out" size={13} /></a></p>
-    {#if replacing}<p class="hint">Agents on it switch to the new key at their next run. This replaces loam’s copy; to revoke the old key, delete it at console.anthropic.com.</p>{/if}
+    {#if p.kind === 'openrouter'}
+      <p>Billed per use at OpenRouter, not a subscription. Agents on it run in OpenCode, on models from many companies. Give the key a
+        credit limit when you make it: it’s the only cap on what they spend, as loam doesn’t enforce a cost per run there.</p>
+    {:else}
+      <p>Billed per use at Anthropic, not your Claude subscription. Agents on it run in Claude Code. Anthropic caps spending per
+        workspace, not per key: make the key in a workspace you keep for loam, and set that workspace’s monthly spend limit in the
+        Claude Console, under <a href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener noreferrer">Spend limits<Icon name="out" size={13} /></a>.
+        It’s the cap on what they spend.</p>
+    {/if}
+    <p><a href={make} target="_blank" rel="noopener noreferrer">Make a key at {k.console}<Icon name="out" size={13} /></a></p>
+    {#if replacing}<p class="hint">Agents on it switch to the new key at their next run. This replaces loam’s copy; to revoke the old key, delete it at {k.console}.</p>{/if}
     <form onsubmit={save}>
-      <label class="field"><span>Your Anthropic API key</span>
+      <label class="field"><span>Your {k.key}</span>
         <input class="input mono" type="password" bind:value={key} autocomplete="new-password" spellcheck="false" autocapitalize="off" maxlength="8192"
-          placeholder="sk-ant-api03-…" required />
+          placeholder={p.kind === 'openrouter' ? 'sk-or-v1-…' : 'sk-ant-api03-…'} required />
       </label>
-      <p class="hint">loam checks it with Anthropic before it saves anything. It’s never shown again, not even in part.</p>
+      <p class="hint">loam checks it with {k.brand} before it saves anything. It’s never shown again, not even in part.</p>
       {#if said}<p class="error" role="alert">{said}</p>{/if}
       {#if gate.asked}<CodeField bind:code={gate.code} said={gate.asked} tries={gate.tries} />{/if}
       <div class="row">
@@ -84,9 +93,15 @@
     </form>
   {:else}
     <h3 tabindex="-1" bind:this={heading}>Connected</h3>
-    <p role="status">Anthropic accepted the key. loam keeps it, encrypted.</p>
-    <p>Pick it on an agent’s Profile, under Runs on. No monthly spend limit on its workspace yet? Set one in the Claude Console, under
-      <a href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener noreferrer">Spend limits<Icon name="out" size={13} /></a>.</p>
+    {#if p.kind === 'openrouter'}
+      <p role="status">OpenRouter accepted the key{credit?.limit != null ? `: ${creditText(credit)}` : ''}. loam keeps it, encrypted.</p>
+      {#if credit?.limit === null}<p class="notice warn">{NO_LIMIT}</p>{/if}
+      <p>Pick it on an agent’s Profile, under Runs on, then a model from OpenRouter’s list.</p>
+    {:else}
+      <p role="status">Anthropic accepted the key. loam keeps it, encrypted.</p>
+      <p>Pick it on an agent’s Profile, under Runs on. No monthly spend limit on its workspace yet? Set one in the Claude Console, under
+        <a href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener noreferrer">Spend limits<Icon name="out" size={13} /></a>.</p>
+    {/if}
     <div class="row end"><button type="button" class="btn primary" onclick={close}>Done</button></div>
   {/if}
 </dialog>

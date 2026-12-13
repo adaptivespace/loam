@@ -10,7 +10,7 @@
   import { api, HttpError } from '../lib/api';
   import { ago } from '../lib/format';
   import { FreshCode } from '../lib/freshcode.svelte';
-  import { installCommand, meta, nextAction, notice, removeText, runtimeNames, STATE_LABEL, TONE, type Provider, type Providers } from '../lib/providers';
+  import { creditText, installCommand, KEYS, meta, nextAction, notice, removeText, runtimeNames, STATE_LABEL, TONE, type Provider, type Providers } from '../lib/providers';
   import { toast } from '../lib/toasts.svelte';
   import ApiKeyConnect from './ApiKeyConnect.svelte';
   import ChatGPTSignIn from './ChatGPTSignIn.svelte';
@@ -42,11 +42,13 @@
     chatgpt: 'loam keeps the login in its own database, encrypted with a key that never goes into a backup, and renews it itself. Each run gets a short-lived access token, never the login that renews it, and its runner reaches chatgpt.com only.',
     claude: 'Each Claude Code run gets the token for that run only. An agent with Shell can read it while it runs, but its runner reaches api.anthropic.com only, so it can’t send it anywhere else. loam never sends it to Anthropic itself.',
     anthropic: 'Kept by loam, encrypted, with a key that never goes into a backup. Each run gets the key for that run only: an agent with Shell can read it while it runs, and its runner reaches api.anthropic.com only. loam checks it with Anthropic from its own server, never from your browser.',
+    openrouter: 'Kept by loam, encrypted, with a key that never goes into a backup. Each run gets the key for that run only: an agent with Shell can read it while it runs, and its runner reaches openrouter.ai only, on a network of its own, apart from ChatGPT’s. loam checks it with OpenRouter from its own server, never from your browser.',
   };
   const CHOICE: Record<Provider['kind'], string> = {
     chatgpt: 'Pay for ChatGPT Plus or Pro? Use it: agents run in Codex or OpenCode, within your plan’s limits.',
     claude: 'Pay for Claude Pro or Max? Use it: agents run in Claude Code, within your plan’s limits. Set up on the computer loam runs on.',
     anthropic: 'Claude models without a subscription, billed per use at Anthropic. Added here, in the browser.',
+    openrouter: 'Models from many companies with one key, billed per use at OpenRouter. Agents run in OpenCode.',
   };
 
   function failed(err: unknown): string {
@@ -66,6 +68,9 @@
   // A sign-in this session started and a reload interrupted: once the cards are read, its dialog opens again and goes on
   // by itself (ChatGPTSignIn resumes it), so a code typed at OpenAI meanwhile is saved without another click.
   onMount(() => void load().then(async () => {
+    // OpenRouter's credit is as loam's last check said, which a restart forgets: asked once, so the card can say it
+    const openrouter = data?.providers.find((x) => x.kind === 'openrouter');
+    if (openrouter && !openrouter.credit && (openrouter.state === 'connected' || openrouter.state === 'elsewhere')) void check(openrouter);
     const chatgpt = data?.providers.find((x) => x.kind === 'chatgpt');
     if (!chatgpt || flow) return;
     const r = await api.get<{ pending: unknown }>('/providers/chatgpt/sign-in').catch(() => ({ pending: null }));
@@ -195,8 +200,10 @@
         </div>
         {#if said}<p class="notice {TONE[p.state] === 'failed' ? 'danger' : 'warn'}">{said}</p>{/if}
         {#if p.not_built}<p class="notice warn">{p.not_built}</p>{/if}
-        {#if p.add === 'api_key' && detailed(p)}
+        {#if p.kind === 'anthropic' && detailed(p)}
           <p class="notice">The monthly spend limit of the key’s workspace, in the Claude Console under Spend limits, is the cap on what your agents spend on it. Anthropic has no limit per key.</p>
+        {:else if p.kind === 'openrouter' && detailed(p) && p.credit?.limit !== null}
+          <p class="notice">The key’s credit limit, set at openrouter.ai, is the cap on what your agents spend on it{p.credit ? `: ${creditText(p.credit)}` : ''}.</p>
         {/if}
         {#if p.kind === 'chatgpt'}
           <p class="notice">Agents with Shell on ChatGPT can read your ChatGPT conversation history: give Shell only to agents you’d trust with it.
@@ -218,8 +225,12 @@
                 {#if p.expires_around}<dt>Expires around</dt><dd>{ago(p.expires_around)}</dd>{/if}
               {/if}
               {#if p.add === 'api_key'}
-                <dt>Billed</dt><dd>Per use, at Anthropic</dd>
+                <dt>Billed</dt><dd>Per use, at {KEYS[p.kind].brand}</dd>
+              {/if}
+              {#if p.kind === 'anthropic'}
                 <dt>Spend cap</dt><dd>Its workspace’s monthly spend limit, in the Claude Console</dd>
+              {:else if p.kind === 'openrouter'}
+                <dt>Credit</dt><dd>{p.credit ? `${creditText(p.credit)}, as of ${ago(p.credit.checked_at)}` : 'Check now says it'}</dd>
               {/if}
               <dt>Its runs reach</dt><dd>{p.egress} only</dd>
               <dt>Runs in</dt><dd>{runtimeNames(p)}</dd>
@@ -235,7 +246,7 @@
             </div>
             <div class="row">
               <button type="button" class="btn" disabled={checking === p.kind} onclick={() => check(p)}><Icon name="sync" size={15} />{checking === p.kind ? 'Checking…' : p.kind === 'claude' ? 'Check again' : 'Check now'}</button>
-              {#if !action && p.state !== 'elsewhere'}<button type="button" class="btn" onclick={() => act(p)}>{{ chatgpt: 'Sign in again', claude: 'Make a new token', anthropic: 'Replace the key' }[p.kind]}</button>{/if}
+              {#if !action && p.state !== 'elsewhere'}<button type="button" class="btn" onclick={() => act(p)}>{{ chatgpt: 'Sign in again', claude: 'Make a new token', anthropic: 'Replace the key', openrouter: 'Replace the key' }[p.kind]}</button>{/if}
               {#if p.kind !== 'claude' && p.where === 'loam' && removing !== p.kind}<button type="button" class="btn quiet danger" aria-label="Remove {p.label}" onclick={() => askRemove(p)}><Icon name="trash" size={15} />Remove</button>{/if}
             </div>
             {#if checked[p.kind]}<p class="checked" class:ok={checked[p.kind].ok} role="status">{checked[p.kind].text}</p>{/if}
@@ -270,8 +281,8 @@
   <ChatGPTSignIn replacing={flow.replacing} onclose={() => (flow = null)} onconnected={load} />
 {/if}
 
-{#if flow?.kind === 'anthropic' && data}
-  {@const p = data.providers.find((x) => x.kind === 'anthropic')}
+{#if flow && data}
+  {@const p = data.providers.find((x) => x.kind === flow?.kind && x.add === 'api_key')}
   {#if p}<ApiKeyConnect {p} replacing={flow.replacing} onclose={() => (flow = null)} onconnected={load} />{/if}
 {/if}
 

@@ -3,7 +3,8 @@ the browser (a start gated by the fresh 6-digit code, polls throttled to OpenAI'
 session that started it, the login saved and audited, never a value answered or logged); Check now; signing out;
 Claude's token, which no route here takes; and an Anthropic API key (#74): connected in the issue's order, checked with
 Anthropic from loam's server, never echoed, Failing once refused, removed with the code, and what an agent runs on
-(agent.provider), checked against the registry."""
+(agent.provider), checked against the registry; and an OpenRouter key (#75) the same way, with its credit and its
+model list."""
 
 import base64
 import dataclasses
@@ -22,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from conftest import BASE, PASSWORD, PUBLIC_URL, TIMEZONE, cleared
 from fake_anthropic import KEY, Anthropic
+from fake_openrouter import KEY as OR_KEY, LISTED, OpenRouter
 from fake_openai import Codex, OpenAI
 from test_destination_gate import error
 from test_mcp import bearer
@@ -58,10 +60,12 @@ def conn(settings, app):
 def clean(monkeypatch):
     monkeypatch.delenv(CLAUDE, raising=False)  # whatever the shell running the tests has
     monkeypatch.delenv(ANTHROPIC, raising=False)
+    monkeypatch.delenv(secrets.OPENROUTER_KEY, raising=False)
     monkeypatch.setattr(secrets, "_known", set())
     monkeypatch.setattr(secrets, "_transient", {})
     monkeypatch.setattr(providers, "_pending", {})
     monkeypatch.setattr(providers, "_refused", {})
+    monkeypatch.setattr(providers, "_credit", {})
 
 
 class Clock:
@@ -140,7 +144,8 @@ def test_each_provider_has_a_card_saying_its_state_and_rules_with_no_network_cal
     assert [(p["kind"], p["label"], p["state"], p["runtimes"], p["egress"], p["add"]) for p in got] == [
         ("chatgpt", "ChatGPT", "not_connected", ["opencode", "codex"], "chatgpt.com", "device_code"),
         ("claude", "Claude", "not_connected", ["claude-code"], "api.anthropic.com", "host"),
-        ("anthropic", "Anthropic API key", "not_connected", ["claude-code"], "api.anthropic.com", "api_key")]
+        ("anthropic", "Anthropic API key", "not_connected", ["claude-code"], "api.anthropic.com", "api_key"),
+        ("openrouter", "OpenRouter", "not_connected", ["opencode"], "openrouter.ai", "api_key")]
     assert all(p["runnable"] is True and p["not_built"] is None and p["used_by"] == [] for p in got)
     assistant = owner.post(f"{UI}/agents", json=cleared(owner, {"name": "assistant", "scopes": ["read", "write"], "runtime": "opencode",
                                                                 "model": "gpt-6-luna", "builtin_tools": ["bash"]}))
@@ -207,7 +212,7 @@ def test_no_route_takes_claudes_token_and_check_now_asks_anthropic_nothing(owner
                          ("POST", f"{PROVIDERS}/claude/sign-in")):
         assert owner.request(method, path, json={"token": FAKE_CLAUDE, "code": owner.code()}).status_code in (404, 405)
     assert error(owner.post(f"{PROVIDERS}/claude/test")) == (409, "not_testable")
-    assert error(owner.post(f"{PROVIDERS}/openrouter/test")) == (404, "not_found")
+    assert error(owner.post(f"{PROVIDERS}/gemini/test")) == (404, "not_found")
 
 
 def test_only_the_owners_session_reaches_them(app, owner, mint):
@@ -613,7 +618,7 @@ def test_check_now_and_the_model_list_ask_anthropic_with_the_key_and_a_refusal_r
     assert error(owner.post(f"{PROVIDERS}/anthropic/test")) == (503, "provider_unavailable")
     assert card(owner, "anthropic")["state"] == "connected"  # Anthropic busy isn't the key refused
     assert error(owner.get(f"{PROVIDERS}/claude/models")) == (409, "not_listable")  # loam asks Anthropic nothing with Claude's token
-    assert error(owner.get(f"{PROVIDERS}/openrouter/models")) == (404, "not_found")
+    assert error(owner.get(f"{PROVIDERS}/gemini/models")) == (404, "not_found")
 
 
 def test_removing_the_key_takes_the_code_is_audited_and_allowed_while_agents_run_on_it(owner, conn, anthropic):
@@ -639,11 +644,17 @@ def test_an_agent_runs_on_a_provider_from_the_registry_that_runs_its_runtime_ver
     on_sub = made()
     assert on_sub.json()["provider"] == ""  # the runtime's subscription
     for body, words in (({"provider": "anthropic", "runtime": "opencode", "model": "gpt-6-luna"}, "The Anthropic API key runs Claude Code agents"),
-                        ({"provider": "claude"}, "Runs on: an API key's provider (anthropic)"), ({"provider": "openrouter"}, "Runs on:")):
+                        ({"provider": "claude"}, "Runs on: an API key's provider (anthropic, openrouter)"),
+                        ({"provider": "openrouter"}, "The OpenRouter key runs OpenCode agents: pick that runtime"),
+                        ({"provider": "openrouter", "runtime": "opencode", "model": "gpt-6-luna"}, "An agent on OpenRouter runs a model from"),
+                        ({"provider": "openrouter", "runtime": "opencode", "model": "openai/gpt 6"}, "")):
         r = made(**body)
         assert r.status_code == 422 and r.json()["error"]["message"].startswith(words), r.text
+    on_or = made(provider="openrouter", runtime="opencode", model="~anthropic/claude-haiku-latest")  # #75: any id OpenRouter lists
+    assert on_or.status_code == 201 and (on_or.json()["provider"], on_or.json()["runtime"]) == ("openrouter", "opencode"), on_or.text
     used = {p["kind"]: [a["id"] for a in p["used_by"]] for p in owner.get(PROVIDERS).json()["providers"]}
-    assert used == {"chatgpt": [], "claude": [on_sub.json()["id"]], "anthropic": [on_key.json()["id"]]}
+    assert used == {"chatgpt": [], "claude": [on_sub.json()["id"]], "anthropic": [on_key.json()["id"]], "openrouter": [on_or.json()["id"]]}
+    assert providers.egress(on_or.json()) == "openrouter.ai" and providers.egress({"runtime": "opencode"}) == "chatgpt.com"
 
     agent_id = on_key.json()["id"]
     assert owner.patch(f"{UI}/agents/{agent_id}", json={"runtime": "opencode", "model": "gpt-6-luna"}).status_code == 422  # still on the key
@@ -700,3 +711,138 @@ def test_no_anthropic_key_is_ever_answered_logged_or_kept_in_clear(owner, app, s
             assert form not in text, where
         for path, data in files.items():
             assert form.encode() not in data, path
+
+
+# --- an OpenRouter key (#75) -----------------------------------------------------------------------------------------
+
+OR_CONNECT = f"{PROVIDERS}/openrouter/connect"
+OPENROUTER = secrets.OPENROUTER_KEY
+
+
+@pytest.fixture
+def openrouter(app):
+    """openrouter.ai, as loam reaches it (the integrations' transport, as e2e's server sets it)."""
+    fake = OpenRouter()
+    app.state.integrations.transport = fake.transport
+    return fake
+
+
+def test_connecting_an_openrouter_key_checks_it_in_the_same_order_and_the_card_says_its_credit(owner, app, conn, openrouter, clock, monkeypatch):
+    for key, words in (("sk-ant-api03-FAKE-test-only-an-anthropic-key", "That’s an Anthropic key, not an OpenRouter one"),
+                       ("sk-ant-oat01-FAKE-test-only-a-subscription-token", "That’s a Claude subscription token")):
+        r = owner.post(OR_CONNECT, json={"key": key, "code": owner.code()})
+        assert error(r) == (422, "invalid") and r.json()["error"]["message"].startswith(words) and key not in r.text
+    monkeypatch.setenv(OPENROUTER, "sk-or-v1-FAKE-test-only-in-the-environment")  # .env wins over loam's store
+    assert error(owner.post(OR_CONNECT, json={"key": OR_KEY})) == (409, "secret_elsewhere")
+    monkeypatch.delenv(OPENROUTER)
+    assert openrouter.asked == []
+
+    wrong = "sk-or-v1-FAKE-test-only-revoked-key"
+    r = owner.post(OR_CONNECT, json={"key": wrong})
+    assert error(r) == (400, "provider_refused") and wrong not in r.text  # the fake's body echoes it: never passed on
+    assert r.json()["error"]["message"].startswith("OpenRouter didn’t accept that key.") and "openrouter.ai/keys" in r.json()["error"]["message"]
+    assert conn.execute("SELECT count(*) FROM login_attempt WHERE success = 0").fetchone()[0] == 1  # counted, as a wrong code
+    assert openrouter.asked == [("openrouter.ai", "/api/v1/key", f"Bearer {wrong}")]  # the host fixed in code
+    manager = "sk-or-v1-FAKE-test-only-a-management-key"
+    openrouter.keys[manager] = {"limit": None, "left": None, "used": 0, "management": True}
+    r = owner.post(OR_CONNECT, json={"key": manager})
+    assert error(r) == (400, "provider_refused") and r.json()["error"]["message"].startswith("That’s an OpenRouter management key")
+    assert conn.execute("SELECT count(*) FROM login_attempt WHERE success = 0").fetchone()[0] == 1  # a real key of the wrong sort: not counted
+    r = owner.post(OR_CONNECT, json={"key": OR_KEY})
+    assert error(r) == (400, "code_required") and stored(conn) == []
+    r = owner.post(OR_CONNECT, json={"key": OR_KEY, "code": owner.code()})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert (got["kind"], got["state"], got["where"]) == ("openrouter", "connected", "loam") and OR_KEY not in r.text
+    assert got["credit"] == {"limit": 10.0, "left": 6.9, "used": 3.1, "checked_at": providers._iso(clock.now)}
+    assert stored(conn) == [OPENROUTER] and audits(conn) == [(OPENROUTER, "saved", "testclient", 16)]
+    assert app.state.integrations.secrets.resolve(OPENROUTER) == OR_KEY  # what a run gets
+    assert card(owner, "openrouter")["credit"]["left"] == 6.9  # as the last check said: GET /providers asks nothing
+    assert len(openrouter.asked) == 4
+
+
+def test_check_now_says_the_credit_or_that_the_key_has_no_limit_and_a_refusal_reads_failing(owner, openrouter):
+    assert error(owner.post(f"{PROVIDERS}/openrouter/test")) == (409, "subscription_missing")
+    assert owner.post(OR_CONNECT, json={"key": OR_KEY, "code": owner.code()}).status_code == 200
+    assert owner.post(f"{PROVIDERS}/openrouter/test").json() == {"ok": True, "detail": "Works: $6.90 credit left of a $10.00 limit."}
+    openrouter.keys[OR_KEY] = {"limit": None, "left": None, "used": 3.1}  # its limit taken away at openrouter.ai
+    assert owner.post(f"{PROVIDERS}/openrouter/test").json()["detail"] == (
+        "Works: the key has no credit limit, so nothing caps what agents spend ($3.10 used).")
+    assert card(owner, "openrouter")["credit"]["limit"] is None
+    openrouter.keys[OR_KEY] = {"limit": 10.0, "left": None, "used": 3.1}  # a limit, and OpenRouter not saying what's left
+    assert owner.post(f"{PROVIDERS}/openrouter/test").json()["detail"] == "Works: a $10.00 credit limit, what's left of it unknown."
+    openrouter.status = 503
+    assert error(owner.post(f"{PROVIDERS}/openrouter/test")) == (503, "provider_unavailable")
+    assert card(owner, "openrouter")["state"] == "connected"  # OpenRouter down isn't the key refused
+    openrouter.status, openrouter.keys = None, {}  # deleted at openrouter.ai
+    r = owner.post(f"{PROVIDERS}/openrouter/test")
+    assert error(r) == (409, "provider_refused") and OR_KEY not in r.text
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("failing", None)
+    assert owner.request("DELETE", f"{PROVIDERS}/openrouter", json={"code": owner.code()}).status_code == 204
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("not_connected", None)
+
+
+def test_the_credit_said_follows_the_key_it_was_seen_on(owner, openrouter):
+    """Another key saved since the check (here through Settings → Secrets) shows no credit, not the old key's, so the page
+    asks for a check; that check says the new key's."""
+    assert owner.post(OR_CONNECT, json={"key": OR_KEY, "code": owner.code()}).status_code == 200
+    assert card(owner, "openrouter")["credit"]["left"] == 6.9
+    other = "sk-or-v1-FAKE-test-only-saved-in-secrets"
+    openrouter.keys[other] = {"limit": None, "left": None, "used": 0}
+    assert owner.post(f"{UI}/secrets", json={"code": owner.code(), "save": {OPENROUTER: other}}).status_code == 200
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("connected", None)
+    assert owner.post(f"{PROVIDERS}/openrouter/test").status_code == 200
+    assert card(owner, "openrouter")["credit"]["limit"] is None  # the new key's: no limit
+
+
+def test_the_model_list_is_openrouters_public_one_of_models_that_can_call_tools_asked_without_the_key(owner, openrouter):
+    """Listed before a key is connected too; the key never goes with it."""
+    assert owner.get(f"{PROVIDERS}/openrouter/models").json() == {"models": LISTED}
+    assert owner.post(OR_CONNECT, json={"key": OR_KEY, "code": owner.code()}).status_code == 200
+    assert owner.get(f"{PROVIDERS}/openrouter/models").json() == {"models": LISTED}
+    assert [a for a in openrouter.asked if a[1] == "/api/v1/models"] == [("openrouter.ai", "/api/v1/models", None)] * 2
+    openrouter.status = 502
+    assert error(owner.get(f"{PROVIDERS}/openrouter/models")) == (503, "provider_unavailable")
+
+
+def test_no_openrouter_key_is_ever_answered_logged_or_kept_in_clear(owner, app, settings, conn, openrouter, monkeypatch, tmp_path):
+    """As the Anthropic key's: through every route here, OpenRouter's answer holding it as its label, and a traceback."""
+    key = f"sk-or-v1-FAKE-canary{random.token_hex(8)}"
+    openrouter.keys = {key: {"limit": 5, "left": 5, "used": 0}}
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(handler.format(record))
+    handler.setFormatter(logging.Formatter("%(name)s %(message)s"))
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [*root.handlers, handler])
+    monkeypatch.setattr(root, "level", logging.DEBUG)
+    secrets.install_redaction()
+    answers = [r.text + json.dumps(dict(r.headers)) for r in (
+        owner.post(OR_CONNECT, json={"key": key + "x"}),  # refused: the fake echoes it
+        owner.post(OR_CONNECT, json={"key": key}),
+        owner.post(OR_CONNECT, json={"key": key, "code": owner.code()}),
+        owner.get(PROVIDERS), owner.post(f"{PROVIDERS}/openrouter/test"), owner.get(f"{PROVIDERS}/openrouter/models"))]
+    openrouter.keys = {}
+    answers += [owner.post(f"{PROVIDERS}/openrouter/test").text, owner.get(PROVIDERS).text]
+    try:
+        raise RuntimeError(f"it held {key}")
+    except RuntimeError:
+        logging.getLogger("loam.somewhere").exception("Exception in ASGI application")
+    backup = cli.backup(conn, str(tmp_path / "backup.db"))
+    files = {path: Path(path).read_bytes() for path in (settings.db_path, settings.db_path + "-wal", str(backup)) if Path(path).exists()}
+    places = {"answers": "\n".join(answers), "log": "\n".join(lines), "export": json.dumps(cli.export(conn))}
+    assert "Traceback" in places["log"] and f"Secret {OPENROUTER} saved" in places["log"] and stored(conn) == [OPENROUTER]
+    assert owner.request("DELETE", f"{PROVIDERS}/openrouter", json={"code": owner.code()}).status_code == 204
+    for form in (key, base64.b64encode(key.encode()).decode()):
+        for where, text in places.items():
+            assert form not in text, where
+        for path, data in files.items():
+            assert form.encode() not in data, path
+
+
+def test_runner_checks_openrouter_agent_runs_opencode_on_the_key(owner, conn):
+    """scripts/runner-check.sh --provider openrouter: its own check agent, OpenCode on OpenRouter, on the model given."""
+    agent, _ = cli.runner_check_agent(conn, "openrouter", "~anthropic/claude-haiku-latest")
+    assert (agent["name"], agent["runtime"], agent["provider"], agent["model"]) == (
+        "runner-check-openrouter", "opencode", "openrouter", "~anthropic/claude-haiku-latest")
+    assert cli.runner_check_agent(conn)[0]["provider"] == ""  # Claude Code's is another

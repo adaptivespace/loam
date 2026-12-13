@@ -241,7 +241,8 @@ def test_event_id_is_checked_before_anything_is_written(app, owner, cal, assista
 def test_a_run_woken_by_an_event_mention_gets_its_bundle(app, owner, cal, assistant):
     orchestrator = TestClient(app, base_url=BASE, headers={"Authorization": f"Bearer {owner.post('/ui/api/orchestrator/tokens').json()['token']}"})
     new_event(owner, cal["source"]["id"], description="@assistant prepare meeting notes")
-    assert orchestrator.get(f"{API}/runs/due").json()["due"] == [{"agent_id": assistant.id, "name": "assistant", "trigger": "inbox", "runtime": "claude-code"}]
+    assert orchestrator.get(f"{API}/runs/due").json()["due"] == [{"agent_id": assistant.id, "name": "assistant", "trigger": "inbox", "runtime": "claude-code",
+                                                                  "egress": "api.anthropic.com"}]
     run = orchestrator.post(f"{API}/agents/{assistant.id}/runs").json()
     bundle = TestClient(app, base_url=BASE, headers={"Authorization": f"Bearer {run['run_token']}"}).get(f"{API}/runs/{run['run_id']}/bundle")
     assert bundle.status_code == 200, bundle.text

@@ -18,7 +18,8 @@ holds the URL the runner fetched the bundle from (`mcp_url`). An agent allowed `
 it's the agent's own, for this run only, and can't do more than its tools.
 
 `secrets` is the bundle's only secret: the runtime's subscription token, or the API key of the agent's `provider`
-(SUBSCRIPTIONS: an `anthropic` agent gets ANTHROPIC_API_KEY, never Claude's token), read through the
+(SUBSCRIPTIONS: an `anthropic` agent gets ANTHROPIC_API_KEY, never Claude's token; an `openrouter` one
+OPENROUTER_API_KEY, never a ChatGPT token), read through the
 SecretStore from /loam/integrations when the bundle is fetched (for OpenCode and Codex, an access token from the
 ChatGPT login loam holds in its database, loam.chatgpt), under the name of the variable the runtime reads; for a
 runtime with a `home` (Codex), under the name of the file in that home it reads it from.
@@ -141,6 +142,14 @@ and against a fake OpenAI endpoint, 2026-10-22):
   that keep it from fetching models, plugins or updates (runner/Dockerfile).
 - No cost limit: OpenCode has none (only `steps`, a count of model calls), and it prices a ChatGPT-subscription run at 0,
   so there's nothing to limit by. The agent page says so.
+- On OpenRouter (an agent whose `provider` is `openrouter`, ADR 0071), checked with 1.19.3 against a fake OpenRouter and
+  through a logging proxy (tests/test_runtimes.py, 2026-12-13): only the `openrouter` provider is enabled, and the model
+  is `openrouter/<OpenRouter's id>`. OpenCode sends the id unchanged to /api/v1/chat/completions, with the key from
+  OPENROUTER_API_KEY as a Bearer token; it ships OpenRouter's SDK, so it installs nothing for it. The runner turns its
+  model list fetch off, and a model its shipped list lacks fails the run (ProviderModelNotFoundError), so the agent's
+  model is declared in `provider.openrouter.models` too: then any id runs, listed or not. It reaches openrouter.ai and
+  nothing else but registry.npmjs.org for its plugin package, refused by the proxy, as on ChatGPT. It prices a run from
+  its own list, so its cost isn't OpenRouter's: the key's credit limit is the cap (ADR 0071).
 - Skills, checked with 1.19.3 against a fake Responses API (tests/test_runtimes.py, 2026-10-27): it lists the
   project's `.opencode/skills/*/SKILL.md` and its `skill` tool loads one. With skills, the loam agent's permission gets
   `"skill": {"*": "deny", "<name>": "allow", …}`: only those are listed and loaded, any other (its built-in
@@ -193,6 +202,7 @@ tests/test_runtimes.py, 2026-11-19):
 import json
 import re
 from collections.abc import Callable
+from functools import partial
 from itertools import groupby
 from typing import Annotated
 
@@ -205,7 +215,7 @@ from fastapi import APIRouter, Depends, Request
 from loam import agents, auth, chatgpt, mcp, tokens
 from loam.config import Settings
 from loam.http import ApiError, get_db
-from loam.secrets import ANTHROPIC_KEY, CLAUDE_TOKEN, SecretError, SecretStore
+from loam.secrets import ANTHROPIC_KEY, CLAUDE_TOKEN, OPENROUTER_KEY, SecretError, SecretStore
 
 # loam's runtime-neutral names (agents.BUILTIN_TOOLS) → Claude Code's tool names.
 CLAUDE_TOOLS = {"bash": "Bash", "edit": "Edit", "glob": "Glob", "grep": "Grep", "read": "Read",
@@ -372,13 +382,16 @@ OPENCODE_TOOLS = {"bash": ("bash",), "glob": ("glob",), "grep": ("grep",), "read
                   "webfetch": ("webfetch",), "websearch": ("websearch",)}
 
 
-def opencode_model(model: str) -> str:
+def opencode_model(model: str, provider: str = "") -> str:
     """OpenCode's provider/model: `gpt-6-luna` and `openai/gpt-6-luna` are both OpenAI's, and OpenCode sends the part after
-    `openai/` as the request's model. There's no default: which models a ChatGPT account may use depends on its plan and
-    changes (loam.chatgpt.models), so an agent saved before OpenCode agents had to name one fails here, saying so."""
+    `openai/` as the request's model; on OpenRouter (`provider`), `openrouter/<its id>`, whatever the id. There's no
+    default: which models a ChatGPT account may use depends on its plan and changes (loam.chatgpt.models), so an agent
+    saved before OpenCode agents had to name one fails here, saying so."""
     if not model:
         raise ApiError(409, "model_missing", "This OpenCode agent names no model; give it one your ChatGPT account offers"
                                              " (scripts/openai-models.sh lists them)")
+    if provider == "openrouter":
+        return f"openrouter/{model}"
     return model if model.startswith("openai/") else f"openai/{model}"
 
 
@@ -402,10 +415,12 @@ def opencode(definition: dict, prompt: str, skills: list[str] = (), stream: bool
     system_prompt. `mcp_url`: unused, as OpenCode expands {env:LOAM_URL} itself."""
     allowed = _opencode_allowed(definition)
     skill = {"skill": {"*": "deny"} | {name: "allow" for name in skills}} if skills else {}
-    model = opencode_model(definition["model"])
+    openrouter = definition.get("provider") == "openrouter"
+    model = opencode_model(definition["model"], definition.get("provider", ""))
     mcp = _opencode_mcp("{env:LOAM_URL}/mcp")
     config = {"$schema": "https://opencode.ai/config.json", "share": "disabled", "autoupdate": False, "snapshot": False,
-              "lsp": False, "formatter": False, "enabled_providers": ["openai"], "mcp": mcp, "default_agent": "loam",
+              "lsp": False, "formatter": False, "enabled_providers": ["openrouter" if openrouter else "openai"], "mcp": mcp,
+              **({"provider": {"openrouter": {"models": {definition["model"]: {}}}}} if openrouter else {}), "default_agent": "loam",
               "permission": {"*": "deny"},
               "agent": {"loam": {"mode": "primary", "description": definition["description"] or definition["name"], "model": model,
                                   "prompt": "{file:./system-prompt.md}", "permission": {"*": "deny"} | {k: "allow" for k in allowed} | skill}}}
@@ -524,17 +539,16 @@ def _claude_token(keys: Keys, until: datetime) -> dict[str, str]:
     return {name: value}
 
 
-def _anthropic_key(keys: Keys, until: datetime) -> dict[str, str]:
-    """Claude Code on an Anthropic API key (ADR 0071): ANTHROPIC_KEY, connected on Settings → Agents → Providers (or set
-    in Infisical or .env), and never Claude's token beside it."""
+def _api_key(name: str, what: str, keys: Keys, until: datetime) -> dict[str, str]:
+    """An API key (ADR 0071), as the variable its runtime reads: ANTHROPIC_KEY for Claude Code, OPENROUTER_KEY for OpenCode,
+    connected on Settings → Agents → Providers (or set in Infisical or .env), and never a subscription's token beside it."""
     try:
-        value = keys.store.resolve(ANTHROPIC_KEY)
+        value = keys.store.resolve(name)
     except SecretError as exc:
-        raise ApiError(503, "secrets_unavailable", f"loam can't read {ANTHROPIC_KEY} now: {exc}") from None
+        raise ApiError(503, "secrets_unavailable", f"loam can't read {name} now: {exc}") from None
     if not value:
-        raise ApiError(409, "subscription_missing", f"{ANTHROPIC_KEY} isn't in {keys.store.where()}: connect the Anthropic API key"
-                                                    " in Settings → Agents → Providers")
-    return {ANTHROPIC_KEY: value}
+        raise ApiError(409, "subscription_missing", f"{name} isn't in {keys.store.where()}: connect {what} in Settings → Agents → Providers")
+    return {name: value}
 
 
 def _chatgpt_access(keys: Keys, until: datetime) -> dict[str, str]:
@@ -550,8 +564,9 @@ def _codex_auth(keys: Keys, until: datetime) -> dict[str, str]:
 # Each runtime's subscription token, and each API key's (by its provider, loam.providers), as {the variable its runtime
 # reads: value}, for a run that ends by `until`; for a runtime with a `home`, {the file there it reads: value}. Keyed by
 # an agent's `provider or runtime`: a run gets its own provider's credential and no other.
-SUBSCRIPTIONS: dict[str, Callable[[Keys, datetime], dict[str, str]]] = {"claude-code": _claude_token, "codex": _codex_auth,
-                                                                        "opencode": _chatgpt_access, "anthropic": _anthropic_key}
+SUBSCRIPTIONS: dict[str, Callable[[Keys, datetime], dict[str, str]]] = {
+    "claude-code": _claude_token, "codex": _codex_auth, "opencode": _chatgpt_access,
+    "anthropic": partial(_api_key, ANTHROPIC_KEY, "the Anthropic API key"), "openrouter": partial(_api_key, OPENROUTER_KEY, "OpenRouter")}
 
 
 def subscription(kind: str, keys: Keys, until: datetime) -> dict[str, str]:
@@ -717,7 +732,7 @@ def export(definition: dict, base_url: str) -> dict:
         command = f"LOAM_TOKEN=… codex --profile {name}"
     else:
         lines = ["---", f"description: {_yaml(description)}", "mode: primary"]
-        lines += [f"model: {_yaml(opencode_model(definition['model']))}"] if definition["model"] else []
+        lines += [f"model: {_yaml(opencode_model(definition['model'], definition.get('provider', '')))}"] if definition["model"] else []
         lines += ["permission:", '  "*": deny', *(f"  {_yaml(key)}: allow" for key in _opencode_allowed(definition)), "---", ""]
         files = [{"path": f"~/.config/opencode/agents/{name}.md", "action": "save", "content": "\n".join(lines) + "\n" + prompt},
                  {"path": "~/.config/opencode/opencode.json", "action": "merge",

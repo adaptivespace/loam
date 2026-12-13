@@ -133,10 +133,12 @@ def docker():
     return fake
 
 
-@pytest.mark.parametrize(("runtime", "network"), [("claude-code", "loam-runners"), ("opencode", "loam-runners-openai"),
-                                                  ("gpt-9", "no-network-for-this-runtime")])  # an unknown runtime: its create fails
-def test_each_runner_is_on_its_runtimes_network_with_its_run(runtime, network):
-    spec = orch.spec(7, RUN_TOKEN, runtime)
+@pytest.mark.parametrize(("egress", "network"), [("api.anthropic.com", "loam-runners"), ("chatgpt.com", "loam-runners-openai"),
+                                                 ("openrouter.ai", "loam-runners-openrouter"),
+                                                 ("opencode", "no-network-for-this-egress"),  # a runtime isn't a host: its create fails
+                                                 (None, "no-network-for-this-egress")])  # nor does an older loam's answer, without one
+def test_each_runner_is_on_its_providers_network_with_its_run(egress, network):
+    spec = orch.spec(7, RUN_TOKEN, egress)
     assert spec["HostConfig"]["NetworkMode"] == network and spec["Labels"] == {"loam.run": "7"}
     assert spec["Env"] == ["LOAM_URL=http://loam:8484", "LOAM_RUN_ID=7", f"LOAM_RUN_TOKEN={RUN_TOKEN}"]
 
@@ -146,21 +148,27 @@ def run_of(conn, agent_id: int):
 
 
 def test_it_starts_each_due_agents_run_in_its_runner(owner, orchestrator, agent, docker, conn):
+    """Each on its provider's network: OpenCode on ChatGPT and OpenCode on OpenRouter on two (#75)."""
     ada, ben = agent("ada"), agent("ben", runtime="opencode", model="gpt-5.4")
-    for a in (ada, ben):
+    cy = agent("cy", runtime="opencode", provider="openrouter", model="anthropic/claude-haiku-4.5")
+    for a in (ada, ben, cy):
         owner.post(f"{AGENTS}/{a['id']}/run-now")
     o = orch.Orchestrator(orchestrator, docker.client, wait=0)
-    assert [o.start(a) for a in o.due()] == [True, True]
-    assert [(m, u.split("?")[0]) for m, u in docker.calls] == [("POST", f"{orch.DOCKER_URL}/containers/create"), ("POST", f"{orch.DOCKER_URL}/containers/{1:064x}/start"),
-                                                              ("POST", f"{orch.DOCKER_URL}/containers/create"), ("POST", f"{orch.DOCKER_URL}/containers/{2:064x}/start")]
+    found = o.due()
+    assert [(a["name"], a["runtime"], a["egress"]) for a in found] == [
+        ("ada", "claude-code", "api.anthropic.com"), ("ben", "opencode", "chatgpt.com"), ("cy", "opencode", "openrouter.ai")]
+    assert [o.start(a) for a in found] == [True, True, True]
+    assert [(m, u.split("?")[0]) for m, u in docker.calls] == [
+        call for n in (1, 2, 3) for call in (("POST", f"{orch.DOCKER_URL}/containers/create"), ("POST", f"{orch.DOCKER_URL}/containers/{n:064x}/start"))]
     by_name = {name: spec for name, spec in docker.created.values()}
-    for a, network in ((ada, "loam-runners"), (ben, "loam-runners-openai")):
+    for a, egress, network in ((ada, "api.anthropic.com", "loam-runners"), (ben, "chatgpt.com", "loam-runners-openai"),
+                               (cy, "openrouter.ai", "loam-runners-openrouter")):
         run = run_of(conn, a["id"])
         name = f"loam-run-{run['id']}"
         spec = by_name[name]
         assert run["status"] == "running" and run["trigger"] == "manual"
         token = spec["Env"][2].removeprefix("LOAM_RUN_TOKEN=")
-        assert spec == orch.spec(run["id"], token, a["runtime"]) and spec["HostConfig"]["NetworkMode"] == network
+        assert spec == orch.spec(run["id"], token, egress) and spec["HostConfig"]["NetworkMode"] == network
     assert docker.started == list(docker.created)
     assert o.due() == []  # both run: nothing is due
 
@@ -288,7 +296,8 @@ def fake_loam():
         def do_GET(self):
             calls.append(("GET", self.path, self.headers["Authorization"]))
             if sum(c[0] == "GET" for c in calls) == 1:
-                return self.answer(200, {"due": [{"agent_id": 3, "name": "ada", "trigger": "manual", "runtime": "claude-code"}]})
+                return self.answer(200, {"due": [{"agent_id": 3, "name": "ada", "trigger": "manual", "runtime": "claude-code",
+                                                  "egress": "api.anthropic.com"}]})
             done.wait(30)
             self.answer(200, {"due": []})
 
@@ -296,7 +305,8 @@ def fake_loam():
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             calls.append(("POST", self.path, json.loads(body) if body else None))
             if self.path == "/api/v1/agents/3/runs":
-                return self.answer(201, {"run_id": 7, "run_token": RUN_TOKEN, "expires_at": "2026-10-30T12:00:00.000Z", "runtime": "claude-code"})
+                return self.answer(201, {"run_id": 7, "run_token": RUN_TOKEN, "expires_at": "2026-10-30T12:00:00.000Z", "runtime": "claude-code",
+                                         "egress": "api.anthropic.com"})
             self.answer(200, {})
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), loam)

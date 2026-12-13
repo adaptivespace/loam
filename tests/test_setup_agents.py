@@ -137,6 +137,15 @@ def test_an_anthropic_api_key_counts_for_claude_code_too(owner, app, conn, orche
     assert item(owner)["state"] == "done"
 
 
+@pytest.mark.parametrize(("settings", "counts"), [(frozenset({"opencode"}), True), (frozenset({"claude-code"}), False)], indirect=["settings"])
+def test_an_openrouter_key_counts_for_opencode_alone(owner, app, conn, orchestrator, monkeypatch, counts):
+    """#75: OpenCode runs on an OpenRouter key too; a runner without OpenCode can't use one."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    chief(owner)
+    secrets.write(conn, app.state.integrations.secrets.stored, {"OPENROUTER_API_KEY": "sk-or-v1-FAKE-test-only-setup"}, [], None, None)
+    assert item(owner)["state"] == ("done" if counts else None)
+
+
 def test_claudes_token_in_the_environment_counts_and_wins(owner, app, orchestrator, monkeypatch):
     chief(owner)
     monkeypatch.setenv(NAME, OTHER)

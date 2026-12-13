@@ -515,6 +515,31 @@ def test_an_agent_on_an_anthropic_api_key_gets_the_key_and_never_claudes_token(o
     assert bearer(app, run["run_token"]).get(f"{API}/runs/{run['run_id']}/bundle").json()["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_TOKEN}
 
 
+def test_an_agent_on_openrouter_gets_opencode_on_the_key_alone_on_openrouters_network(owner, orchestrator, agent, app, monkeypatch):
+    """#75: an OpenCode agent on OpenRouter gets OPENROUTER_API_KEY alone, never a ChatGPT token (none is held here, and
+    none is asked for), an OpenCode config with only the openrouter provider and its model declared, and the run its
+    network by its host; without a key it fails saying where it's connected."""
+    key = "sk-or-v1-FAKE-test-only-" + "k" * 40
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    scout = agent("scout", runtime="opencode", provider="openrouter", model="acme/brand-new-model")
+    run = start(orchestrator, scout["id"])
+    assert (run["runtime"], run["egress"]) == ("opencode", "openrouter.ai")
+    as_run = bearer(app, run["run_token"])
+    r = as_run.get(f"{API}/runs/{run['run_id']}/bundle")
+    assert (r.status_code, error(r)) == (409, "subscription_missing")
+    assert r.json()["error"]["message"].endswith("connect OpenRouter in Settings → Agents → Providers")
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    b = as_run.get(f"{API}/runs/{run['run_id']}/bundle").json()
+    assert b["secrets"] == {"OPENROUTER_API_KEY": key} and CLAUDE_TOKEN not in json.dumps(b)
+    config = json.loads(b["files"]["opencode.json"])
+    assert config["enabled_providers"] == ["openrouter"] and config["provider"] == {"openrouter": {"models": {"acme/brand-new-model": {}}}}
+    assert config["agent"]["loam"]["model"] == "openrouter/acme/brand-new-model" and b["command"][b["command"].index("--model") + 1] == "openrouter/acme/brand-new-model"
+    assert "baseURL" not in json.dumps(config)  # OpenRouter's address is OpenCode's own: no URL in loam's config
+    on_mac = bundle.export({"name": "scout", "description": "", "soul_md": "", "runtime": "opencode", "provider": "openrouter",
+                            "model": "acme/brand-new-model", "builtin_tools_json": "[]", "can_read": 1}, "https://loam.example.org")
+    assert 'model: "openrouter/acme/brand-new-model"' in on_mac["files"][0]["content"]
+
+
 def test_the_subscription_token_never_reaches_the_run_log(owner, orchestrator, agent, app):
     assistant = agent()
     run = start(orchestrator, assistant["id"])

@@ -197,12 +197,13 @@ build_and_start() { # build_and_start <compose function> [<its args>]...: up -d 
 runners_on() { # this host runs agents: runner-setup.sh is setting them up, or made a container of the runner side (or
   # orchestrator-switch.sh the orchestrator, which needs it). No other script makes one, so a host that never ran it has
   # none, and gets no socket proxy; one that did keeps them through every deploy without a setting to forget. To opt out:
-  # scripts/orchestrator-switch.sh --stop, then docker rm -f loam-docker-proxy loam-egress loam-egress-openai.
+  # scripts/orchestrator-switch.sh --stop, then docker rm -f loam-docker-proxy loam-egress loam-egress-openai
+  # loam-egress-openrouter.
   # Exists, running or not: a proxy that stopped or crashed is started again by the next deploy, never left down.
   # Sets _runners_by to the container it found, for runner_side.
   local c
   [ "$RUNNERS" = 1 ] && return 0
-  for c in loam-docker-proxy loam-egress loam-egress-openai "$ORCHESTRATOR"; do
+  for c in loam-docker-proxy loam-egress loam-egress-openai loam-egress-openrouter "$ORCHESTRATOR"; do
     if container_exists "$c"; then
       _runners_by=$c
       return 0
@@ -785,6 +786,16 @@ runtime_parts() { # runtime_parts <runtime>: sets network, egress (its proxy's c
     codex) network=loam-runners-openai egress=loam-egress-openai provider=chatgpt.com binary=codex ;; # OpenCode's (ADR 0051)
     opencode) network=loam-runners-openai egress=loam-egress-openai provider=chatgpt.com binary=opencode ;;
     *) fail "'$1' is no runtime; the runtimes are ${RUNTIMES// /, }" ;;
+  esac
+}
+
+key_parts() { # key_parts <provider>: as runtime_parts, for an API key's provider whose runs have a network and proxy of
+  # their own, apart from their runtime's subscription's (ADR 0071), and sets runtime to the runtime it runs. One so far:
+  # OpenCode on OpenRouter (loam.orchestrator.NETWORKS keys them all by the host)
+  # shellcheck disable=SC2034 # set for the scripts that call it
+  case $1 in
+    openrouter) runtime=opencode network=loam-runners-openrouter egress=loam-egress-openrouter provider=openrouter.ai binary=opencode ;;
+    *) fail "'$1' is no provider with a runner network of its own; there's openrouter" ;;
   esac
 }
 

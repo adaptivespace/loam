@@ -47,8 +47,11 @@ TOKEN = re.compile(r"(?:loam|titan)orch_[A-Za-z0-9]{32}")  # loam.tokens.SHAPES[
 RUNNER_IMAGE = "loam-agent-runner:local"
 RUNNER_LOAM_URL = "http://loam:8484"  # loam as a runner reaches it, on its runner network
 RUNNER_CPUS = 2  # at most: Docker refuses a limit above the host's CPUs, so a smaller host gets all of its own
-NETWORKS = {"opencode": "loam-runners-openai", "codex": "loam-runners-openai", "claude-code": "loam-runners"}  # Codex shares OpenCode's (ADR 0051)
-NO_NETWORK = "no-network-for-this-runtime"  # an unknown runtime: the create fails, and the run ends failed
+# Each run's network by its `egress`, the one host its provider's runs reach (loam.providers, ADR 0071): the network whose
+# proxy lets that host through (compose.yml, runner/egress-*.hosts; tests/test_runner.py holds them equal). Keyed by the
+# provider, not the runtime: OpenCode runs on ChatGPT or OpenRouter, each on its own network. Codex shares ChatGPT's (ADR 0051).
+NETWORKS = {"api.anthropic.com": "loam-runners", "chatgpt.com": "loam-runners-openai", "openrouter.ai": "loam-runners-openrouter"}
+NO_NETWORK = "no-network-for-this-egress"  # anything else, or none (an older loam's answer): the create fails, and the run ends failed
 LABEL = "loam.run"  # the run id, on its runner container
 FAILED = "loam's orchestrator couldn't create or start the runner container; scripts/runner-check.sh shows why"
 
@@ -60,13 +63,13 @@ def runner_nano_cpus() -> int:
     return min(RUNNER_CPUS, os.process_cpu_count() or 1) * 10**9
 
 
-def spec(run_id: int, run_token: str, runtime: str) -> dict:
+def spec(run_id: int, run_token: str, egress: str | None) -> dict:
     return {
         "Image": RUNNER_IMAGE,
         "Env": [f"LOAM_URL={RUNNER_LOAM_URL}", f"LOAM_RUN_ID={run_id}", f"LOAM_RUN_TOKEN={run_token}"],
         "Labels": {LABEL: str(run_id)},
         "HostConfig": {
-            "NetworkMode": NETWORKS.get(runtime, NO_NETWORK),
+            "NetworkMode": NETWORKS.get(egress, NO_NETWORK),
             "AutoRemove": True,
             "Init": True,
             "ReadonlyRootfs": True,
@@ -181,12 +184,12 @@ class Orchestrator:
                 raise Unavailable(f"the socket proxy can't be reached: {exc!r}") from None
             return True
         log.info("Started run %s of %s (%s) in loam-run-%s on %s", run["run_id"], agent["name"], agent.get("trigger"), run["run_id"],
-                 NETWORKS.get(run["runtime"], NO_NETWORK))
+                 NETWORKS.get(run.get("egress"), NO_NETWORK))
         return True
 
     def runner(self, run: dict) -> None:
         r = self.docker.post("/containers/create", params={"name": f"loam-run-{run['run_id']}"},
-                             json=spec(run["run_id"], run["run_token"], run["runtime"]))
+                             json=spec(run["run_id"], run["run_token"], run.get("egress")))
         if not r.is_success:
             raise RuntimeError(f"creating it answered {r.status_code}: {_said(r)}")
         cid = r.json()["Id"]

@@ -6,7 +6,7 @@
 # (another container has none); its environment has LOAM_HTTPS when $FAKE_HTTPS is set; its com.docker.compose.project is checkout unless
 # container-labels says otherwise, and that project made the networks called loam-… and checkout_…. Every container is
 # on the networks listed in $FAKE_DATA/../networks, or in networks-NAME for container NAME.
-# loam-docker-proxy, loam-egress and loam-egress-openai with a state-NAME of their own ("missing": a host without
+# loam-docker-proxy, loam-egress, loam-egress-openai and loam-egress-openrouter with a state-NAME of their own ("missing": a host without
 # agents) run once a compose up with the profile runners made them. loam-orchestrator exists once compose made it (its
 # state in $FAKE_DATA/../orchestrator, its log in orchestrator.log; "crashing" in its state makes it restart all the
 # time). Its environment, for an exec in it, is what compose gave it: LOAM_ORCHESTRATOR_TOKEN as its last start had it
@@ -328,7 +328,9 @@ case $cmd in
     if [[ " $* " == *" --entrypoint sh loam-agent-runner:local "* ]]; then # runner-check's shell in the runner
       printf '%s\n' "${FAKE_RUNNER_SHELL:-reach loam yes
 reach provider yes
-reach other no
+reach other api.anthropic.com no
+reach other chatgpt.com no
+reach other openrouter.ai no
 reach example.com no
 reach 1.1.1.1 no
 managed no
@@ -383,7 +385,7 @@ done}"
     if [[ " $* " == *" down "* ]]; then # every container gone; their data too with --volumes
       echo missing >"$root/state"
       rm -f "$root/orchestrator"
-      for c in loam-docker-proxy loam-egress loam-egress-openai; do [ ! -e "$root/state-$c" ] || echo missing >"$root/state-$c"; done
+      for c in loam-docker-proxy loam-egress loam-egress-openai loam-egress-openrouter; do [ ! -e "$root/state-$c" ] || echo missing >"$root/state-$c"; done
       if [[ " $* " == *" --volumes "* ]]; then
         find "$FAKE_DATA" -mindepth 1 -delete
         { grep -vx "${project}_loam_data" "$root/volumes" 2>/dev/null || true; } >"$root/volumes.new"
@@ -429,7 +431,7 @@ done}"
       if [ -e "$root/images" ]; then image_id "$image" >"$root/container-image"; fi
     fi
     if [[ " $* " == *" --profile runners "* && " $* " == *" up "* ]]; then # the runner side, made or started
-      for c in loam-docker-proxy loam-egress loam-egress-openai; do [ ! -e "$root/state-$c" ] || echo running >"$root/state-$c"; done
+      for c in loam-docker-proxy loam-egress loam-egress-openai loam-egress-openrouter; do [ ! -e "$root/state-$c" ] || echo running >"$root/state-$c"; done
     fi
     if [[ " $* " == *" --profile orchestrator "* && " $* " == *" up "* ]]; then
       if [ -n "${FAKE_ORCHESTRATOR_TOKEN_SEEN:-}" ]; then printenv LOAM_ORCHESTRATOR_TOKEN >"$FAKE_ORCHESTRATOR_TOKEN_SEEN"; fi
