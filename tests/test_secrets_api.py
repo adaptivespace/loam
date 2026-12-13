@@ -18,9 +18,10 @@ from conftest import BASE
 from test_integrations import CALDAV_USER, INT, CalDavRemote, drive, sync
 from test_runs import AGENTS, API, bearer, orchestrator, start  # noqa: F401  (fixtures)
 from test_secrets import FakeInfisical
-from loam import auth, cli, db, secrets
+from loam import auth, bundle, cli, db, secrets
 
 SECRETS = "/ui/api/secrets"
+CLAUDE = bundle.CLAUDE_TOKEN
 
 
 class Clock:
@@ -172,6 +173,26 @@ def test_one_code_saves_replaces_and_removes_each_audited_by_name(owner, clock, 
     assert "Secret DAV_USER saved in loam's store (ip=testclient)" in caplog.text and "password-" not in caplog.text
 
 
+def test_claudes_token_is_never_saved_here_but_one_saved_before_still_runs_and_can_be_removed(app, owner, clock, conn, monkeypatch):
+    """#71: no field in loam takes the Claude subscription's token; the owner adds it on the host."""
+    monkeypatch.delenv(CLAUDE, raising=False)
+    token = "sk-ant-oat01-FAKE-test-only-not-a-real-token-Q7"
+    code = clock.code(owner.totp_secret)
+    for body in ({CLAUDE: token}, {"CAL_URL": "https://cal.example/feed?token=abc123", CLAUDE: token}):
+        r = change(owner, clock, code, save=body)
+        assert r.status_code == 422 and token not in r.text
+        assert all(w in r.json()["error"]["message"] for w in ("Settings → Agents → Providers → Claude", "install.sh --agents", "scripts/claude-token.sh"))
+    assert names(owner) == [] and secrets._known == set()
+
+    store = app.state.integrations.secrets
+    secrets.write(conn, store.stored, {CLAUDE: token}, [], None, None)  # saved here before #71
+    keys = bundle.Keys(store, conn, app.state.settings)
+    assert bundle.subscription("claude-code", keys, datetime.now(UTC)) == {CLAUDE: token}  # a run still gets it
+    assert change(owner, clock, code, save={CLAUDE: token + "-new"}).status_code == 422  # nor replaced
+    assert change(owner, clock, code, remove=[CLAUDE]).status_code == 200 and names(owner) == []
+    assert [tuple(r) for r in conn.execute("SELECT name, action FROM secret_log")] == [(CLAUDE, "saved"), (CLAUDE, "removed")]
+
+
 def test_the_list_says_what_uses_a_name_and_what_the_environment_overrides(owner, clock, monkeypatch):
     made = owner.post(INT, json={"code": owner.code(), "kind": "ics", "name": "Work calendar", "secret_refs": {"url": "CAL_URL"}})
     assert made.status_code == 201, made.text
@@ -260,8 +281,9 @@ def test_no_value_is_ever_shown_logged_kept_in_clear_or_handed_out(app, settings
     assert call(change(owner, clock, code, save={"DAV_USER": CALDAV_USER, "DAV_PASSWORD": "a-first-value-1"})).status_code == 200
     clock.next_step()
     subscription = "sk-ant-oat01-" + "s" * 40
-    saved = change(owner, clock, save={"DAV_PASSWORD": canary, "CLAUDE_CODE_OAUTH_TOKEN": subscription})
+    saved = change(owner, clock, save={"DAV_PASSWORD": canary})
     assert call(saved).status_code == 200 and secrets.scrub(f"x {canary} y") == "x [redacted] y"
+    secrets.write(conn, app.state.integrations.secrets.stored, {"CLAUDE_CODE_OAUTH_TOKEN": subscription}, [], None, None)  # saved before #71
     call(owner.get(SECRETS))
 
     remote = CalDavRemote(monkeypatch)

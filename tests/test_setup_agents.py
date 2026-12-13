@@ -68,9 +68,9 @@ def chief(owner, name: str = "Chief") -> int:
     return made.json()["id"]
 
 
-def saved(owner, value: str = FAKE) -> None:
-    """Claude's token in loam's store, through Settings → Secrets (POST /secrets), the one route that saves a secret."""
-    assert owner.post(f"{UI}/secrets", json={"code": owner.code(), "save": {NAME: value}}).status_code == 200
+def saved(app, conn, value: str = FAKE) -> None:
+    """Claude's token in loam's store, as Settings → Secrets saved it before #71 (it refuses it now)."""
+    secrets.write(conn, app.state.integrations.secrets.stored, {NAME: value}, [], None, None)
 
 
 def resolved(app) -> dict:
@@ -107,9 +107,9 @@ def test_without_the_runner_agents_are_unavailable_however_the_orchestrator_answ
 # --- done -------------------------------------------------------------------------------------------------------------
 
 
-def test_done_once_a_subscription_is_there_and_a_chief_of_staff_is_picked(owner, conn, orchestrator):
+def test_done_once_a_subscription_is_there_and_a_chief_of_staff_is_picked(owner, app, conn, orchestrator):
     assert item(owner)["state"] is None
-    saved(owner)
+    saved(app, conn)
     assert item(owner)["state"] is None  # a subscription, no chief of staff yet
     agent = chief(owner)
     assert item(owner)["state"] == "done"
@@ -165,9 +165,9 @@ def test_with_infisical_the_checklist_asks_it_nothing_and_the_screen_does(owner,
 # --- the screen's status ------------------------------------------------------------------------------------------
 
 
-def test_the_screen_says_where_claudes_token_is_in_a_runs_order_and_never_its_value(owner, app, settings, orchestrator, monkeypatch):
+def test_the_screen_says_where_claudes_token_is_in_a_runs_order_and_never_its_value(owner, app, conn, settings, orchestrator, monkeypatch):
     assert owner.get(STATUS).json() == {"here": True, "runtimes": ["claude-code"], "claude": None, "chatgpt": None}
-    saved(owner)
+    saved(app, conn)
     r = owner.get(STATUS)
     assert r.json()["claude"] == "loam" and FAKE not in r.text and resolved(app) == {NAME: FAKE}
     monkeypatch.setenv(NAME, OTHER)  # .env wins over loam's store
