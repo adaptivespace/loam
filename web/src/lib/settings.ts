@@ -6,10 +6,11 @@
 // #/settings/secrets (ADR 0061). Backups, loam's own nightly ones, are #/settings/backups. Password,
 // changing yours with your current one and a fresh code, is #/settings/password. Addresses, you on each channel,
 // is #/settings/addresses, and Who can see what, the levels of loam's own data and the #private rules, is
-// #/settings/levels. Timezone is a part of Appearance; the Daily briefing's, the Reader's and the Desk's settings
+// #/settings/levels. Providers, what agents run on (ADR 0071), is #/settings/providers: one page, a card each, its flows in
+// dialogs, so no detail page. Timezone is a part of Appearance; the Daily briefing's, the Reader's and the Desk's settings
 // are on those pages (lib/pagesettings).
 
-export type Section = 'version' | 'appearance' | 'backups' | 'setup' | 'addresses' | 'tags' | 'password' | 'sessions' | 'sources' | 'links' | 'shared' | 'agents' | 'channels' | 'skills' | 'memory' | 'levels' | 'approvals' | 'secrets';
+export type Section = 'version' | 'appearance' | 'backups' | 'setup' | 'addresses' | 'tags' | 'password' | 'sessions' | 'sources' | 'links' | 'shared' | 'providers' | 'agents' | 'channels' | 'skills' | 'memory' | 'levels' | 'approvals' | 'secrets';
 export type AgentTab = 'rights' | 'profile' | 'access' | 'tokens' | 'runs' | 'versions';
 export type SettingsRoute = { section: Section | null; id: number | 'new' | null; tab: AgentTab | null; message?: number; agent?: number; kind?: string };
 
@@ -17,7 +18,7 @@ export const GROUPS: { label: string; items: { id: Section; label: string }[] }[
   { label: 'loam', items: [{ id: 'version', label: 'About' }, { id: 'appearance', label: 'Appearance' }, { id: 'backups', label: 'Backups' }, { id: 'setup', label: 'Setup' }] },
   { label: 'You', items: [{ id: 'addresses', label: 'Addresses' }, { id: 'tags', label: 'Tags' }, { id: 'password', label: 'Password' }, { id: 'sessions', label: 'Sign-in and devices' }] },
   { label: 'Connections', items: [{ id: 'sources', label: 'Sources' }, { id: 'links', label: 'Shared links' }, { id: 'shared', label: 'Shared calendars' }] },
-  { label: 'Agents', items: [{ id: 'agents', label: 'Agents' }, { id: 'channels', label: 'Channels' }, { id: 'skills', label: 'Skills' }, { id: 'memory', label: 'User & Memory' }] },
+  { label: 'Agents', items: [{ id: 'providers', label: 'Providers' }, { id: 'agents', label: 'Agents' }, { id: 'channels', label: 'Channels' }, { id: 'skills', label: 'Skills' }, { id: 'memory', label: 'User & Memory' }] },
   { label: 'Safety', items: [{ id: 'levels', label: 'Who can see what' }, { id: 'approvals', label: 'Approval rules' }, { id: 'secrets', label: 'Secrets' }] },
 ];
 /** The section a desktop's bare #/settings opens on: the first. */

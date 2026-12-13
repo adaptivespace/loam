@@ -11,7 +11,7 @@ test('Settings: grouped nav, old links redirected, an agent’s tabs by keyboard
   await expect(page.getByRole('heading', { name: 'About', level: 1 })).toBeVisible();
   // The menu: five groups, Log out below them.
   for (const [group, links] of [['loam', ['About', 'Appearance', 'Backups', /^Setup/]], ['You', ['Addresses', 'Tags', 'Password', 'Sign-in and devices']],
-    ['Connections', ['Sources', 'Shared links', 'Shared calendars']], ['Agents', ['Agents', 'Channels', 'Skills', 'User & Memory']],
+    ['Connections', ['Sources', 'Shared links', 'Shared calendars']], ['Agents', ['Providers', 'Agents', 'Channels', 'Skills', 'User & Memory']],
     ['Safety', ['Who can see what', /^Approval rules/, 'Secrets']]] as const) {
     await expect(nav.getByRole('list', { name: group }).getByRole('link'), group).toHaveText([...links]);
   }

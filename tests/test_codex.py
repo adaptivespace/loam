@@ -62,7 +62,8 @@ def test_a_login_without_an_account_is_refused_for_codex(held):
     with pytest.raises(ApiError) as refused:
         chatgpt.codex_auth(held.conn, held.fernet, NOW + timedelta(minutes=30), clock=lambda: NOW)
     assert (refused.value.status, refused.value.code) == (409, "subscription_missing") and refused.value.message.endswith(
-        "; install.sh --agents, from a release, or scripts/openai-login.sh, in a checkout, signs in again")
+        "; sign in again on Settings → Agents → Providers, or with install.sh --agents, from a release, or scripts/openai-login.sh,"
+        " in a checkout")
 
 
 # --- the bundle -----------------------------------------------------------------------------------------------

@@ -21,9 +21,13 @@ proactive refresh that fails is logged and the token it has is used. MARGIN keep
 and no refresh can work or leak: the refresh token is empty and the runner's proxy refuses auth.openai.com before TLS.
 The id token is the access token (the plan and account come from its claims), so no other token leaves loam.
 
-`login` is the one-time sign-in (`loam openai-login`, scripts/openai-login.sh): OpenAI's device code flow, so it
-works from a terminal on the server, and the session is loam's own, apart from any OpenCode on your Mac (two holders
-of one login would invalidate each other's refresh tokens).
+The sign-in is OpenAI's device code flow, so the session is loam's own, apart from any OpenCode on your Mac (two
+holders of one login would invalidate each other's refresh tokens): `start` asks for a code, `poll` asks once whether it
+was entered and exchanges it when it was, `finish` keeps the login and audits it (`secret_log`, by name: `saved` or
+`replaced`; `sign_out` writes `removed`). Settings → Agents → Providers runs them one request at a time
+(loam.providers, ADR 0071); `login`, the terminal's (`loam openai-login`, scripts/openai-login.sh), runs them in a loop.
+The login loam held stays until `finish` saves the new one. A refresh OpenAI refuses (the login was signed out or used
+elsewhere) is recorded in the login as `refused_at`, so the Providers page says it needs signing in without asking.
 
 Checked against OpenCode 1.19.3's built-in OpenAI plugin (2026-10-22): the client id, the device flow
 (`/api/accounts/deviceauth/usercode`, `/api/accounts/deviceauth/token`, then `/oauth/token` with the code, its verifier
@@ -64,6 +68,10 @@ VARIABLE = "OPENCODE_AUTH_CONTENT"  # what OpenCode reads its credentials from, 
 MARGIN = timedelta(minutes=10)  # an access token must outlive the run by this much
 SHORT_RETRY = timedelta(hours=1)  # a fresh token too short for a run: no new refresh for this long
 LOGIN_TIMEOUT = 15 * 60  # seconds to enter the device code
+VERIFY_URL = f"{ISSUER}/codex/device"  # where the device code is entered
+# What a refused start needs, in words: OpenAI starts a device sign-in only for an account that allows one
+PREREQUISITE = "in ChatGPT → Settings → Security, turn on device code sign-in for Codex"
+USER_CODE = re.compile(r"[A-Za-z0-9-]{4,32}")  # the code shown to the owner: OpenAI's answer is not trusted
 HTTP_TIMEOUT = 20.0
 CODEX = "https://chatgpt.com/backend-api/codex"  # where OpenCode sends a ChatGPT login's requests, as Codex does
 # staff-engineer: the Codex CLI release loam's list was checked against (2026-10-15, the latest on 2026-10-22). The
@@ -88,6 +96,10 @@ _lock = threading.Lock()  # one refresh at a time: a refresh token works once
 
 class LoginError(Exception):
     """The sign-in didn't complete; the message says why."""
+
+
+class Refused(LoginError):
+    """OpenAI refused to start a device sign-in: device code sign-in is off for the account (PREREQUISITE)."""
 
 
 def _claims(jwt: str | None) -> dict:
@@ -123,34 +135,91 @@ def _client(transport: httpx.BaseTransport | None) -> httpx.Client:
     return httpx.Client(base_url=ISSUER, timeout=HTTP_TIMEOUT, transport=transport, headers={"User-Agent": "loam/1 (+agents)"})
 
 
-def login(conn: sqlite3.Connection, fernet: Fernet, say: Callable[[str], None] = print, transport: httpx.BaseTransport | None = None,
-          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
-    """Sign in with the device code flow and keep the login, replacing any before it. `say` shows the address and the code."""
+def start(transport: httpx.BaseTransport | None = None) -> dict:
+    """A device sign-in started: {device_auth_id, user_code, interval}. `device_auth_id` redeems the code once it's
+    entered, so it never leaves loam; `user_code` is what the owner types at OpenAI. LoginError when OpenAI won't start
+    one (device code sign-in is off for the account), or answers something else."""
     with _client(transport) as client:
         res = client.post("/api/accounts/deviceauth/usercode", json={"client_id": CLIENT_ID})
+    if res.status_code != 200:
+        raise Refused(f"OpenAI refused to start a device sign-in (HTTP {res.status_code}); {PREREQUISITE}, then try again")
+    try:
+        body = res.json()
+        found = {"device_auth_id": body["device_auth_id"], "user_code": body["user_code"],
+                 "interval": min(max(int(body.get("interval") or 5), 1), 60)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise LoginError("OpenAI's answer to a device sign-in wasn't one loam can read") from None
+    if not (isinstance(found["device_auth_id"], str) and isinstance(found["user_code"], str) and USER_CODE.fullmatch(found["user_code"])):
+        raise LoginError("OpenAI's answer to a device sign-in wasn't one loam can read")
+    remember_for(found["device_auth_id"], LOGIN_TIMEOUT)  # with the code, it redeems the sign-in: scrubbed from any log
+    return found
+
+
+def poll(pending: dict, transport: httpx.BaseTransport | None = None) -> dict | None:
+    """One ask whether the code was entered: None while it wasn't (OpenAI answers 403 or 404), else OpenAI's token
+    answer for the code. LoginError when OpenAI ends the sign-in (declined, expired) or won't exchange the code."""
+    with _client(transport) as client:
+        res = client.post("/api/accounts/deviceauth/token", json={"device_auth_id": pending["device_auth_id"], "user_code": pending["user_code"]})
+        if res.status_code in (403, 404):
+            return None
         if res.status_code != 200:
-            raise LoginError(f"OpenAI refused to start a device sign-in (HTTP {res.status_code}); turn on device code sign-in"
-                             " for Codex in ChatGPT's security settings, then try again")
-        start = res.json()
-        interval = max(int(start.get("interval") or 5), 1)
-        say(f"Open {ISSUER}/codex/device in a browser, sign in to ChatGPT and enter the code {start['user_code']}")
-        waited = 0
-        while True:
-            res = client.post("/api/accounts/deviceauth/token", json={"device_auth_id": start["device_auth_id"], "user_code": start["user_code"]})
-            if res.status_code == 200:
-                break
-            if res.status_code not in (403, 404) or waited >= LOGIN_TIMEOUT:
-                raise LoginError("the code wasn't entered in time" if waited >= LOGIN_TIMEOUT else f"OpenAI answered HTTP {res.status_code}")
-            sleep(interval + 3)
-            waited += interval + 3
-        code = res.json()
-        res = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code["authorization_code"],
-                                                "redirect_uri": f"{ISSUER}/deviceauth/callback", "client_id": CLIENT_ID,
-                                                "code_verifier": code["code_verifier"]})
-        if res.status_code != 200:
-            raise LoginError(f"OpenAI didn't exchange the code (HTTP {res.status_code})")
-    with _lock:
-        _save(conn, fernet, _from_tokens(res.json(), None, clock()))
+            raise LoginError(f"OpenAI answered HTTP {res.status_code}")
+        try:
+            code = res.json()
+            remember_for(code["code_verifier"], LOGIN_TIMEOUT)
+            remember_for(code["authorization_code"], LOGIN_TIMEOUT)
+            res = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": code["authorization_code"],
+                                                    "redirect_uri": f"{ISSUER}/deviceauth/callback", "client_id": CLIENT_ID,
+                                                    "code_verifier": code["code_verifier"]})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise LoginError("OpenAI's answer to the entered code wasn't one loam can read") from None
+    if res.status_code != 200:
+        raise LoginError(f"OpenAI didn't exchange the code (HTTP {res.status_code})")
+    try:
+        return res.json()
+    except ValueError:
+        raise LoginError("OpenAI's answer had no access or refresh token") from None
+
+
+def finish(conn: sqlite3.Connection, fernet: Fernet, tokens: dict, now: datetime, ip: str | None = None, session: str | None = None) -> str:
+    """Keep the login from OpenAI's token answer, in place of any before it, audited by name in the same write; then a
+    WARNING by name. Answers what it did: `saved` or `replaced`."""
+    value = _from_tokens(tokens, None, now)
+    with _lock, db.write(conn):
+        action = "replaced" if held(conn) else "saved"
+        _save(conn, fernet, value)
+        # staff-engineer: held_secret has no id (its key is the name), and secret_log.secret_id has no foreign key
+        # (migration 109): 0 says "not stored_secret's". A table of its own for one audited login isn't worth it.
+        redaction._audit(conn, 0, LOGIN, action, ip, session)
+    redaction.log_changes([(LOGIN, action)], ip)
+    return action
+
+
+def sign_out(conn: sqlite3.Connection, ip: str | None = None, session: str | None = None, claim: Callable[[], None] = lambda: None) -> None:
+    """Forget the login loam holds, audited (`removed`) in the write that `claim`s the caller's 6-digit code; then a
+    WARNING by name. LookupError when it holds none, the write and the claim rolled back. OpenAI isn't told: the session
+    there ends when it's signed out of in ChatGPT's security settings."""
+    with _lock, db.write(conn):  # the refresh's lock first, as _valid takes them: never the other way round
+        claim()
+        if conn.execute("DELETE FROM held_secret WHERE name = ?", (LOGIN,)).rowcount == 0:
+            raise LookupError(LOGIN)
+        redaction._audit(conn, 0, LOGIN, "removed", ip, session)
+    redaction.log_changes([(LOGIN, "removed")], ip)
+
+
+def login(conn: sqlite3.Connection, fernet: Fernet, say: Callable[[str], None] = print, transport: httpx.BaseTransport | None = None,
+          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+    """Sign in with the device code flow and keep the login, replacing any before it: the terminal's `start`, then
+    `poll` until the code is entered (or LOGIN_TIMEOUT), then `finish`. `say` shows the address and the code."""
+    pending = start(transport)
+    say(f"Open {VERIFY_URL} in a browser, sign in to ChatGPT and enter the code {pending['user_code']}")
+    waited = 0
+    while (tokens := poll(pending, transport)) is None:
+        if waited >= LOGIN_TIMEOUT:
+            raise LoginError("the code wasn't entered in time")
+        sleep(pending["interval"] + 3)
+        waited += pending["interval"] + 3
+    finish(conn, fernet, tokens, clock())
 
 
 def _remember(value: dict) -> None:
@@ -174,8 +243,21 @@ def held(conn: sqlite3.Connection) -> str | None:
     return row["modified_at"] if row else None
 
 
-# What signs loam in, for the messages that say so: a quick install's command first, then a checkout's script
-SIGN_IN = "install.sh --agents, from a release, or scripts/openai-login.sh, in a checkout, signs in"
+def state(conn: sqlite3.Connection, fernet: Fernet) -> str | None:
+    """The login loam holds, read with no network call: None without one, `unreadable` when this key can't read it
+    (LOAM_TOTP_KEY replaced since), `refused` once OpenAI refused to refresh it (`refused_at`), else `held`."""
+    try:
+        current = _stored(conn, fernet)
+    except ApiError:
+        return "unreadable"
+    return None if current is None else "refused" if current.get("refused_at") else "held"
+
+
+# Where loam is signed in, for the messages that say so: the browser first, then the host's (a quick install's command, a
+# checkout's script)
+SIGN_IN = "Settings → Agents → Providers signs in, as do install.sh --agents, from a release, and scripts/openai-login.sh, in a checkout"
+SIGN_IN_AGAIN = ("sign in again on Settings → Agents → Providers, or with install.sh --agents, from a release, or"
+                 " scripts/openai-login.sh, in a checkout")
 
 
 def _stored(conn: sqlite3.Connection, fernet: Fernet) -> dict | None:
@@ -185,7 +267,7 @@ def _stored(conn: sqlite3.Connection, fernet: Fernet) -> dict | None:
     try:
         value = json.loads(fernet.decrypt(row["value_enc"].encode()))
     except (InvalidToken, ValueError):  # LOAM_TOTP_KEY was replaced since, or the row was damaged
-        raise ApiError(409, "subscription_missing", f"loam can't read the ChatGPT login it holds; {SIGN_IN} again") from None
+        raise ApiError(409, "subscription_missing", f"loam can't read the ChatGPT login it holds; {SIGN_IN_AGAIN}") from None
     return value
 
 
@@ -202,11 +284,24 @@ def _valid(conn: sqlite3.Connection, fernet: Fernet, until: datetime, transport:
         if current["expires"] < needed:
             if clock() - datetime.fromisoformat(current["refreshed_at"]) < SHORT_RETRY:
                 raise _too_short()  # refreshed moments ago and still too short: don't spend a refresh per bundle
-            current = _refresh(current, transport, clock())
+            try:
+                current = _refresh(current, transport, clock())
+            except ApiError as exc:
+                if exc.code == "subscription_expired":  # refused: kept, so GET /providers says so without asking OpenAI
+                    _save(conn, fernet, current | {"refused_at": clock().isoformat()})
+                raise
             _save(conn, fernet, current)  # at once: the refresh token it replaced works no more
             if current["expires"] < needed:  # OpenAI's tokens got shorter than a run: OpenCode would fail half-way
                 raise _too_short()
     return current
+
+
+def _refused(conn: sqlite3.Connection, fernet: Fernet, refused: dict, now: datetime) -> None:
+    """OpenAI refused the login `refused`: kept as `refused_at`, so GET /providers says it needs a sign-in, unless another
+    login (a refresh, a new sign-in) replaced it meanwhile. A refresh that works, or a new sign-in, clears it."""
+    with _lock:
+        if (current := _stored(conn, fernet)) is not None and current["access"] == refused["access"]:
+            _save(conn, fernet, current | {"refused_at": now.isoformat()})
 
 
 def access(conn: sqlite3.Connection, fernet: Fernet, until: datetime, transport: httpx.BaseTransport | None = None,
@@ -229,14 +324,14 @@ def codex_auth(conn: sqlite3.Connection, fernet: Fernet, until: datetime, transp
     route its requests."""
     current = _valid(conn, fernet, until, transport, clock)
     if not current.get("account_id"):
-        raise ApiError(409, "subscription_missing", f"The ChatGPT login loam holds names no account, which Codex needs; {SIGN_IN} again")
+        raise ApiError(409, "subscription_missing", f"The ChatGPT login loam holds names no account, which Codex needs; {SIGN_IN_AGAIN}")
     tokens = {"id_token": current["access"], "access_token": current["access"], "refresh_token": "", "account_id": current["account_id"]}
     return {CODEX_AUTH: json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": tokens,
                                     "last_refresh": current["refreshed_at"]})}
 
 
 def _expired() -> ApiError:
-    return ApiError(409, "subscription_expired", f"The ChatGPT login stopped working (signed out, or used elsewhere); {SIGN_IN} again")
+    return ApiError(409, "subscription_expired", f"The ChatGPT login stopped working (signed out, or used elsewhere); {SIGN_IN_AGAIN}")
 
 
 def _too_short() -> ApiError:
@@ -273,7 +368,8 @@ def models(conn: sqlite3.Connection, fernet: Fernet, transport: httpx.BaseTransp
             res = client.get(f"{CODEX}/models", params={"client_version": CODEX_VERSION}, headers=headers)
     except httpx.HTTPError as exc:
         raise ApiError(503, "subscription_unavailable", f"loam couldn't reach {CODEX} to list the models: {type(exc).__name__}") from None
-    if res.status_code == 401:
+    if res.status_code == 401:  # its access token refused: kept as a refusal, as _valid keeps a refused refresh
+        _refused(conn, fernet, current, clock())
         raise _expired()
     if res.status_code != 200:
         raise ApiError(503, "subscription_unavailable", f"{CODEX} answered HTTP {res.status_code} listing the models")
