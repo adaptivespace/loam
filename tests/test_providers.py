@@ -28,7 +28,7 @@ from test_mcp import bearer
 from test_opencode import a_login
 from test_secrets import FakeInfisical
 from test_secrets_api import infisical
-from loam import auth, chatgpt, cli, db, providers, secrets
+from loam import agents, auth, chatgpt, cli, db, providers, secrets, secrets_api
 from loam.config import Settings
 
 UI = "/ui/api"
@@ -61,7 +61,7 @@ def clean(monkeypatch):
     monkeypatch.setattr(secrets, "_known", set())
     monkeypatch.setattr(secrets, "_transient", {})
     monkeypatch.setattr(providers, "_pending", {})
-    monkeypatch.setattr(providers, "_refused", set())
+    monkeypatch.setattr(providers, "_refused", {})
 
 
 class Clock:
@@ -181,8 +181,11 @@ def test_infisical_out_of_reach_leaves_every_other_card_and_isnt_asked_without_c
     checked now."""
     signed_in(owner, clock, openai)
     down = FakeInfisical({CLAUDE: FAKE_CLAUDE}, down=True)
+    tried = []
+    down.transport = httpx.MockTransport(lambda r: tried.append(r.url.path) or down(r))
     infisical(app, settings, down)
     r = owner.get(PROVIDERS)
+    assert len(tried) == 1  # once a request: the key's card doesn't wait out Infisical's timeout again
     assert r.status_code == 200, r.text
     cards = {c["kind"]: c for c in r.json()["providers"]}
     assert cards["chatgpt"]["state"] == "connected"
@@ -516,6 +519,7 @@ def connected(owner, key: str = KEY) -> dict:
 def test_connecting_a_key_checks_the_body_the_lockout_where_it_is_anthropic_then_the_code_and_saves_once_audited(
         owner, app, conn, anthropic, monkeypatch, caplog):
     for key, words in (("sk-a", "too short"), ("sk-ant-oat01-FAKE-test-only-a-subscription-token", "That’s a Claude subscription token"),
+                       ("sk-ant-admin01-FAKE-test-only-an-admin-key", "That’s an Admin API key, which manages your Anthropic organization"),
                        ("sk-or-v1-FAKE-test-only-an-openrouter-key", "That’s an OpenRouter key")):
         r = owner.post(CONNECT, json={"key": key, "code": owner.code()})
         assert error(r) == (422, "invalid") and words in r.json()["error"]["message"] and key not in r.text
@@ -549,6 +553,31 @@ def test_connecting_a_key_checks_the_body_the_lockout_where_it_is_anthropic_then
     assert [a[1] for a in audits(conn)] == ["saved", "replaced"]
 
 
+def test_a_key_anthropic_wants_a_workspace_for_is_refused_in_words_uncounted_and_checks_are_bounded(owner, conn, anthropic, monkeypatch):
+    """A key scoped to the organization: Anthropic answers 400 without a workspace named, which loam never names. Said
+    as such, not "try again", and not a guess against the lockouts; on a saved key, the card reads Failing. At most two
+    checks run at once (secrets_api._CHECKS): a third is 429 busy, and Anthropic isn't asked."""
+    anthropic.status = 400
+    r = owner.post(CONNECT, json={"key": KEY})
+    assert error(r) == (400, "provider_refused") and "key scoped to one workspace" in r.json()["error"]["message"]
+    assert r.json()["error"]["message"].endswith("Nothing was saved.") and KEY not in r.text
+    assert conn.execute("SELECT count(*) FROM login_attempt WHERE success = 0").fetchone()[0] == 0
+    anthropic.status = None
+    connected(owner)
+    anthropic.status = 400
+    r = owner.post(f"{PROVIDERS}/anthropic/test")
+    assert error(r) == (409, "provider_refused") and "key scoped to one workspace" in r.json()["error"]["message"]
+    assert card(owner, "anthropic")["state"] == "failing"
+    anthropic.status = None
+    asked = len(anthropic.asked)
+    monkeypatch.setattr(secrets_api, "_CHECKS", threading.BoundedSemaphore(1))
+    secrets_api._CHECKS.acquire()  # a check already running
+    assert error(owner.post(f"{PROVIDERS}/anthropic/test")) == (429, "busy")
+    assert error(owner.post(CONNECT, json={"key": KEY})) == (429, "busy") and len(anthropic.asked) == asked
+    secrets_api._CHECKS.release()
+    assert owner.post(f"{PROVIDERS}/anthropic/test").status_code == 200 and card(owner, "anthropic")["state"] == "connected"
+
+
 def test_connect_is_refused_while_locked_and_says_so_when_anthropic_cant_be_reached(owner, app, conn, anthropic):
     for _ in range(auth.IP_LOCK_AFTER):
         with conn:
@@ -575,7 +604,10 @@ def test_check_now_and_the_model_list_ask_anthropic_with_the_key_and_a_refusal_r
     r = owner.post(f"{PROVIDERS}/anthropic/test")
     assert error(r) == (409, "provider_refused") and KEY not in r.text and card(owner, "anthropic")["state"] == "failing"
     assert error(owner.get(f"{PROVIDERS}/anthropic/models")) == (409, "provider_refused")
-    anthropic.valid = {KEY}
+    replaced = "sk-ant-api03-FAKE-test-only-saved-in-secrets"  # Settings → Secrets saves the name too (the owner's decision)
+    assert owner.post(f"{UI}/secrets", json={"code": owner.code(), "save": {ANTHROPIC: replaced}}).status_code == 200
+    assert card(owner, "anthropic")["state"] == "connected"  # another key since the refusal: the refusal was the old one's
+    anthropic.valid = {KEY, replaced}
     assert owner.get(f"{PROVIDERS}/anthropic/models").status_code == 200 and card(owner, "anthropic")["state"] == "connected"
     anthropic.status = 529
     assert error(owner.post(f"{PROVIDERS}/anthropic/test")) == (503, "provider_unavailable")
@@ -625,6 +657,13 @@ def test_an_agent_runs_on_a_provider_from_the_registry_that_runs_its_runtime_ver
     agent = bearer(app, mint("assistant", "read", "write")["token"])
     assert agent.patch(f"/api/v1/agents/{agent_id}", json={"provider": "anthropic"}).status_code == 403  # owner only
     assert owner.get(f"{UI}/agents/{agent_id}").json()["provider"] == ""
+
+
+def test_runner_checks_agent_is_put_back_on_its_runtimes_subscription(owner, conn):
+    """scripts/runner-check.sh checks the runner on the subscription: a check agent someone moved to the key goes back."""
+    agent, _ = cli.runner_check_agent(conn)
+    assert agents.update(conn, agent["id"], {"provider": "anthropic"})["provider"] == "anthropic"
+    assert cli.runner_check_agent(conn)[0]["provider"] == ""
 
 
 def test_no_anthropic_key_is_ever_answered_logged_or_kept_in_clear(owner, app, settings, conn, anthropic, monkeypatch, tmp_path):

@@ -63,8 +63,10 @@
     {#each STEPS as s, i (s)}<li class:done={i < +done} class:now={i === +done} aria-current={i === +done ? 'step' : undefined}>{s}</li>{/each}
   </ol>
   {#if !done}
-    <p>Billed per use at Anthropic, not your Claude subscription. Agents on it run in Claude Code. Set a spend limit for the key in the
-      Anthropic Console: it’s the cap on what they spend.</p>
+    <p>Billed per use at Anthropic, not your Claude subscription. Agents on it run in Claude Code. Anthropic caps spending per
+      workspace, not per key: make the key in a workspace you keep for loam, and set that workspace’s monthly spend limit in the
+      Claude Console, under <a href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener noreferrer">Spend limits<Icon name="out" size={13} /></a>.
+      It’s the cap on what they spend.</p>
     <p><a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Make a key at console.anthropic.com<Icon name="out" size={13} /></a></p>
     {#if replacing}<p class="hint">Agents on it switch to the new key at their next run. This replaces loam’s copy; to revoke the old key, delete it at console.anthropic.com.</p>{/if}
     <form onsubmit={save}>
@@ -83,7 +85,8 @@
   {:else}
     <h3 tabindex="-1" bind:this={heading}>Connected</h3>
     <p role="status">Anthropic accepted the key. loam keeps it, encrypted.</p>
-    <p>Pick it on an agent’s Profile, under Runs on. No spend limit in the Anthropic Console yet? Set one there.</p>
+    <p>Pick it on an agent’s Profile, under Runs on. No monthly spend limit on its workspace yet? Set one in the Claude Console, under
+      <a href="https://platform.claude.com/spending/spend-limits" target="_blank" rel="noopener noreferrer">Spend limits<Icon name="out" size={13} /></a>.</p>
     <div class="row end"><button type="button" class="btn primary" onclick={close}>Done</button></div>
   {/if}
 </dialog>

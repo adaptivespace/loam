@@ -398,7 +398,7 @@ CHECK_AGENT = {"name": "runner-check", "description": "Runs only when scripts/ru
                           " tool. Then call loam's `me` tool. Then use your skill loam-check, and do what it says. Reply"
                           " with only the code word written in that file, a space, and the `id` that `me` answered, as in"
                           " `loam-abc123 7`, and what the skill adds. Do nothing else.",
-               "runtime": "claude-code", "model": "haiku", "can_read": 1, "can_write": 0, "can_calendar": 0,
+               "runtime": "claude-code", "provider": "", "model": "haiku", "can_read": 1, "can_write": 0, "can_calendar": 0,
                "builtin_tools_json": '["bash", "read"]', "max_runs_per_day": agents.RUNS_PER_DAY}
 # OpenCode's and Codex's have no model of their own: scripts/runner-check.sh gives each one your ChatGPT account offers
 # (loam openai-models). Codex has no Read tool: it reads files with its shell (ADR 0051), so its soul says that.

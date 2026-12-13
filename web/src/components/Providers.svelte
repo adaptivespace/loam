@@ -79,6 +79,7 @@
 
   /** Add a provider: each one, those added already said so. */
   export async function choose() {
+    if (!data) return void toast(loadError || 'Still loading the providers: try again in a moment.', { tone: 'error' });
     choosing = true;
     await tick();
     chooser?.showModal();
@@ -195,7 +196,7 @@
         {#if said}<p class="notice {TONE[p.state] === 'failed' ? 'danger' : 'warn'}">{said}</p>{/if}
         {#if p.not_built}<p class="notice warn">{p.not_built}</p>{/if}
         {#if p.add === 'api_key' && detailed(p)}
-          <p class="notice">Set a spend limit for the key in the Anthropic Console: it’s the cap on what your agents spend on it.</p>
+          <p class="notice">The monthly spend limit of the key’s workspace, in the Claude Console under Spend limits, is the cap on what your agents spend on it. Anthropic has no limit per key.</p>
         {/if}
         {#if p.kind === 'chatgpt'}
           <p class="notice">Agents with Shell on ChatGPT can read your ChatGPT conversation history: give Shell only to agents you’d trust with it.
@@ -218,7 +219,7 @@
               {/if}
               {#if p.add === 'api_key'}
                 <dt>Billed</dt><dd>Per use, at Anthropic</dd>
-                <dt>Spend cap</dt><dd>Your spend limit in the Anthropic Console</dd>
+                <dt>Spend cap</dt><dd>Its workspace’s monthly spend limit, in the Claude Console</dd>
               {/if}
               <dt>Its runs reach</dt><dd>{p.egress} only</dd>
               <dt>Runs in</dt><dd>{runtimeNames(p)}</dd>
@@ -293,7 +294,7 @@
       {/each}
     </ul>
     <details class="how"><summary>Which should I pick?</summary>
-      <p>Already pay for Claude or ChatGPT? Use that: runs count against your plan’s limits and cost nothing extra. No subscription, or want a model neither offers? Use an API key, and give it a spend limit at the service.</p></details>
+      <p>Already pay for Claude or ChatGPT? Use that: runs count against your plan’s limits and cost nothing extra. No subscription, or want a model neither offers? Use an API key, and cap its spending at the service.</p></details>
     <div class="row"><button type="button" class="btn quiet" onclick={() => chosen()}>Cancel</button></div>
   </dialog>
 {/if}

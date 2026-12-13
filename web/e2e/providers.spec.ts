@@ -111,7 +111,15 @@ test.describe('desktop, Runs on', () => {
   test('an Anthropic API key added, refused then saved with the code; an agent runs on it, picked on its Profile; removed', async ({ page, fresh }) => {
     const { secret } = await firstRun(page, fresh.token);
     const code = authenticator(secret);
+    // The cards not read: Add a provider says why rather than doing nothing
+    const providers = (url: URL) => url.pathname === '/ui/api/providers';
+    await page.route(providers, (route) => route.fulfill({ status: 503, json: { error: { code: 'secrets_unavailable', message: 'loam can’t read its store now.' } } }));
     await page.goto('/#/settings/providers');
+    await page.getByRole('button', { name: 'Add a provider' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'loam can’t read its store now.' }).last()).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    await page.unroute(providers);
+    await page.reload();
     await expect(card(page, 'Anthropic API key')).toContainText('Not connected');
     await page.getByRole('button', { name: 'Add a provider' }).click();
     await expect(dialog(page).getByRole('heading', { name: 'Add a provider' })).toBeVisible();
@@ -119,7 +127,8 @@ test.describe('desktop, Runs on', () => {
     await audit(page);
     await dialog(page).getByRole('button', { name: /^Anthropic API key/ }).click();
     await expect(dialog(page).getByRole('heading', { name: 'Connect an Anthropic API key' })).toBeVisible();
-    await expect(dialog(page)).toContainText('Set a spend limit for the key in the Anthropic Console');
+    await expect(dialog(page)).toContainText('make the key in a workspace you keep for loam, and set that workspace’s monthly spend limit in the Claude Console');
+    await expect(dialog(page).getByRole('link', { name: 'Spend limits' })).toHaveAttribute('href', 'https://platform.claude.com/spending/spend-limits');
     const key = dialog(page).getByLabel('Your Anthropic API key');
     await expect(key).toHaveAttribute('type', 'password');
     await expect(key).toHaveAttribute('autocomplete', 'new-password');
@@ -146,7 +155,7 @@ test.describe('desktop, Runs on', () => {
     await expect(dialog(page).getByRole('heading', { name: 'Connected' })).toBeFocused();
     await dialog(page).getByRole('button', { name: 'Done' }).click();
     await expect(card(page, 'Anthropic API key')).toContainText('API key, billed per use · runs in Claude Code · used by no agent yet');
-    await expect(card(page, 'Anthropic API key')).toContainText('Set a spend limit for the key in the Anthropic Console');
+    await expect(card(page, 'Anthropic API key')).toContainText('The monthly spend limit of the key’s workspace, in the Claude Console under Spend limits');
     await card(page, 'Anthropic API key').getByRole('button', { name: 'Details: Anthropic API key' }).click();
     await card(page, 'Anthropic API key').getByRole('button', { name: 'Check now' }).click();
     await expect(card(page, 'Anthropic API key').getByRole('status')).toHaveText('Works: Anthropic lists 3 Claude models for the key. Checked just now.');

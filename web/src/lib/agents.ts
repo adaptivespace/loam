@@ -116,7 +116,7 @@ export const RUNS_ON: { kind: string; label: string; provider: string; runtimes:
   { kind: 'claude', label: 'Claude subscription', provider: '', runtimes: ['claude-code'],
     reach: 'On your Claude subscription, within its limits, in Claude Code. Its runs reach api.anthropic.com only.' },
   { kind: 'anthropic', label: 'Anthropic API key', provider: 'anthropic', runtimes: ['claude-code'],
-    reach: 'On your Anthropic API key, billed per use, in Claude Code. Its runs reach api.anthropic.com only. Your spend limit in the Anthropic Console is the cap on what the key spends.' },
+    reach: 'On your Anthropic API key, billed per use, in Claude Code. Its runs reach api.anthropic.com only. The monthly spend limit of the key’s workspace, in the Claude Console, is the cap on what it spends.' },
 ];
 /** The kind of provider an agent runs on: its `provider`, or its runtime's subscription. */
 export const runsOn = (f: { provider?: string; runtime: Runtime }) => RUNS_ON.find((o) => o.kind === f.provider)?.kind ?? (onChatGPT(f.runtime) ? 'chatgpt' : 'claude');

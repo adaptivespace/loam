@@ -22,13 +22,16 @@ computer loam runs on, and checks again. Nor does loam call Anthropic with it, s
 
 **An Anthropic API key is pasted here** (#74), kept in ADR 0061's store as ANTHROPIC_API_KEY, where Infisical and `.env`
 win over it. Connect checks, cheapest first so a mistake doesn't use up the code: the body (422: its length, and a
-prefix that's clearly another credential's, such as a Claude subscription token), the lockout (429), the name set
-elsewhere (409, or 503 while Infisical can't say), then the key tried from loam's server against api.anthropic.com
-(the host fixed in code, never typed, so the check can't be pointed anywhere new; only the answer's status and its
-models' ids are read, its body never answered or logged; a refusal counts against the lockouts, so a browser left
-logged in can't test keys for free), then the fresh 6-digit code, and one write that claims the code's step, saves
-and audits. Check now and the agent page's model list ask Anthropic the same with the key a run would get; a refusal
-there makes the card Failing until a check works, remembered in this process only. Remove takes the code too.
+prefix that's clearly another credential's, such as a Claude subscription token or an Admin API key), the lockout
+(429), the name set elsewhere (409, or 503 while Infisical can't say), then the key tried from loam's server against
+api.anthropic.com (the host fixed in code, never typed, so the check can't be pointed anywhere new; only the answer's
+status and its models' ids are read, its body never answered or logged; two checks at most at once; a key refused
+counts against the lockouts, so a browser left logged in can't test keys for free, but not a 400, Anthropic asking for
+a key scoped to one workspace), then the fresh 6-digit code, and one write that claims the code's step, saves and
+audits. Check now and the agent page's model list ask Anthropic the same with the key a run would get; a refusal there
+makes the card Failing until a check works or another key is saved, remembered in this process only. Remove takes the
+code too. Anthropic caps spending per workspace, not per key: the page says to keep loam's key in a workspace of its own
+and to set that workspace's monthly spend limit.
 """
 
 import json
@@ -120,21 +123,28 @@ def claude_where(conn: sqlite3.Connection, store: secrets.SecretStore) -> str | 
 # --- GET /providers -------------------------------------------------------------------------------------------------
 
 
-def _elsewhere(store: secrets.SecretStore, p: Provider, built: frozenset[str] | None) -> dict | None:
+def _elsewhere(store: secrets.SecretStore, p: Provider, built: frozenset[str] | None, down: set[str]) -> dict | None:
     """The card of `p`'s credential set in the environment or Infisical, which a run finds first; None when it isn't.
     Infisical is asked only while the runner may have a runtime of it (as Setup's screen asks); while it can't be reached,
-    the card says so (`unavailable`) and no other card waits on it: revoking ChatGPT never does."""
+    the card says so (`unavailable`) and no other card waits on it: revoking ChatGPT never does. `down`, the request's
+    own: once Infisical didn't answer, the next card doesn't wait for it again."""
+    if os.environ.get(p.credential):
+        return {"state": "elsewhere", "where": "elsewhere"}
+    if built is not None and not built & set(p.runtimes):
+        return None
     try:
-        if os.environ.get(p.credential) or ((built is None or bool(built & set(p.runtimes))) and store.elsewhere(p.credential)):
+        if not down and store.elsewhere(p.credential):
             return {"state": "elsewhere", "where": "elsewhere"}
     except secrets.Unavailable:
+        down.add("infisical")
+    if down:
         what = "your Claude token" if p is CLAUDE else f"your {p.label}"
         return {"state": "unavailable", "message": f"loam can’t reach Infisical to see whether it has {what}. Try again later."}
     return None
 
 
-def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime, built: frozenset[str] | None) -> dict:
-    if found := _elsewhere(store, CLAUDE, built):
+def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime, built: frozenset[str] | None, down: set[str]) -> dict:
+    if found := _elsewhere(store, CLAUDE, built, down):
         return found
     kept = _kept(conn, store)
     if kept is None:
@@ -146,16 +156,18 @@ def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime,
     return {"state": state, "where": "loam", "saved_at": saved_at, "expires_around": _iso(expires)}
 
 
-_refused: set[str] = set()  # the API keys' kinds whose provider refused the key at the last check: Failing, until one works
+# An API key's kind whose provider refused it at the last check, with when loam's copy then was saved: Failing until a
+# check works, or another key is saved, however (here, Settings → Secrets).
+_refused: dict[str, str | None] = {}
 
 
-def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider, built: frozenset[str] | None) -> dict:
-    if found := _elsewhere(store, p, built):
+def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider, built: frozenset[str] | None, down: set[str]) -> dict:
+    if found := _elsewhere(store, p, built, down):
         return found
     kept = _kept(conn, store, p.credential)
     if kept is None:
         return {"state": "not_connected"}
-    state = "unreadable" if not kept[1] else "failing" if p.kind in _refused else "connected"
+    state = "unreadable" if not kept[1] else "failing" if p.kind in _refused and _refused[p.kind] == kept[0] else "connected"
     return {"state": state, "where": "loam", "saved_at": kept[0]}
 
 
@@ -177,9 +189,10 @@ def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
     now = request.app.state.integrations.now()
     live = conn.execute("SELECT id, name, runtime, provider, builtin_tools_json FROM agent WHERE deleted_at IS NULL"
                         " ORDER BY name COLLATE NOCASE, id").fetchall()
-    out = []
+    out, down = [], set()
     for p in PROVIDERS.values():
-        found = _chatgpt(conn, request) if p is CHATGPT else _claude(conn, store, now, built) if p is CLAUDE else _keyed(conn, store, p, built)
+        found = (_chatgpt(conn, request) if p is CHATGPT else _claude(conn, store, now, built, down) if p is CLAUDE
+                 else _keyed(conn, store, p, built, down))
         runnable = None if built is None else bool(built & set(p.runtimes))
         out.append({"kind": p.kind, "label": p.label, "where": None, "saved_at": None, "expires_around": None, "message": None, **found,
                     "runtimes": list(p.runtimes), "egress": p.egress, "add": p.add, "runnable": runnable,
@@ -345,7 +358,7 @@ def check_provider(kind: str, request: Request, conn: Conn) -> dict:
     if kind == CLAUDE.kind:
         raise ApiError(409, "not_testable", "loam doesn’t check your Claude token with Anthropic itself: an agent’s next run shows it works.")
     if kind in KEYED:
-        listed = _key_models(KEYED[kind], request)
+        listed = _key_models(KEYED[kind], request, conn)
         return {"ok": True, "detail": f"Works: Anthropic lists {len(listed)} Claude model{'s' * (len(listed) != 1)} for the key."}
     if kind != CHATGPT.kind:
         raise ApiError(404, "not_found", f"No provider {kind!r}")
@@ -378,7 +391,7 @@ def provider_models(kind: str, request: Request, conn: Conn, runtime: Literal["c
                        " empty for Claude Code’s default.")
     if kind not in KEYED:
         raise ApiError(404, "not_found", f"No provider {kind!r}")
-    return {"models": _key_models(KEYED[kind], request)}
+    return {"models": _key_models(KEYED[kind], request, conn)}
 
 
 # --- An API key: an Anthropic one, pasted here (#74) -----------------------------------------------------------------
@@ -388,10 +401,14 @@ ANTHROPIC_VERSION = "2023-06-01"  # the Messages API's version header, which eve
 # A clearly wrong credential, refused before anything else, in words, never echoed.
 WRONG = {"anthropic": (("sk-ant-oat", "That’s a Claude subscription token, from claude setup-token, not an API key. loam doesn’t "
                                       "take it here: see Claude, on this page. Nothing was saved."),
+                       ("sk-ant-admin", "That’s an Admin API key, which manages your Anthropic organization: never one for agents. "
+                                        "Make an API key scoped to one workspace, the one you keep for loam. Nothing was saved."),
                        ("sk-or-", "That’s an OpenRouter key, not an Anthropic one. Nothing was saved."))}
 KEY_REFUSED = ("Anthropic didn’t accept that key. Check you copied all of it, and that it hasn’t been deleted at "
                "console.anthropic.com. Nothing was saved.")
 KEY_DEAD = "Anthropic doesn’t accept the key loam has any more: replace it, or check it wasn’t deleted at console.anthropic.com."
+WORKSPACE = ("Anthropic didn’t take that key as it is (400): a key scoped to the organization needs a workspace named, which "
+             "loam doesn’t do. Make a key scoped to one workspace, the one you keep for loam, and use that.")
 SAVING = "Saving a key your agents run on needs the 6-digit code your authenticator app shows now."
 REMOVING_KEY = "Removing a key your agents run on stops them, so it needs the 6-digit code your authenticator app shows now."
 
@@ -407,11 +424,22 @@ def _key_kind(kind: str) -> Provider:
     return KEYED[kind]
 
 
-def _listed(key: str, transport: httpx.BaseTransport | None) -> list[str] | None:
-    """The Claude models Anthropic lists for `key`, newest first, or None when it refuses the key (401, 403). Only the
-    answer's status and its models' ids are read: its body is never answered or logged. 503 provider_unavailable when
-    Anthropic can't be reached or answers anything else."""
+class _Refused(Exception):
+    """Anthropic refused the key: `workspace` when it answered 400, as it does a key scoped to the organization without a
+    workspace named (loam names none), rather than a key it doesn't take at all (401, 403)."""
+
+    def __init__(self, workspace: bool):
+        self.workspace = workspace
+
+
+def _listed(key: str, transport: httpx.BaseTransport | None) -> list[str]:
+    """The Claude models Anthropic lists for `key`, newest first; _Refused when it refuses the key. Only the answer's status
+    and its models' ids are read: its body is never answered or logged. 429 busy while two checks run already (connections'
+    own bound, secrets_api._CHECKS: each may wait out its timeout); 503 provider_unavailable when Anthropic can't be reached
+    or answers anything else."""
     unavailable = "loam couldn’t reach Anthropic just now. Check the computer loam runs on is online, then try again."
+    if not secrets_api._CHECKS.acquire(blocking=False):
+        raise ApiError(429, "busy", "loam is checking other connections right now. Try again in a minute")
     try:
         # staff-engineer: one page of 1,000 models, Anthropic's most; it lists a few dozen.
         with httpx.Client(base_url=ANTHROPIC_API, timeout=secrets.HTTP_TIMEOUT, transport=transport, headers={"User-Agent": "loam/1 (+agents)"}) as client:
@@ -419,8 +447,10 @@ def _listed(key: str, transport: httpx.BaseTransport | None) -> list[str] | None
     except httpx.HTTPError as exc:
         log.info("Anthropic not reached: %s", type(exc).__name__)
         raise ApiError(503, "provider_unavailable", unavailable) from None
-    if r.status_code in (401, 403):
-        return None
+    finally:
+        secrets_api._CHECKS.release()
+    if r.status_code in (400, 401, 403):
+        raise _Refused(workspace=r.status_code == 400)
     try:
         ids = [m["id"] for m in r.json()["data"]] if r.status_code == 200 else None
     except (ValueError, KeyError, TypeError):
@@ -431,28 +461,30 @@ def _listed(key: str, transport: httpx.BaseTransport | None) -> list[str] | None
     return [i for i in ids if isinstance(i, str) and i.startswith("claude-")]
 
 
-def _key_models(p: Provider, request: Request) -> list[str]:
+def _key_models(p: Provider, request: Request, conn: sqlite3.Connection) -> list[str]:
     """`_listed` with the key a run would get (Infisical, the environment, then loam's store): the card is Failing while
-    Anthropic refuses it (409 provider_refused), connected again once it doesn't."""
+    Anthropic refuses it (409 provider_refused), connected again once it doesn't or another key is saved."""
     try:
         key = request.app.state.integrations.secrets.resolve(p.credential)
     except secrets.SecretError as exc:
         raise ApiError(503, "secrets_unavailable", f"loam can't read {p.credential} now: {exc}") from None
     if not key:
         raise ApiError(409, "subscription_missing", f"loam has no {p.label}: connect one in Settings → Agents → Providers.")
-    listed = _listed(key, request.app.state.integrations.transport)
-    if listed is None:
-        _refused.add(p.kind)
-        raise ApiError(409, "provider_refused", KEY_DEAD)
-    _refused.discard(p.kind)
+    try:
+        listed = _listed(key, request.app.state.integrations.transport)
+    except _Refused as refused:
+        kept = _kept(conn, request.app.state.integrations.secrets, p.credential)
+        _refused[p.kind] = kept[0] if kept else None
+        raise ApiError(409, "provider_refused", WORKSPACE if refused.workspace else KEY_DEAD) from None
+    _refused.pop(p.kind, None)
     return listed
 
 
 @owner_router.post("/providers/{kind}/connect")
 def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request, conn: Conn) -> dict:
     """Connect or replace an API key, as the module says: the body (422), the lockout (429), the name set elsewhere (409,
-    503), the key tried with its provider (400 provider_refused, counted against the lockouts; 503 provider_unavailable),
-    the code (400), then one write. Answers the card."""
+    503), the key tried with its provider (400 provider_refused, counted against the lockouts unless it's Anthropic asking
+    for a workspace; 429 busy; 503 provider_unavailable), the code (400), then one write. Answers the card."""
     p = _key_kind(kind)
     key = body.key.get_secret_value().strip()
     if why := secrets_api._unkept(key):
@@ -463,9 +495,12 @@ def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request,
     auth.refuse_if_locked(conn, request)
     secrets_api._refuse_elsewhere(store, [p.credential])
     secrets.remember_for(key, secrets_api.CHECKING_S)  # while it's checked: whatever that logs is scrubbed of it
-    if _listed(key, request.app.state.integrations.transport) is None:
-        auth.count_failure(conn, request)  # so a browser left logged in can't try keys for free
-        raise ApiError(400, "provider_refused", KEY_REFUSED)
+    try:
+        _listed(key, request.app.state.integrations.transport)
+    except _Refused as refused:
+        if not refused.workspace:  # a key Anthropic doesn't take: a browser left logged in can't try keys for free
+            auth.count_failure(conn, request)
+        raise ApiError(400, "provider_refused", f"{WORKSPACE} Nothing was saved." if refused.workspace else KEY_REFUSED) from None
     step = auth.code_if_needed(conn, request, body.code, True, f"Connecting the {p.label}", SAVING)
     ip = auth.client_ip(request)
     with db.write(conn):
@@ -473,7 +508,7 @@ def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request,
         secrets.remember(key)  # the change accepted: scrubbed for good, as POST /secrets does
         done = secrets.write(conn, store.stored, {p.credential: key}, [], ip, session["id_hash"][:16])
     secrets.log_changes(done, ip)  # committed: only now does the log say it happened
-    _refused.discard(kind)
+    _refused.pop(kind, None)
     return next(c for c in listing(conn, request) if c["kind"] == kind)
 
 
@@ -496,5 +531,5 @@ def remove_key(kind: str, body: Code, session: auth.Session, request: Request, c
     except LookupError:  # removed meanwhile: rolled back, the code with it
         raise gone from None
     secrets.log_changes(done, ip)
-    _refused.discard(kind)
+    _refused.pop(kind, None)
     return Response(status_code=204)
