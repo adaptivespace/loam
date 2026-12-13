@@ -91,7 +91,7 @@ test.describe('on a desktop', () => {
     await page.goto('/#/settings');
     const nav = page.getByRole('navigation', { name: 'Settings' });
     const groups = { loam: ['About', 'Appearance', 'Backups', /^Setup/], You: ['Addresses', 'Tags', 'Password', 'Sign-in and devices'],
-      Connections: ['Sources', 'Shared links', 'Shared calendars'], Agents: ['Agents', 'Channels', 'Skills', 'User & Memory'],
+      Connections: ['Sources', 'Shared links', 'Shared calendars'], Agents: ['Providers', 'Agents', 'Channels', 'Skills', 'User & Memory'],
       Safety: ['Who can see what', /^Approval rules/, 'Secrets'] };
     await expect(nav.locator('.label')).toHaveText(Object.keys(groups));
     for (const [name, links] of Object.entries(groups)) await expect(nav.getByRole('list', { name }).getByRole('link')).toHaveText(links);

@@ -278,7 +278,7 @@ Run it again, in the folder you downloaded `install.sh` to, with the runtimes th
 ```bash
 bash install.sh --agents claude-code
 ```
-It asks only in a terminal. Run without one (piped into bash, say), it connects nothing, and says the command to run in one. Settings → Setup → Agents then reads set up, and says whether loam has your subscription.
+It asks only in a terminal. Run without one (piped into bash, say), it connects nothing, and says the command to run in one. Settings → Setup → Agents then reads set up, and says whether loam has your subscription. Your ChatGPT subscription can also be connected from a browser, in **Settings → Agents → Providers**; your Claude token only on the computer loam runs on ([ADR 0071](adr/0071-providers-what-agents-run-on-connected-from-settings.md)).
 
 In a checkout, to switch agent runs on, once, in this order ([OPERATIONS.md H](OPERATIONS.md#h-agent-runs) has each step's details). With a **Claude** subscription:
 ```bash
@@ -297,7 +297,7 @@ scripts/orchestrator-switch.sh
 scripts/runner-check.sh --runtime opencode
 ```
 1. `orchestrator-token.sh` makes the orchestrator's token (H1).
-2. `claude-token.sh` stores your Claude token, which `claude setup-token` prints (H2). Once the orchestrator runs, Settings → Setup → Agents says whether loam has it, and picks your chief of staff. `openai-login.sh` signs loam in to ChatGPT instead (H9), for OpenCode or Codex. With both subscriptions, run both, and set up the runtimes you want: `scripts/runner-setup.sh --runtimes claude-code,opencode`, say.
+2. `claude-token.sh` stores your Claude token, which `claude setup-token` prints (H2). Once the orchestrator runs, Settings → Setup → Agents says whether loam has it, and picks your chief of staff. `openai-login.sh` signs loam in to ChatGPT instead (H9), for OpenCode or Codex; Settings → Agents → Providers does too, from a browser. With both subscriptions, run both, and set up the runtimes you want: `scripts/runner-setup.sh --runtimes claude-code,opencode`, say.
 3. `runner-setup.sh` builds the runner image with the runtimes `--runtimes` names (`claude-code`, `opencode`, `codex`, or several, separated by commas), and starts the two egress proxies and the Docker socket proxy (H4). Run it again with every runtime you want to add one later; without `--runtimes` it keeps the ones the runner has. loam refuses to run an agent whose runtime the runner doesn't have: Settings → Agents marks it, and Run now says the command that adds it.
 4. `orchestrator-switch.sh` starts the orchestrator (H14).
 5. `runner-check.sh` runs a harmless test agent end to end and checks the runner's network is shut (H7); with `--runtime opencode` or `--runtime codex`, an OpenCode or Codex one (H10).

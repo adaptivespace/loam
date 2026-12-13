@@ -8,7 +8,7 @@ describe('Settings routes', () => {
       ['loam', ['version About', 'appearance Appearance', 'backups Backups', 'setup Setup']],
       ['You', ['addresses Addresses', 'tags Tags', 'password Password', 'sessions Sign-in and devices']],
       ['Connections', ['sources Sources', 'links Shared links', 'shared Shared calendars']],
-      ['Agents', ['agents Agents', 'channels Channels', 'skills Skills', 'memory User & Memory']],
+      ['Agents', ['providers Providers', 'agents Agents', 'channels Channels', 'skills Skills', 'memory User & Memory']],
       ['Safety', ['levels Who can see what', 'approvals Approval rules', 'secrets Secrets']],
     ]);
     expect(FIRST).toBe('version'); // a desktop's #/settings opens on About

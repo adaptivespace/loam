@@ -3,12 +3,10 @@ lock stored, encrypted, before anything is handed out, a run getting only an acc
 offers), the OpenCode bundle (config, permissions, command), the runtime in what the orchestrator sees, and the model check. The runner's side is in tests/test_runner.py,
 the scripts' in tests/test_scripts.py."""
 
-import base64
 import json
 import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -16,17 +14,13 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from conftest import BASE
+from fake_openai import Codex, OpenAI, codex_model, jwt  # noqa: F401  (test_codex's too)
 from loam import auth, bundle, chatgpt, cli, db, secrets
 from loam.http import ApiError
 
 AGENTS, API = "/ui/api/agents", "/api/v1"
 NOW = datetime(2026, 10, 22, 8, 0, tzinfo=UTC)
 HOUR = 3600 * 1000
-
-
-def jwt(claims: dict) -> str:
-    part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
-    return f"e30.{part}.sig"
 
 
 class Held:
@@ -46,43 +40,6 @@ class Held:
 
     def access(self, until: datetime, transport, now: datetime = NOW) -> dict:
         return json.loads(chatgpt.access(self.conn, self.fernet, until, transport, clock=lambda: now)[chatgpt.VARIABLE])["openai"]
-
-
-class OpenAI:
-    """auth.openai.com: device codes, the code exchange and refreshes. Each refresh token works once, as OpenAI's do."""
-
-    def __init__(self):
-        self.valid = {"refresh-1"}
-        self.calls: list[tuple[str, dict]] = []
-        self.pending = 1  # the device token answers 403 this many times before the code is entered
-        self.n = 1
-        self.transport = httpx.MockTransport(self.handle)
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content) if request.headers.get("content-type") == "application/json" else \
-            {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-        self.calls.append((request.url.path, body))
-        if request.url.path == "/api/accounts/deviceauth/usercode":
-            return httpx.Response(200, json={"device_auth_id": "dev-1", "user_code": "ABCD-1234", "interval": "1"})
-        if request.url.path == "/api/accounts/deviceauth/token":
-            if self.pending:
-                self.pending -= 1
-                return httpx.Response(403, json={"error": "authorization_pending"})
-            return httpx.Response(200, json={"authorization_code": "code-1", "code_verifier": "verifier-1"})
-        if request.url.path == "/oauth/token" and body["grant_type"] == "authorization_code":
-            return self.tokens()
-        if request.url.path == "/oauth/token" and body["grant_type"] == "refresh_token":
-            if body["refresh_token"] not in self.valid:
-                return httpx.Response(401, json={"error": "invalid_grant"})
-            self.valid.discard(body["refresh_token"])
-            return self.tokens()
-        return httpx.Response(404)
-
-    def tokens(self) -> httpx.Response:
-        self.n += 1
-        self.valid.add(f"refresh-{self.n}")
-        return httpx.Response(200, json={"access_token": f"access-{self.n}", "refresh_token": f"refresh-{self.n}", "expires_in": 864000,
-                                         "id_token": jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9"}})})
 
 
 def a_login(expires_in: timedelta = timedelta(days=5), **changes) -> dict:
@@ -209,27 +166,6 @@ def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one_and_short_token
 
 
 # --- the models the account offers -----------------------------------------------------------------------------
-
-
-def codex_model(slug: str, priority: int, visibility: str = "list") -> dict:  # the fields loam reads, among Codex's many
-    return {"slug": slug, "display_name": slug.upper(), "visibility": visibility, "supported_in_api": True, "priority": priority}
-
-
-class Codex(OpenAI):
-    """auth.openai.com as above, and chatgpt.com/backend-api/codex/models as Codex CLI's model picker reads it."""
-
-    def __init__(self, answer: httpx.Response | None = None):
-        super().__init__()
-        self.answer = answer or httpx.Response(200, json={"models": [
-            codex_model("gpt-6-luna", 4), codex_model("codex-auto-review", 43, "hide"), codex_model("gpt-6.1-sol", 1),
-            codex_model("gpt 6; rm -rf /", 2), codex_model("gpt-6-sol", 3)]})
-        self.asked: list[httpx.Request] = []
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        if request.url.host != "chatgpt.com":
-            return super().handle(request)
-        self.asked.append(request)
-        return self.answer
 
 
 def test_the_models_are_the_ones_codex_lists_for_the_account_its_default_first(held):

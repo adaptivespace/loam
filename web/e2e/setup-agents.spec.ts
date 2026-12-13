@@ -1,8 +1,8 @@
 // Settings → Setup's "Agents". Without agents set up on this computer it says what they add and links to
 // the install guide, with no button, and isn't counted as left. Once the runner is built (LOAM_RUNNER_RUNTIMES) and the
-// orchestrator answers (its token used for GET /runs/due, as its long poll does), Do it now opens a screen that says
-// whether your subscription is connected, and which script on loam's computer connects it (no token is typed in here:
-// the owner, 2026-11-28), and picks your chief of staff. Each on a fresh server whose first run skipped both steps
+// orchestrator answers (its token used for GET /runs/due, as its long poll does), Do it now opens a screen with
+// Settings → Agents → Providers' own cards (ADR 0071: Claude's token is never typed in here; providers.spec.ts signs
+// ChatGPT in), and picks your chief of staff. Each on a fresh server whose first run skipped both steps
 // (loam.ts firstRun), on a desktop with the keyboard and on a 360px phone by touch. Nothing runs an agent: no model is
 // ever asked.
 import type { Page } from '@playwright/test';
@@ -61,7 +61,7 @@ test.describe('desktop', () => {
     await expect(heading).toHaveText('Agents');
 
     // The token loam's environment has: said connected, with no field for one
-    await expect(page.getByText('Connected. Your Claude token is set on the computer loam runs on.')).toBeVisible();
+    await expect(page.getByRole('region', { name: /^Claude/ })).toContainText('Set on the computer loam runs on');
     await expect(page.locator('input[type="password"]')).toHaveCount(0);
     const picker = page.getByRole('combobox', { name: 'Chief of staff', exact: true });
     await expect(picker).toBeFocused();
@@ -91,7 +91,7 @@ test.describe('phone', () => {
     freshEnv: { LOAM_RUNNER_RUNTIMES: 'claude-code opencode', CLAUDE_CODE_OAUTH_TOKEN: '' },
   });
 
-  test('360px: not set up here, then which scripts connect each subscription, no agent to pick yet, skipped', async ({ page, fresh }) => {
+  test('360px: not set up here, then each subscription’s card and its next step, no agent to pick yet, skipped', async ({ page, fresh }) => {
     await firstRun(page, fresh.token);
     await page.goto('/#/settings/setup');
     const heading = page.getByRole('heading', { level: 1 });
@@ -104,13 +104,11 @@ test.describe('phone', () => {
     await page.reload();
     await page.getByRole('button', { name: 'Do it now: Agents' }).tap();
     await expect(heading).toHaveText('Agents');
-    // A quick install's command, with the runtimes the runner has, and a checkout's script
-    await expect(page.getByText('Your Claude subscription isn’t connected yet. On the computer loam runs on, run bash install.sh --agents'
-      + ' claude-code,opencode where you downloaded install.sh (with --dir FOLDER if you installed loam elsewhere), answer claude, and paste the token claude setup-token prints. In a'
-      + ' checkout, scripts/claude-token.sh asks for it.', { exact: false })).toBeVisible();
-    await expect(page.getByText('Your ChatGPT subscription isn’t connected yet. On the computer loam runs on, run bash install.sh --agents'
-      + ' claude-code,opencode where you downloaded install.sh (with --dir FOLDER if you installed loam elsewhere), and answer chatgpt: loam signs in. In a checkout,'
-      + ' scripts/openai-login.sh does.', { exact: false })).toBeVisible();
+    // Providers' cards, each with its one next step: Claude's is the command on the host (its dialog, providers.spec.ts)
+    await expect(page.getByRole('region', { name: /^Claude/ })).toContainText('Not connected');
+    await expect(page.getByRole('button', { name: 'Set it up: Claude' })).toBeVisible();
+    await expect(page.getByRole('region', { name: /^ChatGPT/ })).toContainText('Not connected');
+    await expect(page.getByRole('button', { name: 'Connect: ChatGPT' })).toBeVisible();
     await expect(page.getByText('You have no agents yet. Make one in Settings → Agents, then pick it here or there.')).toBeVisible();
     await expect(page.locator('input[type="password"]')).toHaveCount(0);
     await fits(page);

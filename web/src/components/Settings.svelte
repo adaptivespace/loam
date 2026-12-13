@@ -30,9 +30,11 @@
   import Outbox from './Outbox.svelte';
   import Password from './Password.svelte';
   import PinnedTags from './PinnedTags.svelte';
+  import Providers from './Providers.svelte';
   import RecoveryCodes from './RecoveryCodes.svelte';
   import Secrets from './Secrets.svelte';
   import Sessions from './Sessions.svelte';
+  import SettingsHead from './SettingsHead.svelte';
   import SharedCalendar from './SharedCalendar.svelte';
   import SharedCalendars from './SharedCalendars.svelte';
   import SharedLinks from './SharedLinks.svelte';
@@ -125,6 +127,11 @@
         {:else if section === 'sources'}<Integrations /><Targets />
         {:else if section === 'links'}<SharedLinks />
         {:else if section === 'shared'}<SharedCalendars />
+        {:else if section === 'providers'}
+          <section aria-labelledby="providers-h">
+            <SettingsHead id="providers-h" title="Providers" lead="What your agents run on: your Claude or ChatGPT subscription. An agent runs on its runtime’s: Claude Code on Claude, Codex and OpenCode on ChatGPT." />
+            <Providers />
+          </section>
         {:else if section === 'agents'}<Agents />
         {:else if section === 'channels'}<Accounts />
         {:else if section === 'skills'}<Skills />
