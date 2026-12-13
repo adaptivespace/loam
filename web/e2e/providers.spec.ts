@@ -1,7 +1,7 @@
 // Settings → Agents → Providers (ADR 0071): a card per provider, first in the Agents group. ChatGPT signs in from the
 // browser: the setting OpenAI needs first, the 6-digit code once the server asks for it, then the code to type at OpenAI
 // with its countdown, the page going on by itself once it's typed (e2e's OpenAI: tests/fake_openai.py, its code "typed"
-// by POST /e2e/openai/entered). A reload resumes it; Remove asks for the code too. Claude's card guides the command on
+// by POST /e2e/openai/entered). A reload opens it again by itself; Remove asks for the code too. Claude's card guides the command on
 // the computer loam runs on, with no field for its token. An Anthropic API key is added from Add a provider, checked by
 // loam with Anthropic (e2e's: tests/fake_anthropic.py) before the code, and an agent's Profile picks it under Runs on
 // (#74). On a desktop by keyboard and on a 360px phone by touch, each on a fresh server (fresh.ts) whose runner has
@@ -38,9 +38,10 @@ test.describe('desktop', () => {
     await card(page, 'Claude').getByRole('button', { name: 'Set it up: Claude' }).focus();
     await page.keyboard.press('Enter');
     await expect(dialog(page).getByRole('heading', { name: 'Set up your Claude subscription' })).toBeVisible();
-    await expect(dialog(page).getByRole('textbox', { name: 'Command that makes a token' })).toHaveValue('claude setup-token');
-    await expect(dialog(page).getByRole('textbox', { name: 'Command that gives loam the token' })).toHaveValue('bash install.sh --agents claude-code,opencode');
-    await expect(dialog(page).locator('input:not([readonly])')).toHaveCount(0);
+    await expect(dialog(page).locator('code').filter({ hasText: /^claude setup-token$/ })).toBeVisible();
+    await expect(dialog(page).locator('code').filter({ hasText: /^bash install\.sh --agents claude-code,opencode$/ })).toBeVisible();
+    await expect(dialog(page).getByRole('button', { name: 'Copy the command that makes a token' })).toBeVisible();
+    await expect(dialog(page).locator('input, textarea, select, [contenteditable]')).toHaveCount(0); // no field, ever
     await expect(dialog(page)).toContainText('Anthropic’s terms don’t let apps like loam take your Claude sign-in');
     await dialog(page).getByRole('button', { name: 'Check again' }).click();
     await expect(dialog(page).getByRole('status')).toHaveText('loam doesn’t find a Claude token yet. It looked on the computer it runs on, then in its own store.');
@@ -70,10 +71,10 @@ test.describe('desktop', () => {
     await expect(dialog(page).getByText('Waiting for you at OpenAI.')).toHaveRole('status');
     await audit(page);
 
-    // A reload loses the dialog, not the sign-in: Connect shows the same code again, and asks for no code
+    // A reload doesn't lose the sign-in: its dialog opens again by itself, with the same code, and asks for no code
     await page.reload();
-    await card(page, 'ChatGPT').getByRole('button', { name: 'Connect: ChatGPT' }).click();
     await expect(dialog(page).getByLabel('Your one-time code')).toHaveText('ABCD-1234');
+    await expect(dialog(page).getByLabel('The 6-digit code your authenticator shows now')).toHaveCount(0);
 
     // Typed at OpenAI: the page goes on by itself
     expect((await page.request.post('/e2e/openai/entered')).status()).toBe(204);

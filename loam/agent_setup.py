@@ -28,9 +28,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 
 from loam import agents, chatgpt, providers, secrets
-from loam.bundle import CLAUDE_TOKEN
 from loam.config import Settings
 from loam.http import get_db
+from loam.secrets import CLAUDE_TOKEN
 
 # staff-engineer: the orchestrator's last use is touched at most once a minute (tokens.TOUCH_EVERY); it asks again within
 # a long poll (orchestrator.WAIT), a call's timeout (TIMEOUT) and its longest backoff (BACKOFF_MAX) while loam is down.
@@ -85,7 +85,7 @@ def status(conn: sqlite3.Connection, request: Request) -> dict:
     built = store.settings.runner_runtimes or frozenset()
     is_here = here(conn, store.settings)
     return {"here": is_here, "runtimes": sorted(built),
-            "claude": providers.where(conn, store) if is_here and "claude-code" in built else None,
+            "claude": providers.claude_where(conn, store) if is_here and "claude-code" in built else None,
             "chatgpt": chatgpt.held(conn) is not None if built & CHATGPT else None}
 
 

@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 import secrets as random
+import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,15 +26,17 @@ from fake_openai import Codex, OpenAI
 from test_destination_gate import error
 from test_mcp import bearer
 from test_opencode import a_login
-from loam import auth, bundle, chatgpt, cli, db, providers, secrets
+from test_secrets import FakeInfisical
+from test_secrets_api import infisical
+from loam import auth, chatgpt, cli, db, providers, secrets
 from loam.config import Settings
 
 UI = "/ui/api"
 PROVIDERS = f"{UI}/providers"
 SIGN_IN = f"{PROVIDERS}/chatgpt/sign-in"
 POLL = f"{SIGN_IN}/poll"
-CLAUDE = bundle.CLAUDE_TOKEN
-ANTHROPIC = "ANTHROPIC_API_KEY"
+CLAUDE = secrets.CLAUDE_TOKEN
+ANTHROPIC = secrets.ANTHROPIC_KEY
 CONNECT = f"{PROVIDERS}/anthropic/connect"
 FAKE_CLAUDE = "sk-ant-oat01-FAKE-test-only-not-a-real-token-P4"  # the shape claude setup-token prints; no real token is this
 
@@ -163,12 +166,36 @@ def test_claudes_token_is_said_where_a_run_finds_it_with_about_when_it_expires_n
     assert datetime.fromisoformat(claude["expires_around"]) == expires
     clock.now = expires - timedelta(days=29)  # a month before: the card says make a new one
     assert card(owner, "claude")["state"] == "expiring"
+    clock.now = expires  # past it: likely expired, not "expiring" around a date gone by
+    assert card(owner, "claude")["state"] == "expired"
     monkeypatch.setenv(CLAUDE, "sk-ant-oat01-FAKE-test-only-in-the-environment")  # .env wins over loam's store
     claude = card(owner, "claude")
     assert (claude["state"], claude["where"], claude["saved_at"], claude["expires_around"]) == ("elsewhere", "elsewhere", None, None)
     monkeypatch.delenv(CLAUDE)
     app.state.integrations.secrets = secrets.SecretStore(store.settings, stored=secrets.Stored(store.settings.db_path, Fernet.generate_key().decode()))
     assert card(owner, "claude")["state"] == "unreadable"  # LOAM_TOTP_KEY replaced since
+
+
+def test_infisical_out_of_reach_leaves_every_other_card_and_isnt_asked_without_claude_code(owner, app, settings, clock, openai):
+    """Revoking a ChatGPT login never waits on Infisical: only Claude's card and the Anthropic key's (#74) say they can't be
+    checked now."""
+    signed_in(owner, clock, openai)
+    down = FakeInfisical({CLAUDE: FAKE_CLAUDE}, down=True)
+    infisical(app, settings, down)
+    r = owner.get(PROVIDERS)
+    assert r.status_code == 200, r.text
+    cards = {c["kind"]: c for c in r.json()["providers"]}
+    assert cards["chatgpt"]["state"] == "connected"
+    assert (cards["claude"]["state"], cards["claude"]["message"]) == (
+        "unavailable", "loam can’t reach Infisical to see whether it has your Claude token. Try again later.")
+    assert (cards["anthropic"]["state"], cards["anthropic"]["message"]) == (
+        "unavailable", "loam can’t reach Infisical to see whether it has your Anthropic API key. Try again later.")
+    assert owner.request("DELETE", f"{PROVIDERS}/chatgpt", json={"code": owner.code()}).status_code == 204
+    without = FakeInfisical({CLAUDE: FAKE_CLAUDE}, down=True)  # a runner without Claude Code: Infisical isn't asked at all
+    infisical(app, dataclasses.replace(settings, runner_runtimes=frozenset({"opencode"})), without)
+    assert card(owner, "claude")["state"] == card(owner, "anthropic")["state"] == "not_connected" and without.logins == 0 and without.reads == []
+    infisical(app, settings, FakeInfisical({CLAUDE: FAKE_CLAUDE}))
+    assert card(owner, "claude")["state"] == "elsewhere"
 
 
 def test_no_route_takes_claudes_token_and_check_now_asks_anthropic_nothing(owner):
@@ -278,6 +305,31 @@ def test_openai_ending_the_sign_in_says_so_and_saves_nothing(owner, app, conn, c
     assert conn.execute("SELECT count(*) FROM held_secret").fetchone()[0] == 0 and error(owner.post(POLL)) == (404, "not_found")
 
 
+def test_two_polls_at_once_make_one_call_to_openai_and_the_other_waits(owner, app, clock, openai):
+    """Two tabs of one session: while one poll asks OpenAI, the other answers `waiting` and asks nothing."""
+    openai.pending = 0
+    assert owner.post(SIGN_IN, json={"code": owner.code()}).status_code == 201
+    clock.on(1)
+    asking, release = threading.Event(), threading.Event()
+
+    def slow(request):
+        if request.url.path.endswith("/deviceauth/token"):
+            asking.set()
+            release.wait(10)
+        return openai.handle(request)
+
+    app.state.integrations.transport = httpx.MockTransport(slow)
+    first = []
+    tab = threading.Thread(target=lambda: first.append(owner.post(POLL).json()))
+    tab.start()
+    assert asking.wait(10)
+    clock.on(5)  # past the interval: only the poll in flight holds the second back
+    assert owner.post(POLL).json()["state"] == "waiting"
+    release.set()
+    tab.join(10)
+    assert first == [{"state": "connected"}] and deviceauth(openai) == 1
+
+
 def test_a_sign_in_is_its_sessions_alone(app, owner, clock, openai):
     """A sign-in waiting for its code redeems into loam's login: no other session can see, poll or cancel it."""
     other = second_session(app, owner)
@@ -288,6 +340,22 @@ def test_a_sign_in_is_its_sessions_alone(app, owner, clock, openai):
     assert error(other.post(POLL)) == (404, "not_found") and deviceauth(openai) == 0
     assert other.delete(SIGN_IN).status_code == 204
     assert owner.post(POLL).json() == {"state": "connected"}
+
+
+def test_openai_out_of_reach_or_unreadable_on_start_says_so_and_leaves_the_code(owner, app, conn, clock, openai):
+    code = owner.code()
+
+    def unreachable(request):
+        raise httpx.ConnectError("no route to auth.openai.com")
+
+    app.state.integrations.transport = httpx.MockTransport(unreachable)
+    r = owner.post(SIGN_IN, json={"code": code})
+    assert error(r) == (503, "provider_unavailable") and "couldn’t reach OpenAI" in r.json()["error"]["message"]
+    app.state.integrations.transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"user_code": "<b>hi</b>"}))
+    r = owner.post(SIGN_IN, json={"code": code})
+    assert error(r) == (502, "provider_unreadable") and "device code sign-in" not in r.json()["error"]["message"]
+    app.state.integrations.transport = openai.transport
+    assert owner.post(SIGN_IN, json={"code": code}).status_code == 201  # neither used the code up
 
 
 def test_the_gate_checks_the_body_then_the_lockout_then_the_code(owner, conn, clock, openai):
@@ -326,6 +394,9 @@ def test_check_now_asks_the_account_and_a_refused_refresh_reads_as_needs_sign_in
     assert card(owner, "chatgpt")["state"] == "needs_sign_in" and len(openai.calls) == asked  # read without asking OpenAI
     signed_in(owner, clock, openai)
     assert card(owner, "chatgpt")["state"] == "connected"
+    openai.answer = httpx.Response(401, json={"detail": "token revoked"})  # Codex refuses a fresh access token
+    assert error(owner.post(f"{PROVIDERS}/chatgpt/test")) == (409, "subscription_expired")
+    assert card(owner, "chatgpt")["state"] == "needs_sign_in"  # the card agrees with Check now
 
 
 def test_a_login_loams_key_cant_read_is_said_so(owner, settings, conn):
@@ -348,6 +419,21 @@ def test_signing_out_takes_the_code_is_audited_and_allowed_while_agents_run_on_i
     assert conn.execute("SELECT count(*) FROM held_secret").fetchone()[0] == 0 and card(owner, "chatgpt")["state"] == "not_connected"
     assert [a[:2] for a in audits(conn)] == [("chatgpt_login", "saved"), ("chatgpt_login", "removed")]
     assert error(owner.request("DELETE", f"{PROVIDERS}/chatgpt", json={"code": owner.code()})) == (404, "not_found")
+
+
+def test_a_removal_that_finds_the_login_gone_in_its_write_leaves_the_code(owner, settings, conn, clock, openai, monkeypatch):
+    signed_in(owner, clock, openai)
+    with conn:
+        conn.execute("DELETE FROM held_secret")  # signed out meanwhile, after the route looked
+    held = chatgpt.held
+    monkeypatch.setattr(chatgpt, "held", lambda conn: "2026-12-13T09:00:00+00:00")
+    code, last = owner.code(), conn.execute("SELECT totp_last_counter FROM owner").fetchone()[0]
+    assert error(owner.request("DELETE", f"{PROVIDERS}/chatgpt", json={"code": code})) == (404, "not_found")
+    assert conn.execute("SELECT totp_last_counter FROM owner").fetchone()[0] == last  # the claim rolled back with it
+    assert [a[1] for a in audits(conn)] == ["saved"]
+    monkeypatch.setattr(chatgpt, "held", held)  # not undo(): that would take auth's clock back from owner.code() too
+    chatgpt._save(conn, auth.fernet(settings), a_login())
+    assert owner.request("DELETE", f"{PROVIDERS}/chatgpt", json={"code": code}).status_code == 204
 
 
 # --- the no-leak sweep (ADR 0061), over these routes -----------------------------------------------------------------

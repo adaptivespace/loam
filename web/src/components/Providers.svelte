@@ -63,7 +63,14 @@
       loadError = failed(err);
     }
   }
-  onMount(load);
+  // A sign-in this session started and a reload interrupted: once the cards are read, its dialog opens again and goes on
+  // by itself (ChatGPTSignIn resumes it), so a code typed at OpenAI meanwhile is saved without another click.
+  onMount(() => void load().then(async () => {
+    const chatgpt = data?.providers.find((x) => x.kind === 'chatgpt');
+    if (!chatgpt || flow) return;
+    const r = await api.get<{ pending: unknown }>('/providers/chatgpt/sign-in').catch(() => ({ pending: null }));
+    if (r.pending && !flow) flow = { kind: 'chatgpt', replacing: chatgpt.state !== 'not_connected' };
+  }));
 
   function act(p: Provider) {
     if (p.kind === 'claude') return void openClaude();
@@ -157,6 +164,7 @@
   }
 
   const shell = (p: Provider) => p.used_by.filter((a) => a.shell);
+  const detailed = (p: Provider) => p.state !== 'not_connected' && p.state !== 'unavailable'; // something to unfold
   const claude = $derived(data?.providers.find((p) => p.kind === 'claude'));
 </script>
 
@@ -177,7 +185,7 @@
           </div>
           <div class="acts">
             {#if action}<button type="button" class="btn primary" aria-label="{action}: {p.label}" onclick={() => act(p)}>{action}</button>{/if}
-            {#if p.state !== 'not_connected'}
+            {#if detailed(p)}
               <button type="button" class="btn quiet" aria-expanded={!!open[p.kind]} aria-controls="{uid}-{p.kind}-more" aria-label="{open[p.kind] ? 'Less' : 'Details'}: {p.label}" onclick={() => (open[p.kind] = !open[p.kind])}>
                 {open[p.kind] ? 'Less' : 'Details'}
               </button>
@@ -186,7 +194,7 @@
         </div>
         {#if said}<p class="notice {TONE[p.state] === 'failed' ? 'danger' : 'warn'}">{said}</p>{/if}
         {#if p.not_built}<p class="notice warn">{p.not_built}</p>{/if}
-        {#if p.add === 'api_key' && p.state !== 'not_connected'}
+        {#if p.add === 'api_key' && detailed(p)}
           <p class="notice">Set a spend limit for the key in the Anthropic Console: it’s the cap on what your agents spend on it.</p>
         {/if}
         {#if p.kind === 'chatgpt'}
@@ -195,7 +203,7 @@
               {#each shell(p) as a, i (a.id)}{i ? (i === shell(p).length - 1 ? ' and ' : ', ') : ''}<a href="#/settings/agents/{a.id}/access">{a.name}</a>{/each}.{/if}</p>
         {/if}
 
-        {#if open[p.kind] && p.state !== 'not_connected'}
+        {#if open[p.kind] && detailed(p)}
           <div class="detail" id="{uid}-{p.kind}-more">
             <dl class="kv">
               {#if p.kind === 'chatgpt'}
@@ -279,7 +287,7 @@
           {#if p.state === 'not_connected'}
             <button type="button" class="choice" onclick={() => chosen(p)}><strong>{p.add === 'api_key' ? p.label : `${p.label} subscription`}</strong><span>{CHOICE[p.kind]}</span></button>
           {:else}
-            <div class="choice taken"><strong>{p.add === 'api_key' ? p.label : `${p.label} subscription`}</strong><span>Added already: see its card.</span></div>
+            <div class="choice taken"><strong>{p.add === 'api_key' ? p.label : `${p.label} subscription`}</strong><span>{p.state === 'unavailable' ? 'Can’t be checked now: see its card.' : 'Added already: see its card.'}</span></div>
           {/if}
         </li>
       {/each}
@@ -300,13 +308,13 @@
     <div class="stepblock">
       <h3>1. Make a token</h3>
       <p>On a computer with a browser and Claude Code, run:</p>
-      <div class="cmd"><input class="input" readonly value={SETUP} aria-label="Command that makes a token" /><button type="button" class="btn" onclick={() => copy(SETUP, 'Command')}>Copy</button></div>
+      <div class="cmd"><code>{SETUP}</code><button type="button" class="btn" aria-label="Copy the command that makes a token" onclick={() => copy(SETUP, 'Command')}>Copy</button></div>
       <p class="hint">It signs you in on Anthropic’s own page and prints a token that lasts a year. Copy it.</p>
     </div>
     <div class="stepblock">
       <h3>2. Give it to loam</h3>
       <p>On the computer loam runs on, where you downloaded <code>install.sh</code>, run this, answer <code>claude</code>, and paste the token:</p>
-      <div class="cmd"><input class="input" readonly value={installCommand(data?.runtimes ?? null)} aria-label="Command that gives loam the token" /><button type="button" class="btn" onclick={() => copy(installCommand(data?.runtimes ?? null), 'Command')}>Copy</button></div>
+      <div class="cmd"><code>{installCommand(data?.runtimes ?? null)}</code><button type="button" class="btn" aria-label="Copy the command that gives loam the token" onclick={() => copy(installCommand(data?.runtimes ?? null), 'Command')}>Copy</button></div>
       <p class="hint">Installed loam in another folder? Add <code>--dir FOLDER</code>. In a checkout, <code>scripts/claude-token.sh</code> asks for it instead.</p>
     </div>
     <div class="stepblock">
@@ -361,8 +369,9 @@
     background: none; color: var(--ink-2); cursor: pointer; }
   .iconbtn:hover { background: var(--hover); color: var(--ink); }
   .stepblock { display: grid; gap: var(--s2); }
-  .cmd { display: flex; gap: var(--s2); max-width: 480px; }
-  .cmd .input { flex: 1; min-width: 0; max-width: none; font-family: var(--mono); font-size: var(--fs-sm); }
+  .cmd { display: flex; align-items: center; gap: var(--s2); max-width: 480px; }
+  .cmd code { flex: 1; min-width: 0; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+    user-select: all; }
   .choices { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
   .choices li { border-bottom: 1px solid var(--line); }
   .choice { display: grid; gap: 2px; width: 100%; min-height: 56px; padding: var(--s2); border: 0; background: none; color: var(--ink); text-align: left; font: inherit; }

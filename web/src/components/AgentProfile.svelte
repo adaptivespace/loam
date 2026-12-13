@@ -8,7 +8,7 @@
   import { CHIEF_OF_STAFF, isOpenAIModel, modelOptions, modelsPath, onChatGPT, pickRunsOn, RUNS_ON, runsOn, runtimeOptions, type Agent, type AgentForm } from '../lib/agents';
   import { agentStore } from '../lib/agentstore.svelte';
   import { renderMarkdown } from '../lib/markdown';
-  import { runsOnNotice, STATE_LABEL, type Provider, type Providers } from '../lib/providers';
+  import { runsOnNotice, STATE_LABEL, TONE, type Provider, type Providers } from '../lib/providers';
   import AgentExport from './AgentExport.svelte';
   import Icon from './Icon.svelte';
 
@@ -26,7 +26,7 @@
   const kind = $derived(runsOn(form));
   const listed = $derived(modelsPath(form) !== null);
   const card = $derived(cards.find((p) => p.kind === kind));
-  const stopped = (p?: Provider) => !!p && ['not_connected', 'needs_sign_in', 'failing', 'unreadable'].includes(p.state);
+  const stopped = (p?: Provider) => !!p && ['not_connected', 'needs_sign_in', 'expired', 'failing', 'unreadable'].includes(p.state);
   const said = $derived(runsOnNotice(card, form.name.trim() || 'this agent'));
 
   function pick(to: string) {
@@ -68,7 +68,7 @@
     </label>
   {/if}
   <p class="hint">{RUNS_ON.find((o) => o.kind === kind)?.reach}</p>
-  {#if said}<p class="notice {card?.state === 'failing' || card?.state === 'unreadable' ? 'danger' : 'warn'}" role="status">{said} <a href="#/settings/providers">Settings → Agents → Providers</a>.</p>{/if}
+  {#if said}<p class="notice {card && TONE[card.state] === 'failed' ? 'danger' : 'warn'}" role="status">{said} <a href="#/settings/providers">Settings → Agents → Providers</a>.</p>{/if}
   <details class="how">
     <summary>How this works</summary>
     <p>Every save is a new version, a rename too. A rename shows on everything it wrote at once; an @{item?.name ?? 'name'} already written inside a comment stays as written.</p>
