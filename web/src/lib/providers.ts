@@ -1,24 +1,25 @@
 // Settings → Agents → Providers (loam.providers, ADR 0071): what agents run on, a card each, as GET /providers answers
-// it. Each card shows one state, and every state but Connected and Set on the computer loam runs on has exactly one
-// next action. Claude's token goes in on the computer loam runs on (Anthropic's terms, ADR 0062): its card shows the
+// it. Each card shows one state, and every state but Connected, Set on the computer loam runs on and Can’t be checked
+// now (Infisical out of reach: try again later) has exactly one next action. Claude's token goes in on the computer loam runs on (Anthropic's terms, ADR 0062): its card shows the
 // command, never a field.
 
-export type ProviderState = 'connected' | 'expiring' | 'needs_sign_in' | 'unreadable' | 'elsewhere' | 'not_connected';
+export type ProviderState = 'connected' | 'expiring' | 'expired' | 'needs_sign_in' | 'unreadable' | 'elsewhere' | 'unavailable' | 'not_connected';
 export type UsedBy = { id: number; name: string; shell: boolean };
 export type Provider = {
   kind: 'chatgpt' | 'claude'; label: string; state: ProviderState; where: 'loam' | 'elsewhere' | null; saved_at: string | null;
   expires_around: string | null; runtimes: string[]; egress: string; add: 'device_code' | 'host'; runnable: boolean | null;
-  not_built: string | null; used_by: UsedBy[];
+  not_built: string | null; used_by: UsedBy[]; message: string | null;
 };
 export type Providers = { providers: Provider[]; runtimes: string[] | null };
 
 export const STATE_LABEL: Record<ProviderState, string> = {
-  connected: 'Connected', expiring: 'Expiring', needs_sign_in: 'Needs sign-in', unreadable: 'Can’t be read',
-  elsewhere: 'Set on the computer loam runs on', not_connected: 'Not connected',
+  connected: 'Connected', expiring: 'Expiring', expired: 'Expired', needs_sign_in: 'Needs sign-in', unreadable: 'Can’t be read',
+  elsewhere: 'Set on the computer loam runs on', unavailable: 'Can’t be checked now', not_connected: 'Not connected',
 };
 /** The status chip's tone (docs/UI.md rule 23). */
 export const TONE: Record<ProviderState, 'ok' | 'attention' | 'failed' | 'off'> = {
-  connected: 'ok', elsewhere: 'ok', expiring: 'attention', needs_sign_in: 'attention', unreadable: 'failed', not_connected: 'off',
+  connected: 'ok', elsewhere: 'ok', expiring: 'attention', expired: 'failed', needs_sign_in: 'attention', unreadable: 'failed',
+  unavailable: 'attention', not_connected: 'off',
 };
 const RUNTIME_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 
@@ -32,13 +33,13 @@ export const runtimeNames = (p: Provider, word = 'and') => join([...p.runtimes].
 export function nextAction(p: Provider): string | null {
   if (p.state === 'not_connected') return p.kind === 'claude' ? 'Set it up' : 'Connect';
   if (p.state === 'needs_sign_in' || (p.state === 'unreadable' && p.kind === 'chatgpt')) return 'Sign in again';
-  if (p.state === 'expiring' || p.state === 'unreadable') return 'Make a new token';
+  if (p.state === 'expiring' || p.state === 'expired' || p.state === 'unreadable') return 'Make a new token';
   return null;
 }
 
 /** The line under the card's name: what it is, what runs on it and who uses it; its pitch while it isn't connected. */
 export function meta(p: Provider): string {
-  if (p.state === 'not_connected') {
+  if (p.state === 'not_connected' || p.state === 'unavailable') {
     return p.kind === 'chatgpt'
       ? 'For ChatGPT Plus or Pro. Agents run in Codex or OpenCode, within your plan’s limits.'
       : 'For Claude Pro or Max. Agents run in Claude Code, within your plan’s limits. Set up on the computer loam runs on.';
@@ -54,6 +55,8 @@ const users = (p: Provider) => (p.used_by.length ? join(p.used_by.map((a) => a.n
 export function notice(p: Provider, expires: string): string | null {
   const who = users(p);
   if (p.state === 'needs_sign_in') return `OpenAI ended loam’s login: ${who ? `${who} can’t run` : 'no agent can run on it'} until you sign in again.`;
+  if (p.state === 'unavailable') return p.message;
+  if (p.state === 'expired') return `Your Claude token likely expired around ${expires}: make a new one. ${who ? `${who} can’t run` : 'No agent can run on it'} until then.`;
   if (p.state === 'expiring') return `Your Claude token expires around ${expires}. Make a new one before then${who ? `, or ${who} ${p.used_by.length === 1 ? 'stops' : 'stop'} running` : ''}.`;
   if (p.state === 'unreadable') {
     const what = p.kind === 'chatgpt' ? ['the login', 'sign in again'] : ['the token', 'make a new one'];

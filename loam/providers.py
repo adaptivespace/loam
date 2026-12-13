@@ -4,7 +4,8 @@ table: each is one credential under a well-known name, kept where it already was
 loam.chatgpt; Claude's token wherever SecretStore.resolve finds CLAUDE_CODE_OAUTH_TOKEN, ADR 0061).
 
 `GET /providers` answers each one's state, read with no network call but the one Setup's Agents screen makes too
-(Infisical asked whether it has Claude's token): never a value. Until an agent picks its provider (#74), an agent runs
+(Infisical asked whether it has Claude's token, only while the runner may have Claude Code): never a value. Infisical
+out of reach leaves the other cards as they are, and Claude's says it can't be checked now. Until an agent picks its provider (#74), an agent runs
 on its runtime's, so "used by" is the agents on its runtimes.
 
 **ChatGPT signs in from the browser:** a start, gated by a fresh 6-digit code (it decides whose account your agents'
@@ -22,6 +23,7 @@ computer loam runs on, and checks again. Nor does loam call Anthropic with it, s
 import json
 import logging
 import math
+import os
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -33,8 +35,8 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 
 from loam import agents, auth, chatgpt, db, secrets
-from loam.bundle import CLAUDE_TOKEN
 from loam.http import ApiError, get_db
+from loam.secrets import CLAUDE_TOKEN
 
 log = logging.getLogger("loam")
 
@@ -98,15 +100,21 @@ def claude_where(conn: sqlite3.Connection, store: secrets.SecretStore) -> str | 
 # --- GET /providers -------------------------------------------------------------------------------------------------
 
 
-def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime) -> dict:
-    if claude_where(conn, store) == "elsewhere":
-        return {"state": "elsewhere", "where": "elsewhere"}
+def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime, built: frozenset[str] | None) -> dict:
+    """Claude's card. Infisical is asked only while the runner may have Claude Code (as Setup's screen asks); while it
+    can't be reached, the card says so (`unavailable`) and no other card waits on it: revoking ChatGPT never does."""
+    try:
+        if os.environ.get(CLAUDE_TOKEN) or ((built is None or CLAUDE.runtimes[0] in built) and store.elsewhere(CLAUDE_TOKEN)):
+            return {"state": "elsewhere", "where": "elsewhere"}
+    except secrets.Unavailable:
+        return {"state": "unavailable", "message": "loam can’t reach Infisical to see whether it has your Claude token. Try again later."}
     kept = _kept(conn, store)
     if kept is None:
         return {"state": "not_connected"}
     saved_at, readable = kept
     expires = datetime.fromisoformat(saved_at) + TOKEN_LIFE
-    state = "unreadable" if not readable else "expiring" if now >= expires - EXPIRING else "connected"
+    state = ("unreadable" if not readable else "expired" if now >= expires else "expiring" if now >= expires - EXPIRING
+             else "connected")
     return {"state": state, "where": "loam", "saved_at": saved_at, "expires_around": _iso(expires)}
 
 
@@ -119,8 +127,8 @@ def _chatgpt(conn: sqlite3.Connection, request: Request) -> dict:
 
 
 def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
-    """Each provider's card, never a value: its state (`connected`, `expiring`, `needs_sign_in`, `unreadable`, `elsewhere`
-    or `not_connected`), where it's kept, when it was saved, about when it expires (Claude's in loam's store), its
+    """Each provider's card, never a value: its state (`connected`, `expiring`, `expired`, `needs_sign_in`, `unreadable`,
+    `elsewhere`, `unavailable` or `not_connected`), where it's kept, when it was saved, about when it expires (Claude's in loam's store), its
     runtimes and host, whether the runner has a runtime of it (and else the command that adds one), and the agents on it
     (with whether each has Shell: on ChatGPT that reads your ChatGPT history, ADR 0006)."""
     store = request.app.state.integrations.secrets
@@ -131,9 +139,9 @@ def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
     live = conn.execute("SELECT id, name, runtime, builtin_tools_json FROM agent WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id").fetchall()
     out = []
     for p in PROVIDERS.values():
-        found = _chatgpt(conn, request) if p is CHATGPT else _claude(conn, store, now)
+        found = _chatgpt(conn, request) if p is CHATGPT else _claude(conn, store, now, built)
         runnable = None if built is None else bool(built & set(p.runtimes))
-        out.append({"kind": p.kind, "label": p.label, "where": None, "saved_at": None, "expires_around": None, **found,
+        out.append({"kind": p.kind, "label": p.label, "where": None, "saved_at": None, "expires_around": None, "message": None, **found,
                     "runtimes": list(p.runtimes), "egress": p.egress, "add": p.add, "runnable": runnable,
                     "not_built": agents.not_built(p.runtimes[0], built) if runnable is False else None,
                     "used_by": [{"id": a["id"], "name": a["name"], "shell": "bash" in json.loads(a["builtin_tools_json"])}
@@ -154,6 +162,7 @@ WHOSE = ("Signing loam in to ChatGPT decides whose account your agents’ work g
          "authenticator app shows now.")
 REMOVING = "Signing loam out of ChatGPT stops the agents that run on it, so it needs the 6-digit code your authenticator app shows now."
 REFUSED = f"OpenAI didn’t start the sign-in. {chatgpt.PREREQUISITE[0].upper()}{chatgpt.PREREQUISITE[1:]}, then try again. Nothing changed."
+UNREADABLE = "OpenAI answered in a way loam can’t read, so the sign-in didn’t start. Nothing changed: try again later."
 UNREACHABLE = "loam couldn’t reach OpenAI. Check the computer loam runs on is online, then try again. Nothing changed."
 EXPIRED = "The code ran out after 15 minutes. Nothing changed."
 ENDED = "OpenAI ended the sign-in without connecting loam. Nothing changed: start again."
@@ -166,6 +175,7 @@ class _Pending:
     interval: int  # seconds OpenAI asks between polls
     expires_at: datetime
     next_poll: datetime
+    polling: bool = False  # a poll is asking OpenAI now: another (a second tab) answers `waiting` meanwhile
 
 
 _pending: dict[str, _Pending] = {}  # by the session's id_hash: one sign-in each, a new start replacing it
@@ -201,9 +211,12 @@ def start_sign_in(body: Code, session: auth.Session, request: Request, conn: Con
     step = auth.code_if_needed(conn, request, body.code, True, "Signing loam in to ChatGPT", WHOSE)
     try:
         started = chatgpt.start(request.app.state.integrations.transport)
-    except chatgpt.LoginError as exc:
+    except chatgpt.Refused as exc:
         log.info("ChatGPT sign-in not started: %s", exc)
         raise ApiError(502, "provider_refused", REFUSED) from None
+    except chatgpt.LoginError as exc:
+        log.info("ChatGPT sign-in not started: %s", exc)
+        raise ApiError(502, "provider_unreadable", UNREADABLE) from None
     except httpx.HTTPError as exc:
         log.info("ChatGPT sign-in not started: %s", type(exc).__name__)
         raise ApiError(503, "provider_unavailable", UNREACHABLE) from None
@@ -240,9 +253,9 @@ def poll_sign_in(session: auth.Session, request: Request, conn: Conn) -> dict:
         if now >= p.expires_at:
             del _pending[session["id_hash"]]
             return {"state": "expired", "message": EXPIRED}
-        if now < p.next_poll:  # at most one call to OpenAI per its interval, however often this is asked
+        if p.polling or now < p.next_poll:  # one call to OpenAI at a time, at most one per its interval, however often asked
             return {"state": "waiting", "poll_after_s": _shown(p, now)["poll_after_s"]}
-        p.next_poll = now + timedelta(seconds=p.interval)
+        p.next_poll, p.polling = now + timedelta(seconds=p.interval), True
     try:
         tokens = chatgpt.poll({"device_auth_id": p.device_auth_id, "user_code": p.user_code}, request.app.state.integrations.transport)
         if tokens is None:
@@ -254,6 +267,9 @@ def poll_sign_in(session: auth.Session, request: Request, conn: Conn) -> dict:
         return {"state": "failed", "message": ENDED}
     except httpx.HTTPError:
         return {"state": "waiting", "poll_after_s": p.interval, "message": "loam couldn’t reach OpenAI just now. It asks again."}
+    finally:
+        with _pending_lock:
+            p.polling = False
     _drop(session, p)
     return {"state": "connected"}
 

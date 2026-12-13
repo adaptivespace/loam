@@ -144,7 +144,8 @@ def test_a_login_used_elsewhere_missing_or_unreadable_answers_409(openai, held):
     with pytest.raises(ApiError) as gone:
         held.access(NOW, openai.transport)
     assert (gone.value.status, gone.value.code) == (409, "subscription_expired")
-    assert gone.value.message.endswith("; install.sh --agents, from a release, or scripts/openai-login.sh, in a checkout, signs in again")
+    assert gone.value.message.endswith("; sign in again on Settings → Agents → Providers, or with install.sh --agents, from a release,"
+                                       " or scripts/openai-login.sh, in a checkout")
     held.fernet = Fernet(Fernet.generate_key())  # LOAM_TOTP_KEY replaced since
     with pytest.raises(ApiError, match="can't read the ChatGPT login"):
         held.access(NOW, openai.transport)
@@ -204,8 +205,8 @@ def test_loam_openai_models_prints_one_per_line(monkeypatch, settings, capsys):
     monkeypatch.setenv("LOAM_DB", settings.db_path)
     monkeypatch.setenv("LOAM_TOTP_KEY", settings.totp_key)
     assert cli.main(["openai-models"]) == 1
-    assert ("loam holds no ChatGPT login; install.sh --agents, from a release, or scripts/openai-login.sh, in a checkout, signs"
-            " in") in capsys.readouterr().err
+    assert ("loam holds no ChatGPT login; Settings → Agents → Providers signs in, as do install.sh --agents, from a release, and"
+            " scripts/openai-login.sh, in a checkout") in capsys.readouterr().err
     with closing(db.connect(settings.db_path)) as conn:
         chatgpt._save(conn, auth.fernet(settings), a_login(expires_in=timedelta(days=365 * 20)))
     listing, codex = chatgpt.models, Codex()
