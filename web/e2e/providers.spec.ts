@@ -2,8 +2,10 @@
 // browser: the setting OpenAI needs first, the 6-digit code once the server asks for it, then the code to type at OpenAI
 // with its countdown, the page going on by itself once it's typed (e2e's OpenAI: tests/fake_openai.py, its code "typed"
 // by POST /e2e/openai/entered). A reload opens it again by itself; Remove asks for the code too. Claude's card guides the command on
-// the computer loam runs on, with no field for its token. On a desktop by keyboard and on a 360px phone by touch, each on
-// a fresh server (fresh.ts) whose runner has Claude Code and OpenCode.
+// the computer loam runs on, with no field for its token. An Anthropic API key is added from Add a provider, checked by
+// loam with Anthropic (e2e's: tests/fake_anthropic.py) before the code, and an agent's Profile picks it under Runs on
+// (#74). On a desktop by keyboard and on a 360px phone by touch, each on a fresh server (fresh.ts) whose runner has
+// Claude Code and OpenCode.
 import type { Page } from '@playwright/test';
 import { audit, expect, fits, test } from './fresh';
 import { firstRun } from './loam';
@@ -15,6 +17,8 @@ test.use({ freshEnv: { LOAM_RUNNER_RUNTIMES: 'claude-code opencode', CLAUDE_CODE
 const card = (page: Page, name: string) => page.getByRole('region', { name: new RegExp(`^${name}`) });
 const dialog = (page: Page) => page.getByRole('dialog');
 const PREREQUISITE = 'in ChatGPT → Settings → Security, turn on device code sign-in for Codex';
+const KEY = 'sk-ant-api03-FAKE-test-only-not-a-real-key-Q7'; // the one e2e's Anthropic takes (tests/fake_anthropic.py)
+const tab = (page: Page, name: string) => page.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
 
 test.describe('desktop', () => {
   test('the page, Claude’s guided step, and ChatGPT signed in, resumed, checked and removed, by keyboard', async ({ page, fresh }) => {
@@ -103,6 +107,106 @@ test.describe('desktop', () => {
   });
 });
 
+test.describe('desktop, Runs on', () => {
+  test('an Anthropic API key added, refused then saved with the code; an agent runs on it, picked on its Profile; removed', async ({ page, fresh }) => {
+    const { secret } = await firstRun(page, fresh.token);
+    const code = authenticator(secret);
+    // The cards not read: Add a provider says why rather than doing nothing
+    const providers = (url: URL) => url.pathname === '/ui/api/providers';
+    await page.route(providers, (route) => route.fulfill({ status: 503, json: { error: { code: 'secrets_unavailable', message: 'loam can’t read its store now.' } } }));
+    await page.goto('/#/settings/providers');
+    await page.getByRole('button', { name: 'Add a provider' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'loam can’t read its store now.' }).last()).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    await page.unroute(providers);
+    await page.reload();
+    await expect(card(page, 'Anthropic API key')).toContainText('Not connected');
+    await page.getByRole('button', { name: 'Add a provider' }).click();
+    await expect(dialog(page).getByRole('heading', { name: 'Add a provider' })).toBeVisible();
+    await expect(dialog(page).getByRole('button')).toHaveText(['', /^ChatGPT subscription/, /^Claude subscription/, /^Anthropic API key/, 'Cancel']);
+    await audit(page);
+    await dialog(page).getByRole('button', { name: /^Anthropic API key/ }).click();
+    await expect(dialog(page).getByRole('heading', { name: 'Connect an Anthropic API key' })).toBeVisible();
+    await expect(dialog(page)).toContainText('make the key in a workspace you keep for loam, and set that workspace’s monthly spend limit in the Claude Console');
+    await expect(dialog(page).getByRole('link', { name: 'Spend limits' })).toHaveAttribute('href', 'https://platform.claude.com/spending/spend-limits');
+    const key = dialog(page).getByLabel('Your Anthropic API key');
+    await expect(key).toHaveAttribute('type', 'password');
+    await expect(key).toHaveAttribute('autocomplete', 'new-password');
+
+    // A subscription token, refused before anything; a key Anthropic refuses, emptied: neither asks for the code
+    await key.fill('sk-ant-oat01-FAKE-e2e-only-a-subscription-token');
+    await key.press('Enter');
+    await expect(dialog(page).getByRole('alert')).toHaveText(/^That’s a Claude subscription token, from claude setup-token/);
+    await key.fill('sk-ant-api03-FAKE-e2e-only-a-revoked-key');
+    await dialog(page).getByRole('button', { name: 'Check and save' }).click();
+    await expect(dialog(page).getByRole('alert')).toHaveText(/^Anthropic didn’t accept that key\./);
+    await expect(key).toHaveValue('');
+    await expect(dialog(page).getByLabel('The 6-digit code your authenticator shows now')).toHaveCount(0);
+    await audit(page);
+
+    // Accepted by Anthropic: then the code, and it's saved
+    await key.fill(KEY);
+    await key.press('Enter');
+    const field = dialog(page).getByLabel('The 6-digit code your authenticator shows now');
+    await expect(field).toBeFocused();
+    await expect(dialog(page).getByRole('alert')).toHaveText(/^Saving a key your agents run on needs the 6-digit code/);
+    await page.keyboard.type(await code());
+    await page.keyboard.press('Enter');
+    await expect(dialog(page).getByRole('heading', { name: 'Connected' })).toBeFocused();
+    await dialog(page).getByRole('button', { name: 'Done' }).click();
+    await expect(card(page, 'Anthropic API key')).toContainText('API key, billed per use · runs in Claude Code · used by no agent yet');
+    await expect(card(page, 'Anthropic API key')).toContainText('The monthly spend limit of the key’s workspace, in the Claude Console under Spend limits');
+    await card(page, 'Anthropic API key').getByRole('button', { name: 'Details: Anthropic API key' }).click();
+    await card(page, 'Anthropic API key').getByRole('button', { name: 'Check now' }).click();
+    await expect(card(page, 'Anthropic API key').getByRole('status')).toHaveText('Works: Anthropic lists 3 Claude models for the key. Checked just now.');
+    expect(await page.content()).not.toContain(KEY);
+    await audit(page);
+
+    // Runs on: the provider first, each saying when it can't run an agent; then that provider's models
+    await page.goto('/#/settings/agents/new');
+    await page.getByLabel('Name', { exact: true }).fill('e2e-on-key');
+    await tab(page, 'Profile');
+    const runsOn = page.getByRole('combobox', { name: 'Runs on' });
+    await expect(runsOn.locator('option')).toHaveText(['ChatGPT subscription (not connected)', 'Claude subscription (not connected)', 'Anthropic API key']);
+    await expect(runsOn).toHaveValue('claude');
+    await expect(page.getByRole('status').filter({ hasText: 'Your Claude subscription isn’t set up, so e2e-on-key can’t run on it.' })
+      .getByRole('link', { name: 'Settings → Agents → Providers' })).toHaveAttribute('href', '#/settings/providers');
+    await expect(page.getByRole('textbox', { name: 'Model' })).toBeVisible(); // typed: loam asks Anthropic nothing with Claude's token
+    await runsOn.selectOption('anthropic');
+    const model = page.getByRole('combobox', { name: 'Model' });
+    await expect(model.locator('option')).toHaveText(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-4-5']);
+    await expect(model).toHaveValue('claude-opus-5-5');
+    await expect(page.getByRole('combobox', { name: 'Runtime' })).toHaveCount(0); // a runtime to pick only on ChatGPT
+    await expect(page.getByText('On your Anthropic API key, billed per use, in Claude Code. Its runs reach api.anthropic.com only.')).toBeVisible();
+    await runsOn.selectOption('chatgpt');
+    await expect(page.getByRole('combobox', { name: 'Runtime' }).locator('option')).toHaveText(['OpenCode']);
+    await expect(page.getByRole('status').filter({ hasText: 'ChatGPT isn’t connected, so e2e-on-key can’t run on it.' })).toBeVisible();
+    await runsOn.selectOption('anthropic');
+    await model.selectOption('claude-haiku-4-5');
+    await audit(page);
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(page.getByText('Enabled · v1')).toBeVisible();
+    const id = /agents\/(\d+)/.exec(page.url())![1];
+    const saved = await (await page.request.get(`/ui/api/agents/${id}`)).json();
+    expect([saved.runtime, saved.provider, saved.model]).toEqual(['claude-code', 'anthropic', 'claude-haiku-4-5']);
+
+    // Removed: allowed while the agent runs on it, which its Profile then says
+    await page.goto('/#/settings/providers');
+    await expect(card(page, 'Anthropic API key')).toContainText('used by e2e-on-key');
+    await card(page, 'Anthropic API key').getByRole('button', { name: 'Details: Anthropic API key' }).click();
+    await card(page, 'Anthropic API key').getByRole('button', { name: 'Remove Anthropic API key' }).click();
+    await expect(card(page, 'Anthropic API key')).toContainText('Remove the Anthropic API key? e2e-on-key will stop running until it’s connected again. This removes loam’s copy. To revoke the key itself, delete it at console.anthropic.com.');
+    await card(page, 'Anthropic API key').getByRole('button', { name: 'Remove Anthropic API key' }).click();
+    const again = card(page, 'Anthropic API key').getByLabel('The 6-digit code your authenticator shows now');
+    await again.fill(await code());
+    await again.press('Enter');
+    await expect(card(page, 'Anthropic API key')).toContainText('Not connected');
+    await page.goto(`/#/settings/agents/${id}/profile`);
+    await expect(page.getByRole('combobox', { name: 'Runs on' })).toHaveValue('anthropic');
+    await expect(page.getByRole('status').filter({ hasText: 'The Anthropic API key isn’t connected, so e2e-on-key can’t run on it.' })).toBeVisible();
+  });
+});
+
 test.describe('phone', () => {
   test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
 
@@ -139,5 +243,32 @@ test.describe('phone', () => {
     await expect(page.getByText('Sign-in cancelled. Nothing changed.')).toBeVisible();
     expect((await (await page.request.get('/ui/api/providers/chatgpt/sign-in')).json()).pending).toBeNull();
     await expect(card(page, 'ChatGPT')).toContainText('Not connected');
+  });
+
+  test('360px: an Anthropic API key connected by touch, and an agent’s Runs on', async ({ page, fresh }) => {
+    const { secret } = await firstRun(page, fresh.token);
+    const code = authenticator(secret);
+    await page.goto('/#/settings/providers');
+    await page.getByRole('button', { name: 'Add a provider' }).tap();
+    await fits(page);
+    await audit(page);
+    await dialog(page).getByRole('button', { name: /^Anthropic API key/ }).tap();
+    await dialog(page).getByLabel('Your Anthropic API key').fill(KEY);
+    await dialog(page).getByRole('button', { name: 'Check and save' }).tap();
+    await dialog(page).getByLabel('The 6-digit code your authenticator shows now').fill(await code());
+    await fits(page);
+    await audit(page);
+    await dialog(page).getByRole('button', { name: 'Save' }).tap();
+    await expect(dialog(page).getByRole('heading', { name: 'Connected' })).toBeVisible();
+    await dialog(page).getByRole('button', { name: 'Done' }).tap();
+    await expect(card(page, 'Anthropic API key')).toContainText('Connected');
+
+    await page.goto('/#/settings/agents/new');
+    await page.getByLabel('Name', { exact: true }).fill('e2e-phone');
+    await tab(page, 'Profile');
+    await page.getByRole('combobox', { name: 'Runs on' }).selectOption('anthropic');
+    await expect(page.getByRole('combobox', { name: 'Model' })).toHaveValue('claude-opus-5-5');
+    await fits(page);
+    await audit(page);
   });
 });

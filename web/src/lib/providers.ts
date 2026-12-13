@@ -1,24 +1,24 @@
 // Settings → Agents → Providers (loam.providers, ADR 0071): what agents run on, a card each, as GET /providers answers
 // it. Each card shows one state, and every state but Connected, Set on the computer loam runs on and Can’t be checked
 // now (Infisical out of reach: try again later) has exactly one next action. Claude's token goes in on the computer loam runs on (Anthropic's terms, ADR 0062): its card shows the
-// command, never a field.
+// command, never a field. An Anthropic API key is pasted on its card (#74), checked by loam with Anthropic first.
 
-export type ProviderState = 'connected' | 'expiring' | 'expired' | 'needs_sign_in' | 'unreadable' | 'elsewhere' | 'unavailable' | 'not_connected';
+export type ProviderState = 'connected' | 'expiring' | 'expired' | 'needs_sign_in' | 'failing' | 'unreadable' | 'elsewhere' | 'unavailable' | 'not_connected';
 export type UsedBy = { id: number; name: string; shell: boolean };
 export type Provider = {
-  kind: 'chatgpt' | 'claude'; label: string; state: ProviderState; where: 'loam' | 'elsewhere' | null; saved_at: string | null;
-  expires_around: string | null; runtimes: string[]; egress: string; add: 'device_code' | 'host'; runnable: boolean | null;
+  kind: 'chatgpt' | 'claude' | 'anthropic'; label: string; state: ProviderState; where: 'loam' | 'elsewhere' | null; saved_at: string | null;
+  expires_around: string | null; runtimes: string[]; egress: string; add: 'device_code' | 'host' | 'api_key'; runnable: boolean | null;
   not_built: string | null; used_by: UsedBy[]; message: string | null;
 };
 export type Providers = { providers: Provider[]; runtimes: string[] | null };
 
 export const STATE_LABEL: Record<ProviderState, string> = {
-  connected: 'Connected', expiring: 'Expiring', expired: 'Expired', needs_sign_in: 'Needs sign-in', unreadable: 'Can’t be read',
+  connected: 'Connected', expiring: 'Expiring', expired: 'Expired', needs_sign_in: 'Needs sign-in', failing: 'Failing', unreadable: 'Can’t be read',
   elsewhere: 'Set on the computer loam runs on', unavailable: 'Can’t be checked now', not_connected: 'Not connected',
 };
 /** The status chip's tone (docs/UI.md rule 23). */
 export const TONE: Record<ProviderState, 'ok' | 'attention' | 'failed' | 'off'> = {
-  connected: 'ok', elsewhere: 'ok', expiring: 'attention', expired: 'failed', needs_sign_in: 'attention', unreadable: 'failed',
+  connected: 'ok', elsewhere: 'ok', expiring: 'attention', expired: 'failed', needs_sign_in: 'attention', failing: 'failed', unreadable: 'failed',
   unavailable: 'attention', not_connected: 'off',
 };
 const RUNTIME_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
@@ -32,6 +32,7 @@ export const runtimeNames = (p: Provider, word = 'and') => join([...p.runtimes].
 /** The card's one next action, for a state that has one: what the button says. */
 export function nextAction(p: Provider): string | null {
   if (p.state === 'not_connected') return p.kind === 'claude' ? 'Set it up' : 'Connect';
+  if (p.add === 'api_key') return p.state === 'failing' ? 'Replace the key' : p.state === 'unreadable' ? 'Save it again' : null;
   if (p.state === 'needs_sign_in' || (p.state === 'unreadable' && p.kind === 'chatgpt')) return 'Sign in again';
   if (p.state === 'expiring' || p.state === 'expired' || p.state === 'unreadable') return 'Make a new token';
   return null;
@@ -40,12 +41,13 @@ export function nextAction(p: Provider): string | null {
 /** The line under the card's name: what it is, what runs on it and who uses it; its pitch while it isn't connected. */
 export function meta(p: Provider): string {
   if (p.state === 'not_connected' || p.state === 'unavailable') {
-    return p.kind === 'chatgpt'
-      ? 'For ChatGPT Plus or Pro. Agents run in Codex or OpenCode, within your plan’s limits.'
-      : 'For Claude Pro or Max. Agents run in Claude Code, within your plan’s limits. Set up on the computer loam runs on.';
+    return { chatgpt: 'For ChatGPT Plus or Pro. Agents run in Codex or OpenCode, within your plan’s limits.',
+      claude: 'For Claude Pro or Max. Agents run in Claude Code, within your plan’s limits. Set up on the computer loam runs on.',
+      anthropic: 'Claude models without a subscription, billed per use at Anthropic. Added here, in the browser.' }[p.kind];
   }
   const used = p.used_by.map((a) => a.name);
-  return [`${p.label} subscription`, `runs in ${runtimeNames(p)}`, used.length ? `used by ${join(used)}` : 'used by no agent yet'].join(' · ');
+  return [p.add === 'api_key' ? 'API key, billed per use' : `${p.label} subscription`, `runs in ${runtimeNames(p)}`,
+    used.length ? `used by ${join(used)}` : 'used by no agent yet'].join(' · ');
 }
 
 /** The agents on it, by name: "assistant and curator", or null when none is. */
@@ -58,8 +60,9 @@ export function notice(p: Provider, expires: string): string | null {
   if (p.state === 'unavailable') return p.message;
   if (p.state === 'expired') return `Your Claude token likely expired around ${expires}: make a new one. ${who ? `${who} can’t run` : 'No agent can run on it'} until then.`;
   if (p.state === 'expiring') return `Your Claude token expires around ${expires}. Make a new one before then${who ? `, or ${who} ${p.used_by.length === 1 ? 'stops' : 'stop'} running` : ''}.`;
+  if (p.state === 'failing') return `Anthropic didn’t accept the key at the last check: ${who ? `${who} can’t run` : 'no agent can run on it'}. Make a new key at console.anthropic.com and replace this one.`;
   if (p.state === 'unreadable') {
-    const what = p.kind === 'chatgpt' ? ['the login', 'sign in again'] : ['the token', 'make a new one'];
+    const what = p.kind === 'chatgpt' ? ['the login', 'sign in again'] : p.add === 'api_key' ? ['the key', 'save it again'] : ['the token', 'make a new one'];
     return `loam can’t read ${what[0]}: its own key changed since it was saved. ${who ? `${who} can’t run` : 'No agent can run on it'} until you ${what[1]}.`;
   }
   return null;
@@ -68,7 +71,24 @@ export function notice(p: Provider, expires: string): string | null {
 /** What Remove says before it asks for the code: the agents that stop, and what it doesn't do. */
 export function removeText(p: Provider): string {
   const who = users(p);
-  return `Remove ${p.label}? ${who ? `${who} will stop running until it’s connected again.` : 'No agent runs on it.'} This removes loam’s copy of the login; your ChatGPT account isn’t changed.`;
+  return `Remove ${p.label === 'ChatGPT' ? p.label : `the ${p.label}`}? ${who ? `${who} will stop running until it’s connected again.` : 'No agent runs on it.'} ${p.add === 'api_key'
+    ? 'This removes loam’s copy. To revoke the key itself, delete it at console.anthropic.com.' : 'This removes loam’s copy of the login; your ChatGPT account isn’t changed.'}`;
+}
+
+/** What the agent page says under Runs on when its provider can't run it now, before the link to Providers; null when it
+ *  can (or loam couldn't say). `who`: the agent's name. */
+export function runsOnNotice(p: Provider | undefined, who: string): string | null {
+  if (!p) return null;
+  const what = { chatgpt: 'the ChatGPT login', claude: 'your Claude token', anthropic: 'the Anthropic API key' }[p.kind];
+  if (p.state === 'not_connected') {
+    return p.kind === 'claude' ? `Your Claude subscription isn’t set up, so ${who} can’t run on it. Set it up in`
+      : `${p.add === 'api_key' ? `The ${p.label}` : p.label} isn’t connected, so ${who} can’t run on it. Connect it in`;
+  }
+  if (p.state === 'needs_sign_in') return `OpenAI ended loam’s ChatGPT login, so ${who} can’t run until you sign in again in`;
+  if (p.state === 'expired') return `Your Claude token likely expired, so ${who} can’t run until you make a new one in`;
+  if (p.state === 'failing') return `Anthropic didn’t accept the key at the last check, so ${who}’s runs fail until you replace it in`;
+  if (p.state === 'unreadable') return `loam can’t read ${what}, so ${who} can’t run until it’s saved again in`;
+  return null;
 }
 
 /** The command that gives loam Claude's token on its computer: install.sh --agents with the runtimes the runner has and

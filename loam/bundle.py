@@ -17,7 +17,8 @@ the runner sets for the agent's process, and the runtime expands them when it co
 holds the URL the runner fetched the bundle from (`mcp_url`). An agent allowed `bash` can read LOAM_TOKEN, as before;
 it's the agent's own, for this run only, and can't do more than its tools.
 
-`secrets` is the bundle's only secret: the runtime's subscription token (SUBSCRIPTIONS), read through the
+`secrets` is the bundle's only secret: the runtime's subscription token, or the API key of the agent's `provider`
+(SUBSCRIPTIONS: an `anthropic` agent gets ANTHROPIC_API_KEY, never Claude's token), read through the
 SecretStore from /loam/integrations when the bundle is fetched (for OpenCode and Codex, an access token from the
 ChatGPT login loam holds in its database, loam.chatgpt), under the name of the variable the runtime reads; for a
 runtime with a `home` (Codex), under the name of the file in that home it reads it from.
@@ -204,7 +205,7 @@ from fastapi import APIRouter, Depends, Request
 from loam import agents, auth, chatgpt, mcp, tokens
 from loam.config import Settings
 from loam.http import ApiError, get_db
-from loam.secrets import CLAUDE_TOKEN, SecretError, SecretStore
+from loam.secrets import ANTHROPIC_KEY, CLAUDE_TOKEN, SecretError, SecretStore
 
 # loam's runtime-neutral names (agents.BUILTIN_TOOLS) → Claude Code's tool names.
 CLAUDE_TOOLS = {"bash": "Bash", "edit": "Edit", "glob": "Glob", "grep": "Grep", "read": "Read",
@@ -523,6 +524,19 @@ def _claude_token(keys: Keys, until: datetime) -> dict[str, str]:
     return {name: value}
 
 
+def _anthropic_key(keys: Keys, until: datetime) -> dict[str, str]:
+    """Claude Code on an Anthropic API key (ADR 0071): ANTHROPIC_KEY, connected on Settings → Agents → Providers (or set
+    in Infisical or .env), and never Claude's token beside it."""
+    try:
+        value = keys.store.resolve(ANTHROPIC_KEY)
+    except SecretError as exc:
+        raise ApiError(503, "secrets_unavailable", f"loam can't read {ANTHROPIC_KEY} now: {exc}") from None
+    if not value:
+        raise ApiError(409, "subscription_missing", f"{ANTHROPIC_KEY} isn't in {keys.store.where()}: connect the Anthropic API key"
+                                                    " in Settings → Agents → Providers")
+    return {ANTHROPIC_KEY: value}
+
+
 def _chatgpt_access(keys: Keys, until: datetime) -> dict[str, str]:
     """OpenCode: an access token from the ChatGPT login loam holds and refreshes (loam.chatgpt)."""
     return chatgpt.access(keys.conn, auth.fernet(keys.settings), until)
@@ -533,16 +547,17 @@ def _codex_auth(keys: Keys, until: datetime) -> dict[str, str]:
     return chatgpt.codex_auth(keys.conn, auth.fernet(keys.settings), until)
 
 
-# Each runtime's subscription token, as {the variable its runtime reads: value}, for a run that ends by `until`; for a
-# runtime with a `home`, {the file there it reads: value}.
+# Each runtime's subscription token, and each API key's (by its provider, loam.providers), as {the variable its runtime
+# reads: value}, for a run that ends by `until`; for a runtime with a `home`, {the file there it reads: value}. Keyed by
+# an agent's `provider or runtime`: a run gets its own provider's credential and no other.
 SUBSCRIPTIONS: dict[str, Callable[[Keys, datetime], dict[str, str]]] = {"claude-code": _claude_token, "codex": _codex_auth,
-                                                                        "opencode": _chatgpt_access}
+                                                                        "opencode": _chatgpt_access, "anthropic": _anthropic_key}
 
 
-def subscription(runtime: str, keys: Keys, until: datetime) -> dict[str, str]:
-    """{variable: value} for the runtime's subscription token. 409 when it isn't stored, 503 when it can't be had now:
-    either way the runner reports the run as failed with this message."""
-    return SUBSCRIPTIONS[runtime](keys, until)
+def subscription(kind: str, keys: Keys, until: datetime) -> dict[str, str]:
+    """{variable: value} for `kind`'s credential, an agent's `provider or runtime`. 409 when it isn't stored, 503 when it
+    can't be had now: either way the runner reports the run as failed with this message."""
+    return SUBSCRIPTIONS[kind](keys, until)
 
 
 # Names a runtime reads as instructions in any folder above a file the agent reads: OpenCode all three (Instruction.resolve,
@@ -662,7 +677,7 @@ def render(run: dict, definition: dict, api_url: str, keys: Keys, tasks: list[di
             "prompt": prompt, "tasks": list(tasks),
             "skills": [s | {"files": delivered(definition["runtime"], s["files"])} for s in skills],
             **({} if chat is None else {"chat_files": chat}),
-            "secrets": subscription(definition["runtime"], keys, datetime.fromisoformat(run["expires_at"]))}
+            "secrets": subscription(definition.get("provider") or definition["runtime"], keys, datetime.fromisoformat(run["expires_at"]))}
 
 
 # --- On your Mac: the agent for an interactive session, not enforced --------------------------------------

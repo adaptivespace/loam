@@ -124,6 +124,19 @@ def test_done_once_a_subscription_is_there_and_a_chief_of_staff_is_picked(owner,
     assert item(owner)["state"] is None  # the token gone: left again
 
 
+@pytest.mark.parametrize("where", ["loam", "environment"])
+def test_an_anthropic_api_key_counts_for_claude_code_too(owner, app, conn, orchestrator, monkeypatch, where):
+    """#74: Claude Code runs on an Anthropic API key as well as on Claude's token, so Setup counts either."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    chief(owner)
+    assert item(owner)["state"] is None
+    if where == "loam":
+        secrets.write(conn, app.state.integrations.secrets.stored, {"ANTHROPIC_API_KEY": "sk-ant-api03-FAKE-test-only-setup"}, [], None, None)
+    else:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-FAKE-test-only-setup")
+    assert item(owner)["state"] == "done"
+
+
 def test_claudes_token_in_the_environment_counts_and_wins(owner, app, orchestrator, monkeypatch):
     chief(owner)
     monkeypatch.setenv(NAME, OTHER)

@@ -13,8 +13,9 @@ agent is, its name included, stores a new version, a full snapshot; restoring an
 the newest. Pause is not a version: it's the kill switch, and restoring an old version must never undo it. An agent is
 enabled or paused, nothing else (Disabled was dropped: Pause is the off switch, Delete removes it).
 
-The allowed built-in tools, the daily run cap and the cost limit per run are part of the definition, so they are
-versioned; so is whether it keeps memories (`keep_memories`, ADR 0063's 4a′: loam.memory reads it at each write). When an agent is due, and its runs, live in loam.runs; its inbox in loam.inbox.
+What it runs on is part of the definition: its runtime, and `provider`, an API key's provider from loam.providers'
+registry (`anthropic`) or '' for the runtime's subscription (ADR 0071). The allowed built-in tools, the daily run cap
+and the cost limit per run are too, so they are versioned; so is whether it keeps memories (`keep_memories`, ADR 0063's 4a′: loam.memory reads it at each write). When an agent is due, and its runs, live in loam.runs; its inbox in loam.inbox.
 
 Data flow (ADR 0066): every source has a level (loam.levels: `standard`, `restricted`, `private`). An agent is
 at the highest level its definition reads (`reach`, `level_of`): its scopes at loam's own levels, its grants' accounts,
@@ -79,7 +80,7 @@ SCOPES = ("read", "assigned", "write", "calendar", "contacts", "reading")  # rea
 # A new agent's scopes when none are given: only the goals you give it, which it reports back on. The narrowest an
 # agent can be (it must read or write), at `standard`, as assigning a goal is your share; anything more is asked for.
 NEW_SCOPES = frozenset({"assigned", "write"})
-VERSIONED = ("name", "description", "soul_md", "runtime", "model", "can_read", "can_assigned", "can_write", "can_calendar", "can_contacts", "can_reading",
+VERSIONED = ("name", "description", "soul_md", "runtime", "provider", "model", "can_read", "can_assigned", "can_write", "can_calendar", "can_contacts", "can_reading",
              "builtin_tools_json", "max_runs_per_day", "grants_json", "max_sends_per_hour", "max_cost_usd",
              "keep_transcripts", "vault_grants_json", "max_chats_per_day", "skills_json", "github_grants_json", "keep_memories", "clearance")
 RUNS_PER_DAY = 20  # the default daily cap: every run counts, whatever started it, except chat turns
@@ -750,6 +751,7 @@ def _check(fields: dict) -> None:
         raise Invalid("Chat turns per day: 1 to 1000")
     if not 0 <= fields["max_cost_usd"] <= MAX_COST:
         raise Invalid(f"Cost per run: 0 (no limit) to {MAX_COST} US dollars")
+    _check_provider(fields)
     openai = OPENAI_MODEL.match(fields["model"]) is not None
     named = {"codex": "Codex", "opencode": "OpenCode"}.get(fields["runtime"])
     if named and not openai:  # no default: what a ChatGPT plan offers changes (loam.chatgpt.models)
@@ -761,6 +763,19 @@ def _check(fields: dict) -> None:
         raise Invalid("Claude Code runs Claude models; for an OpenAI model pick the OpenCode or Codex runtime")
     if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):
         raise Invalid(why)
+
+
+def _check_provider(fields: dict) -> None:
+    """`provider`: '' (the runtime's subscription) or an API key's provider in loam.providers' registry, one that runs the
+    agent's runtime. staff-engineer: checked here, not by a CHECK, which migration 0104 had to rebuild the table to widen."""
+    from loam import providers  # here: providers imports this module
+
+    given = fields.get("provider", "")  # none in a database before migration 146
+    keyed = providers.KEYED.get(given)
+    if given and keyed is None:
+        raise Invalid(f"Runs on: an API key's provider ({', '.join(providers.KEYED)}), or nothing for the runtime's subscription")
+    if keyed and fields["runtime"] not in keyed.runtimes:
+        raise Invalid(f"The {keyed.label} runs {' or '.join(providers.RUNTIME_NAMES[r] for r in keyed.runtimes)} agents: pick that runtime")
 
 
 def _name_taken(name: str) -> ApiError:
@@ -778,7 +793,7 @@ def create(conn: sqlite3.Connection, fields: dict) -> sqlite3.Row:
     fields = {"max_runs_per_day": RUNS_PER_DAY, "can_contacts": 0, "can_reading": 0, "can_assigned": 0, "grants_json": "[]",
               "max_sends_per_hour": SENDS_PER_HOUR, "max_cost_usd": 0, "keep_transcripts": 0, "vault_grants_json": "[]",
               "max_chats_per_day": CHATS_PER_DAY, "skills_json": "[]", "github_grants_json": "[]", "keep_memories": 1,
-              "clearance": levels.NEW_AGENT} | fields
+              "clearance": levels.NEW_AGENT, "provider": ""} | fields
     _check(fields)
     fields["grants_json"] = _clean_grants(conn, None, json.loads(fields["grants_json"]))
     fields["vault_grants_json"] = _clean_vault_grants(conn, json.loads(fields["vault_grants_json"]))
@@ -878,11 +893,12 @@ def restore(conn: sqlite3.Connection, agent_id: int, version: int) -> sqlite3.Ro
         # staff-engineer: a field added after that version keeps its current value rather than failing the restore, but
         # a scope or grants it lacks are off, as `scopes` shows that version: restoring never widens access (nor mixes read and
         # assigned). Nor does it start keeping transcripts. Its grants are checked against the accounts as they are now
-        # (_apply): one above a ceiling refuses it. Its skills are those it had (none before skills existed), less any
+        # (_apply): one above a ceiling refuses it. A version from before `provider` ran on its runtime's subscription, so
+        # it does again. Its skills are those it had (none before skills existed), less any
         # deleted since. A restore never switches memory back on (ADR 0063, 4a′): the lower of the switch as it is now and
         # the version's, which one from before the switch existed (migration 112) lacks: then it stays as it is now.
         _apply(conn, row, _snapshot(row) | _columns(set()) | {"grants_json": "[]", "vault_grants_json": "[]", "keep_transcripts": 0, "skills_json": "[]",
-                                                              "github_grants_json": "[]"}
+                                                              "github_grants_json": "[]", "provider": ""}
                | {k: snapshot[k] for k in VERSIONED if k in snapshot}
                | {"keep_memories": min(row["keep_memories"], snapshot.get("keep_memories", row["keep_memories"]))}, now, restored_from=version)
     return get(conn, agent_id)
@@ -1088,6 +1104,7 @@ Code = Annotated[str, StringConstraints(strip_whitespace=True, max_length=16)]  
 Model = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80, pattern=r"^[A-Za-z0-9._:/@-]*$")]
 Scopes = Annotated[set[Literal[SCOPES]], Field(min_length=1)]
 Runtime = Literal["claude-code", "codex", "opencode"]
+ProviderKind = Annotated[str, StringConstraints(max_length=40)]  # '' or an API key's provider: checked against loam.providers
 BuiltinTools = list[Literal[BUILTIN_TOOLS]]
 RunsPerDay = Annotated[int, Field(ge=1, le=1000)]
 SendsPerHour = Annotated[int, Field(ge=1, le=1000)]
@@ -1136,6 +1153,7 @@ class AgentPatch(BaseModel):
     description: Description | None = None
     soul_md: Soul | None = None
     runtime: Runtime | None = None
+    provider: ProviderKind | None = None
     model: Model | None = None
     scopes: Scopes | None = None
     builtin_tools: BuiltinTools | None = None
@@ -1160,6 +1178,7 @@ class AgentCreate(BaseModel):
     description: Description = ""
     soul_md: Soul = ""
     runtime: Runtime = "claude-code"
+    provider: ProviderKind = ""
     model: Model = ""
     scopes: Scopes = Field(default_factory=lambda: set(NEW_SCOPES))
     builtin_tools: BuiltinTools = []

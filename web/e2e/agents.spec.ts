@@ -314,21 +314,23 @@ test('Agents: an agent whose runtime the runner lacks is marked, with why and th
 });
 
 test('Agents: Codex is offered only when the runner has it, and a grant it canâ€™t give is refused, not widened', async ({ page }) => {
-  // GET /agents' runtimes and GET /openai/models (loam's words, tests/test_codex.py), given to the page: this worker's
-  // loam was started without LOAM_RUNNER_RUNTIMES and holds no ChatGPT login.
+  // GET /agents' runtimes and GET /providers/chatgpt/models (loam's words, tests/test_codex.py), given to the page: this
+  // worker's loam was started without LOAM_RUNNER_RUNTIMES and holds no ChatGPT login.
   const listing = (url: URL) => url.pathname === '/ui/api/agents';
   await page.route(listing, async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     await route.fulfill({ json: { ...(await (await route.fetch()).json()), runtimes: ['claude-code', 'codex', 'opencode'] } });
   });
   const models = { codex: ['gpt-6.1-terra', 'gpt-6-luna'], opencode: ['gpt-6-luna', 'gpt-6-sol'] }; // what each can run of the account's
-  await page.route((url) => url.pathname === '/ui/api/openai/models', (route) =>
+  await page.route((url) => url.pathname === '/ui/api/providers/chatgpt/models', (route) =>
     route.fulfill({ json: { models: models[new URL(route.request().url()).searchParams.get('runtime') as keyof typeof models] } }));
   await toAgents(page);
   await page.getByRole('region', { name: 'Agents' }).getByRole('link', { name: 'New agent' }).click();
   await tab(page, 'Profile');
   const runtime = page.getByRole('combobox', { name: 'Runtime' });
-  await expect(runtime.locator('option')).toHaveText(['Claude Code', 'OpenCode', 'Codex']);
+  await expect(runtime).toHaveCount(0); // a runtime to pick only on ChatGPT
+  await page.getByRole('combobox', { name: 'Runs on' }).selectOption('chatgpt');
+  await expect(runtime.locator('option')).toHaveText(['OpenCode', 'Codex']);
   const model = page.getByRole('combobox', { name: 'Model' });
   await runtime.selectOption('opencode');
   await expect(model).toHaveValue('gpt-6-luna'); // the first the account offers that OpenCode can run
@@ -351,7 +353,8 @@ test('Agents: Codex is offered only when the runner has it, and a grant it canâ€
   await page.unroute(listing);
   await page.reload(); // loam doesn't know what the runner has: Codex isn't offered to a new agent
   await tab(page, 'Profile');
-  await expect(runtime.locator('option')).toHaveText(['Claude Code', 'OpenCode']);
+  await page.getByRole('combobox', { name: 'Runs on' }).selectOption('chatgpt');
+  await expect(runtime.locator('option')).toHaveText(['OpenCode']);
 });
 
 test('User & Memory: what the agents remember, grouped, filtered and searched; the old Memory tab lands there, and Delete', async ({ page, playwright, baseURL }) => {

@@ -314,22 +314,25 @@ def test_each_runtime_takes_only_its_own_models(owner, runtime, model, ok):
 
 
 def test_the_agent_page_lists_the_accounts_models_its_runtime_can_run_for_your_session_only(app, owner, mint, monkeypatch):
-    """The account's models in its order; for OpenCode only those it knows, so the first is the one runner-check.sh picks."""
+    """The account's models in its order; for OpenCode only those it knows, so the first is the one runner-check.sh picks.
+    GET /providers/chatgpt/models (ADR 0071), which took over from GET /openai/models."""
     asked = []
-    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: asked.append(1) or ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"])
-    r = owner.get("/ui/api/openai/models?runtime=codex")
+    models = "/ui/api/providers/chatgpt/models"
+    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet, *_: asked.append(1) or ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"])
+    r = owner.get(f"{models}?runtime=codex")
     assert (r.status_code, r.json(), asked) == (200, {"models": ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]}, [1])
-    assert owner.get("/ui/api/openai/models?runtime=opencode").json() == {"models": ["gpt-6.1-sol", "gpt-6-luna"]}
-    assert owner.get("/ui/api/openai/models").status_code == 422  # every caller says which runtime
-    assert owner.get("/ui/api/openai/models?runtime=claude-code").status_code == 422
+    assert owner.get(f"{models}?runtime=opencode").json() == {"models": ["gpt-6.1-sol", "gpt-6-luna"]}
+    assert owner.get(models).status_code == 422  # every caller says which runtime
+    assert owner.get(f"{models}?runtime=claude-code").status_code == 422
+    assert owner.get("/ui/api/openai/models?runtime=codex").status_code == 404  # the old route is gone
     agent = bearer(app, mint("assistant")["token"])
-    assert agent.get(f"{API}/openai/models?runtime=opencode").status_code == 404  # no token reaches it
-    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: ["gpt-6.1-terra", "gpt-9"])
-    none = owner.get("/ui/api/openai/models?runtime=opencode")
+    assert agent.get(f"{API}/providers/chatgpt/models?runtime=opencode").status_code == 404  # no token reaches it
+    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet, *_: ["gpt-6.1-terra", "gpt-9"])
+    none = owner.get(f"{models}?runtime=opencode")
     assert none.status_code == 409 and none.json()["error"]["code"] == "runtime_no_models"
     assert "newer OpenCode" in none.json()["error"]["message"]
-    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet: (_ for _ in ()).throw(chatgpt._expired()))
-    gone = owner.get("/ui/api/openai/models?runtime=opencode")
+    monkeypatch.setattr(chatgpt, "models", lambda conn, fernet, *_: (_ for _ in ()).throw(chatgpt._expired()))
+    gone = owner.get(f"{models}?runtime=opencode")
     assert gone.status_code == 409 and gone.json()["error"]["code"] == "subscription_expired"
 
 

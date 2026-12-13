@@ -1,16 +1,18 @@
 <script lang="ts">
   // Settings → Agents → Providers' cards (loam.providers, ADR 0071), and Setup's Agents step's (AgentsStep.svelte): a card
   // per provider with its one state, the one next action a state that needs you has, and, unfolded, where it's kept and
-  // since when, the agents on it, Check now and, for ChatGPT, Remove. ChatGPT signs in in a dialog (ChatGPTSignIn.svelte).
-  // Claude's dialog guides the command on the computer loam runs on, and checks again: no field takes the token, ever
-  // (Anthropic's terms, ADR 0062). Remove names the agents that stop and asks for the 6-digit code once the server says
-  // it needs it (lib/freshcode). Nothing shown here is a value: loam answers none.
+  // since when, the agents on it, Check now and, for ChatGPT and an API key, Remove. ChatGPT signs in in a dialog
+  // (ChatGPTSignIn.svelte), an API key is pasted in one (ApiKeyConnect.svelte). Claude's dialog guides the command on the
+  // computer loam runs on, and checks again: no field takes the token, ever (Anthropic's terms, ADR 0062). Remove names
+  // the agents that stop and asks for the 6-digit code once the server says it needs it (lib/freshcode). `choose()`, for
+  // Settings' Add a provider, offers each one not added yet. Nothing shown here is a value: loam answers none.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import { ago } from '../lib/format';
   import { FreshCode } from '../lib/freshcode.svelte';
   import { installCommand, meta, nextAction, notice, removeText, runtimeNames, STATE_LABEL, TONE, type Provider, type Providers } from '../lib/providers';
   import { toast } from '../lib/toasts.svelte';
+  import ApiKeyConnect from './ApiKeyConnect.svelte';
   import ChatGPTSignIn from './ChatGPTSignIn.svelte';
   import CodeField from './CodeField.svelte';
   import Icon from './Icon.svelte';
@@ -23,20 +25,28 @@
   let data = $state<Providers | null>(null);
   let loadError = $state('');
   let open = $state<Record<string, boolean>>({});
-  let flow = $state<{ kind: 'chatgpt' | 'claude'; replacing: boolean } | null>(null);
+  let flow = $state<{ kind: Provider['kind']; replacing: boolean } | null>(null);
   let checked = $state<Record<string, { text: string; ok: boolean }>>({});
   let checking = $state('');
-  let removing = $state(false);
+  let removing = $state(''); // the kind whose Remove asks to be sure
   let removeError = $state('');
   let busy = $state(false);
   const gate = new FreshCode();
   let claudeDialog = $state<HTMLDialogElement>();
+  let chooser = $state<HTMLDialogElement>();
+  let choosing = $state(false);
   let keep = $state<HTMLButtonElement>(); // Remove's Cancel, which the focus goes to: Enter never removes by accident
 
   const SETUP = 'claude setup-token';
   const HOW = {
     chatgpt: 'loam keeps the login in its own database, encrypted with a key that never goes into a backup, and renews it itself. Each run gets a short-lived access token, never the login that renews it, and its runner reaches chatgpt.com only.',
     claude: 'Each Claude Code run gets the token for that run only. An agent with Shell can read it while it runs, but its runner reaches api.anthropic.com only, so it can’t send it anywhere else. loam never sends it to Anthropic itself.',
+    anthropic: 'Kept by loam, encrypted, with a key that never goes into a backup. Each run gets the key for that run only: an agent with Shell can read it while it runs, and its runner reaches api.anthropic.com only. loam checks it with Anthropic from its own server, never from your browser.',
+  };
+  const CHOICE: Record<Provider['kind'], string> = {
+    chatgpt: 'Pay for ChatGPT Plus or Pro? Use it: agents run in Codex or OpenCode, within your plan’s limits.',
+    claude: 'Pay for Claude Pro or Max? Use it: agents run in Claude Code, within your plan’s limits. Set up on the computer loam runs on.',
+    anthropic: 'Claude models without a subscription, billed per use at Anthropic. Added here, in the browser.',
   };
 
   function failed(err: unknown): string {
@@ -64,7 +74,21 @@
 
   function act(p: Provider) {
     if (p.kind === 'claude') return void openClaude();
-    flow = { kind: 'chatgpt', replacing: p.state !== 'not_connected' };
+    flow = { kind: p.kind, replacing: p.state !== 'not_connected' };
+  }
+
+  /** Add a provider: each one, those added already said so. */
+  export async function choose() {
+    if (!data) return void toast(loadError || 'Still loading the providers: try again in a moment.', { tone: 'error' });
+    choosing = true;
+    await tick();
+    chooser?.showModal();
+  }
+
+  function chosen(p?: Provider) {
+    chooser?.close();
+    choosing = false;
+    if (p) act(p);
   }
 
   async function openClaude() {
@@ -112,15 +136,15 @@
     }
   }
 
-  async function remove(e: SubmitEvent) {
+  async function remove(e: SubmitEvent, p: Provider) {
     e.preventDefault();
     [busy, removeError] = [true, ''];
     try {
-      await api.del('/providers/chatgpt', gate.with({}));
+      await api.del(`/providers/${p.kind}`, gate.with({}));
       gate.done();
-      [removing, open.chatgpt] = [false, false];
-      delete checked.chatgpt;
-      toast('Removed ChatGPT');
+      [removing, open[p.kind]] = ['', false];
+      delete checked[p.kind];
+      toast(`Removed ${p.label}`);
       await load();
     } catch (err) {
       if (!gate.caught(err)) removeError = failed(err);
@@ -129,15 +153,15 @@
     }
   }
 
-  async function askRemove() {
-    removing = true;
+  async function askRemove(p: Provider) {
+    removing = p.kind;
     await tick();
     keep?.focus();
   }
 
   function cancelRemove() {
     gate.done();
-    [removing, removeError] = [false, ''];
+    [removing, removeError] = ['', ''];
   }
 
   const shell = (p: Provider) => p.used_by.filter((a) => a.shell);
@@ -171,6 +195,9 @@
         </div>
         {#if said}<p class="notice {TONE[p.state] === 'failed' ? 'danger' : 'warn'}">{said}</p>{/if}
         {#if p.not_built}<p class="notice warn">{p.not_built}</p>{/if}
+        {#if p.add === 'api_key' && detailed(p)}
+          <p class="notice">The monthly spend limit of the key’s workspace, in the Claude Console under Spend limits, is the cap on what your agents spend on it. Anthropic has no limit per key.</p>
+        {/if}
         {#if p.kind === 'chatgpt'}
           <p class="notice">Agents with Shell on ChatGPT can read your ChatGPT conversation history: give Shell only to agents you’d trust with it.
             {#if shell(p).length}Shell is on for
@@ -184,11 +211,15 @@
                 <dt>Kept</dt><dd>By loam, encrypted; renewed on its own</dd>
                 {#if p.saved_at}<dt>Signed in or renewed</dt><dd>{ago(p.saved_at)}</dd>{/if}
               {:else if p.where === 'elsewhere'}
-                <dt>Kept</dt><dd>On the computer loam runs on, in Infisical or .env. loam can’t tell when it expires there.</dd>
+                <dt>Kept</dt><dd>On the computer loam runs on, in Infisical or .env.{p.kind === 'claude' ? ' loam can’t tell when it expires there.' : ''}</dd>
               {:else}
                 <dt>Kept</dt><dd>By loam, encrypted</dd>
                 {#if p.saved_at}<dt>Saved</dt><dd>{ago(p.saved_at)}</dd>{/if}
                 {#if p.expires_around}<dt>Expires around</dt><dd>{ago(p.expires_around)}</dd>{/if}
+              {/if}
+              {#if p.add === 'api_key'}
+                <dt>Billed</dt><dd>Per use, at Anthropic</dd>
+                <dt>Spend cap</dt><dd>Its workspace’s monthly spend limit, in the Claude Console</dd>
               {/if}
               <dt>Its runs reach</dt><dd>{p.egress} only</dd>
               <dt>Runs in</dt><dd>{runtimeNames(p)}</dd>
@@ -198,28 +229,31 @@
               {#if p.used_by.length}
                 <ul class="used">{#each p.used_by as a (a.id)}<li><a href="#/settings/agents/{a.id}">{a.name}</a></li>{/each}</ul>
               {:else}
-                <p class="hint">No agent runs on it yet: an agent on {runtimeNames(p, 'or')} does.</p>
+                <p class="hint">{p.add === 'api_key' ? 'No agent runs on it yet. Pick it on an agent’s Profile, under Runs on.'
+                  : `No agent runs on it yet: an agent on ${runtimeNames(p, 'or')} does, unless it runs on an API key.`}</p>
               {/if}
             </div>
             <div class="row">
               <button type="button" class="btn" disabled={checking === p.kind} onclick={() => check(p)}><Icon name="sync" size={15} />{checking === p.kind ? 'Checking…' : p.kind === 'claude' ? 'Check again' : 'Check now'}</button>
-              {#if !action && p.state !== 'elsewhere'}<button type="button" class="btn" onclick={() => act(p)}>{p.kind === 'chatgpt' ? 'Sign in again' : 'Make a new token'}</button>{/if}
-              {#if p.kind === 'chatgpt' && !removing}<button type="button" class="btn quiet danger" onclick={askRemove}><Icon name="trash" size={15} />Remove</button>{/if}
+              {#if !action && p.state !== 'elsewhere'}<button type="button" class="btn" onclick={() => act(p)}>{{ chatgpt: 'Sign in again', claude: 'Make a new token', anthropic: 'Replace the key' }[p.kind]}</button>{/if}
+              {#if p.kind !== 'claude' && p.where === 'loam' && removing !== p.kind}<button type="button" class="btn quiet danger" aria-label="Remove {p.label}" onclick={() => askRemove(p)}><Icon name="trash" size={15} />Remove</button>{/if}
             </div>
             {#if checked[p.kind]}<p class="checked" class:ok={checked[p.kind].ok} role="status">{checked[p.kind].text}</p>{/if}
-            {#if p.where === 'elsewhere'}
+            {#if p.where === 'elsewhere' && p.kind !== 'claude'}
+              <p class="hint">Set on the computer loam runs on: change or remove it there.</p>
+            {:else if p.where === 'elsewhere'}
               <p class="hint">Set on the computer loam runs on: change or remove it there, with <code>scripts/claude-token.sh</code>.</p>
             {:else if p.kind === 'claude'}
               <p class="hint">Settings → Secrets removes it from loam’s store.</p>
             {/if}
-            {#if removing && p.kind === 'chatgpt'}
-              <form class="danger-zone" onsubmit={remove}>
+            {#if removing === p.kind}
+              <form class="danger-zone" onsubmit={(e) => remove(e, p)}>
                 <p>{removeText(p)}</p>
                 {#if gate.asked}<CodeField bind:code={gate.code} said={gate.asked} tries={gate.tries} />{/if}
                 {#if removeError}<p class="error" role="alert">{removeError}</p>{/if}
                 <div class="row split">
                   <button type="button" class="btn quiet" bind:this={keep} onclick={cancelRemove}>Cancel</button>
-                  <button class="btn danger" disabled={busy}>{busy ? 'Removing…' : 'Remove ChatGPT'}</button>
+                  <button class="btn danger" disabled={busy}>{busy ? 'Removing…' : `Remove ${p.label}`}</button>
                 </div>
               </form>
             {/if}
@@ -229,11 +263,40 @@
       </section>
     {/each}
   </div>
-  <p class="moved">Logins and tokens are kept encrypted and never shown again, not even in part.</p>
+  <p class="moved">Logins, tokens and keys are kept encrypted and never shown again, not even in part.</p>
 {/if}
 
 {#if flow?.kind === 'chatgpt'}
   <ChatGPTSignIn replacing={flow.replacing} onclose={() => (flow = null)} onconnected={load} />
+{/if}
+
+{#if flow?.kind === 'anthropic' && data}
+  {@const p = data.providers.find((x) => x.kind === 'anthropic')}
+  {#if p}<ApiKeyConnect {p} replacing={flow.replacing} onclose={() => (flow = null)} onconnected={load} />{/if}
+{/if}
+
+{#if choosing && data}
+  <dialog bind:this={chooser} class="flow" aria-modal="true" aria-labelledby="{uid}-choose-h" oncancel={(e) => { e.preventDefault(); chosen(); }}>
+    <header>
+      <h2 id="{uid}-choose-h">Add a provider</h2>
+      <button type="button" class="iconbtn" aria-label="Close" onclick={() => chosen()}><Icon name="close" size={18} /></button>
+    </header>
+    <p>Pick what you pay for. Each agent then picks one on its Profile.</p>
+    <ul class="choices">
+      {#each data.providers as p (p.kind)}
+        <li>
+          {#if p.state === 'not_connected'}
+            <button type="button" class="choice" onclick={() => chosen(p)}><strong>{p.add === 'api_key' ? p.label : `${p.label} subscription`}</strong><span>{CHOICE[p.kind]}</span></button>
+          {:else}
+            <div class="choice taken"><strong>{p.add === 'api_key' ? p.label : `${p.label} subscription`}</strong><span>{p.state === 'unavailable' ? 'Can’t be checked now: see its card.' : 'Added already: see its card.'}</span></div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    <details class="how"><summary>Which should I pick?</summary>
+      <p>Already pay for Claude or ChatGPT? Use that: runs count against your plan’s limits and cost nothing extra. No subscription, or want a model neither offers? Use an API key, and cap its spending at the service.</p></details>
+    <div class="row"><button type="button" class="btn quiet" onclick={() => chosen()}>Cancel</button></div>
+  </dialog>
 {/if}
 
 {#if flow?.kind === 'claude'}
@@ -310,6 +373,13 @@
   .cmd { display: flex; align-items: center; gap: var(--s2); max-width: 480px; }
   .cmd code { flex: 1; min-width: 0; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
     user-select: all; }
+  .choices { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  .choices li { border-bottom: 1px solid var(--line); }
+  .choice { display: grid; gap: 2px; width: 100%; min-height: 56px; padding: var(--s2); border: 0; background: none; color: var(--ink); text-align: left; font: inherit; }
+  button.choice { cursor: pointer; border-radius: var(--radius); }
+  button.choice:hover { background: var(--hover); }
+  .choice span { font-size: var(--fs-sm); color: var(--ink-3); }
+  .choice.taken strong { color: var(--ink-2); }
   @media (max-width: 600px) {
     dialog.flow { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; border-radius: 0; padding: var(--s4); }
   }
