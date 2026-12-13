@@ -14,6 +14,7 @@
   import { integrations } from './lib/integrations.svelte';
   import { board, focusHash, focusOf } from './lib/board.svelte';
   import { bind, install } from './lib/keys';
+  import { stayInLoam } from './lib/loamlinks';
   import { hashOf, startPage } from './lib/startpage.svelte';
   import { navThemes, PHONE } from './lib/navthemes.svelte';
   import { adoptKept, endSession, loadMe, logOut, onWiped, session } from './lib/session.svelte';
@@ -301,6 +302,8 @@
     const goOnline = () => (connection.online = true) && refresh();
     const goOffline = () => (connection.online = false);
     window.addEventListener('hashchange', onHash);
+    // A link to a page of loam opens here, not in a second window (lib/loamlinks).
+    document.addEventListener('click', stayInLoam);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online', goOnline);
@@ -310,6 +313,7 @@
       unbindSearch();
       clearInterval(timer);
       window.removeEventListener('hashchange', onHash);
+      document.removeEventListener('click', stayInLoam);
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', goOnline);
