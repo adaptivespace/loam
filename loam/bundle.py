@@ -204,7 +204,7 @@ from fastapi import APIRouter, Depends, Request
 from loam import agents, auth, chatgpt, mcp, tokens
 from loam.config import Settings
 from loam.http import ApiError, get_db
-from loam.secrets import SecretError, SecretStore
+from loam.secrets import CLAUDE_TOKEN, SecretError, SecretStore
 
 # loam's runtime-neutral names (agents.BUILTIN_TOOLS) → Claude Code's tool names.
 CLAUDE_TOOLS = {"bash": "Bash", "edit": "Edit", "glob": "Glob", "grep": "Grep", "read": "Read",
@@ -507,9 +507,6 @@ class Keys:
     store: SecretStore
     conn: sqlite3.Connection
     settings: Settings
-
-
-CLAUDE_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # the variable Claude Code reads, and the secret's name wherever it's stored
 
 
 def _claude_token(keys: Keys, until: datetime) -> dict[str, str]:

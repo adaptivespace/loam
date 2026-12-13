@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
 from fake_vault import VaultRemote
-from loam import db
+from loam import db, secrets
 from loam.integrations import core, engine, store
 from loam.integrations.scheduler import Scheduler
 from loam.agents import OWNER_ID as ME
@@ -938,6 +938,20 @@ def test_loams_own_settings_cant_be_an_integrations_secret_and_an_old_row_naming
         conn.execute("UPDATE integration SET secret_refs_json = ? WHERE id = ?", ('{"url": "TEST_ICS_URL"}', iid))
     sync(app, iid)  # the scheduler went on: the next run, with an ordinary name, reaches the remote
     assert ics.calls >= 1 and detail(owner, iid)["health"] == "ok"
+
+
+def test_claudes_token_cant_be_an_integrations_secret(app, owner, monkeypatch):
+    """#71: the Claude subscription's token is for agent runs only; no integration may send it to a host of its own."""
+    ics = IcsRemote(monkeypatch)
+    app.state.integrations.transport = ics.transport
+    monkeypatch.setenv(secrets.CLAUDE_TOKEN, "https://example.org/feed.ics?claude-token-value")
+    for ref in (secrets.CLAUDE_TOKEN, secrets.CLAUDE_TOKEN.lower()):
+        made = owner.post(INT, json={"code": owner.code(), "kind": "ics", "name": "x", "secret_refs": {"url": ref}})
+        assert made.status_code == 422 and "for agent runs only" in made.json()["error"]["message"]
+    iid = owner.post(INT, json={"code": owner.code(), **ics.body, "name": "Work"}).json()["id"]
+    refused = owner.patch(f"{INT}/{iid}", json={"secret_refs": {"url": secrets.CLAUDE_TOKEN}})
+    assert refused.status_code == 422 and "for agent runs only" in refused.json()["error"]["message"]
+    assert detail(owner, iid)["secret_refs"] == {"url": "TEST_ICS_URL"} and ics.calls == 0
 
 
 def test_events_window_tags_and_calendars(app, owner, remote, integration):

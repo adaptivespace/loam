@@ -81,6 +81,13 @@ def _checked(body: Change) -> dict[str, str]:
             raise _invalid("A secret's name is capital letters, digits and _, starting with a letter, at most 64 characters")
         if why := secrets.reserved(name):
             raise _invalid(why)
+    # #71: no field in loam takes the Claude subscription's token (Anthropic's terms); it goes in on the host. Refused here,
+    # in a save only, never in secrets.reserved(): SecretStore.resolve asks that too, so a run couldn't read the token from
+    # anywhere. One saved before this still runs, and can be removed.
+    if secrets.CLAUDE_TOKEN in save:
+        raise _invalid(f"{secrets.CLAUDE_TOKEN}, your Claude subscription's token, isn't saved here. Settings → Agents → "
+                       "Providers → Claude shows the step on the computer loam runs on: install.sh --agents, from a release, "
+                       "or scripts/claude-token.sh, in a checkout")
     for name, value in save.items():
         if why := _unkept(value):
             raise _invalid(f"{name}: {why}")
