@@ -10,6 +10,7 @@ describe('Settings → Secrets (ADR 0061)', () => {
     expect(nameProblem('https://cal.example/feed?token=abc123')).not.toContain('abc123');
     expect([nameProblem('cal_url'), nameProblem('1ST'), nameProblem('X'.repeat(65))].every(Boolean)).toBe(true);
     expect(nameProblem('LOAM_TOTP_KEY')).toMatch(/loam’s own setting/);
+    expect(nameProblem('CLAUDE_CODE_OAUTH_TOKEN')).toMatch(/Settings → Agents → Providers → Claude .* scripts\/claude-token\.sh/);
   });
 
   it('says what stops working before a removal', () => {

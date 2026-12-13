@@ -5,6 +5,8 @@ import dataclasses
 import json
 import logging
 import secrets as random
+import subprocess
+import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -193,6 +195,13 @@ def test_claudes_token_is_never_saved_here_but_one_saved_before_still_runs_and_c
     assert [tuple(r) for r in conn.execute("SELECT name, action FROM secret_log")] == [(CLAUDE, "saved"), (CLAUDE, "removed")]
 
 
+@pytest.mark.parametrize("module", ["loam.tokens", "loam.integrations.api", "loam.secrets_api", "loam.bundle"])
+def test_each_module_on_the_secrets_path_imports_first_in_a_fresh_interpreter(module):
+    """No import cycle through secrets_api: conftest imports loam.app first, which would hide one from every other test."""
+    done = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=Path(__file__).parent.parent, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
 def test_the_list_says_what_uses_a_name_and_what_the_environment_overrides(owner, clock, monkeypatch):
     made = owner.post(INT, json={"code": owner.code(), "kind": "ics", "name": "Work calendar", "secret_refs": {"url": "CAL_URL"}})
     assert made.status_code == 201, made.text
@@ -275,7 +284,7 @@ def test_no_value_is_ever_shown_logged_kept_in_clear_or_handed_out(app, settings
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     code = clock.code(owner.totp_secret)
     for body, status in (({"save": {"DAV_PASSWORD": canary * 300}}, 422), ({"save": {"DAV_PASSWORD": canary}, "remove": ["NOPE"]}, 404),
-                         ({"save": {"IN_ENV": canary}}, 409)):
+                         ({"save": {"IN_ENV": canary}}, 409), ({"save": {"CLAUDE_CODE_OAUTH_TOKEN": canary}}, 422)):
         assert call(change(owner, clock, code, **body)).status_code == status
     assert call(change(owner, clock, wrong(code), save={"DAV_PASSWORD": canary})).status_code == 400
     assert call(change(owner, clock, code, save={"DAV_USER": CALDAV_USER, "DAV_PASSWORD": "a-first-value-1"})).status_code == 200
