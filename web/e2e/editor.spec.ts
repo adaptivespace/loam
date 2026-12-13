@@ -379,3 +379,34 @@ test('a logout in another tab leaves no draft on disk, though this tab was mid-e
     await page.request.delete(`/ui/api/integrations/${vault}`, { headers });
   }
 });
+
+test('a link to a page of loam in a note opens here, not in a second window; a link elsewhere still opens apart', async ({ page, context }) => {
+  const { vault, headers } = await connect(page);
+  const path = `📘 Knowledge/Concepts/Links ${Date.now()}.md`;
+  // The link's open icon, its last 1.25 em (@atomic-editor/editor's linkIconHitTarget): the words themselves are for editing.
+  const icon = async (name: string) => {
+    const link = page.getByRole('region', { name: 'Note' }).locator('.cm-atomic-link', { hasText: name });
+    const box = (await link.boundingBox())!;
+    await link.click({ position: { x: box.width - 4, y: box.height / 2 } });
+  };
+  await context.route('https://example.com/**', (route) => route.fulfill({ body: 'away' })); // no network in a test
+  try {
+    const origin = await page.evaluate(() => location.origin); // this file's URL is the vault's address
+    const body = `---\ntitle: Links\n---\n\nTo [the settings](${origin}/#/settings) and [elsewhere](https://example.com/away).\n`;
+    expect((await page.request.put(at(vault, path), { headers, data: { body } })).status()).toBe(201);
+    await page.goto(href(vault, path));
+    await expect(page.getByRole('region', { name: 'Note' }).locator('.cm-atomic-link')).toHaveCount(2);
+
+    const [apart] = await Promise.all([context.waitForEvent('page'), icon('elsewhere')]);
+    await expect.poll(() => apart.url()).toContain('example.com/away');
+    await apart.close();
+
+    await icon('the settings');
+    await expect(page).toHaveURL(`${origin}/#/settings`);
+    expect(context.pages()).toEqual([page]);
+  } finally {
+    const now = await page.request.get(at(vault, path));
+    if (now.ok()) await page.request.delete(`${at(vault, path)}?etag=${(await now.json()).etag}`, { headers });
+    await page.request.delete(`/ui/api/integrations/${vault}`, { headers });
+  }
+});

@@ -16,6 +16,7 @@ import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '
 import type { MarkdownConfig } from '@lezer/markdown';
 import { across } from './across';
 import { ACROSS } from './knowledge';
+import { loamPage } from './loamlinks';
 import { TASK, taskElement } from './tasks';
 
 export type Hooks = {
@@ -257,10 +258,15 @@ function images(view: EditorView, files: FileList | undefined | null, at: number
  *  other. None under Vite's dev server, which sends no CSP. */
 const nonce = () => document.querySelector<HTMLMetaElement>('meta[name="csp-nonce"]')?.content ?? '';
 
-/** A Markdown link clicked: the page's own (a link into another vault), else a web address in a tab of its own; any
- *  other scheme, nothing. */
-const opener = (hooks: Hooks) => (url: string) =>
-  hooks.link?.(url) || (/^https?:\/\//i.test(url) && void window.open(url, '_blank', 'noopener,noreferrer'));
+/** A Markdown link clicked: the page's own (a link into another vault), a page of loam here (lib/loamlinks), else a
+ *  web address in a tab of its own; any other scheme, nothing. The editor passes no click, so a Ctrl- or Cmd-click on
+ *  a page of loam opens it here too. */
+const opener = (hooks: Hooks) => (url: string) => {
+  if (hooks.link?.(url)) return;
+  const page = loamPage(url);
+  if (page) location.hash = page;
+  else if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
+};
 
 /** The editor's extensions: live preview, or raw (every character shown, in a monospace face). */
 export function extensions(hooks: Hooks, raw: boolean): Extension[] {
