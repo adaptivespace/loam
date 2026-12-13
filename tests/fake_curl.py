@@ -1,6 +1,7 @@
 """Stand-in for `docker run … curlimages/curl ARGS` in tests/test_scripts.py (see tests/fake_bin/docker): curl as seen
-from the runner and socket-proxy networks. Each runner network's egress proxy lets only its runtime's provider through
-(api.anthropic.com on loam-runners, chatgpt.com on loam-runners-openai), nothing else is reachable, outside names
+from the runner and socket-proxy networks. Each runner network's egress proxy lets only its provider through
+(api.anthropic.com on loam-runners, chatgpt.com on loam-runners-openai, openrouter.ai on loam-runners-openrouter),
+nothing else is reachable, outside names
 don't resolve; the socket proxy answers /_ping, refuses /images, and records the containers it creates. Starting one
 runs the real runner entrypoint against FAKE_LOAM_URL, with FAKE_CLAUDE_BIN's claude, opencode and codex."""
 
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ["FAKE_DATA"]).parent
-PROVIDERS = {"loam-runners": "api.anthropic.com", "loam-runners-openai": "chatgpt.com"}
+PROVIDERS = {"loam-runners": "api.anthropic.com", "loam-runners-openai": "chatgpt.com", "loam-runners-openrouter": "openrouter.ai"}
 
 
 def main(args: list[str]) -> int:

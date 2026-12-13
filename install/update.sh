@@ -428,7 +428,7 @@ kept_as() { # kept_as <what restore_db printed>: what became of the database it 
 stopped="" # set by Ctrl-C (or a TERM) while loam starts: wait_healthy gives up, and the update rolls back
 start() { # compose up, the egress proxies restarted on runner/'s lists if agents are set up, then wait until healthy
   compose up -d || return 1
-  if [ -n "$runtimes" ]; then docker restart loam-egress loam-egress-openai >/dev/null || return 1; fi
+  if [ -n "$runtimes" ]; then docker restart loam-egress loam-egress-openai loam-egress-openrouter >/dev/null || return 1; fi
   wait_healthy
 }
 

@@ -117,6 +117,8 @@ export const RUNS_ON: { kind: string; label: string; provider: string; runtimes:
     reach: 'On your Claude subscription, within its limits, in Claude Code. Its runs reach api.anthropic.com only.' },
   { kind: 'anthropic', label: 'Anthropic API key', provider: 'anthropic', runtimes: ['claude-code'],
     reach: 'On your Anthropic API key, billed per use, in Claude Code. Its runs reach api.anthropic.com only. The monthly spend limit of the key’s workspace, in the Claude Console, is the cap on what it spends.' },
+  { kind: 'openrouter', label: 'OpenRouter', provider: 'openrouter', runtimes: ['opencode'],
+    reach: 'On your OpenRouter key, billed per use, in OpenCode. Its runs reach openrouter.ai only, on a network of their own. Cost per run isn’t enforced on OpenRouter: the key’s credit limit is your cap.' },
 ];
 /** The kind of provider an agent runs on: its `provider`, or its runtime's subscription. */
 export const runsOn = (f: { provider?: string; runtime: Runtime }) => RUNS_ON.find((o) => o.kind === f.provider)?.kind ?? (onChatGPT(f.runtime) ? 'chatgpt' : 'claude');
@@ -142,22 +144,26 @@ export const TOOLS: [Tool, string][] = [
   ['bash', 'Shell'], ['webfetch', 'Web fetch'], ['websearch', 'Web search'],
 ];
 
-/** The hosts a run can reach besides loam: its runtime's model provider, the one host its egress
- *  proxy lets through (runner/egress-*.hosts; tests/test_runner.py keeps these equal). Per-agent hosts aren't built. */
-export const EGRESS: Record<Runtime, string[]> = { 'claude-code': ['api.anthropic.com'], opencode: ['chatgpt.com'], codex: ['chatgpt.com'] };
+/** The hosts a run can reach besides loam, by what it runs on (runsOn): its provider's, the one host its egress proxy
+ *  lets through (runner/egress-*.hosts; tests/test_runner.py keeps these equal). Per-agent hosts aren't built. */
+export const EGRESS: Record<string, string[]> = { claude: ['api.anthropic.com'], anthropic: ['api.anthropic.com'], chatgpt: ['chatgpt.com'],
+  openrouter: ['openrouter.ai'] };
 
 // 'schedule': a run its Schedule started, before an earlier change removed it; the run log still lists those.
 export const TRIGGERS: Record<Run['trigger'], string> = { schedule: 'Schedule (removed)', manual: 'Run now', inbox: 'Inbox', chat: 'Chat' };
 
 const OPENAI_MODEL = /^(openai\/)?(gpt|o\d|codex)[\w.-]*$/; // as loam checks an OpenCode or Codex agent's model (loam/agents.py)
 export const isOpenAIModel = (model: string) => OPENAI_MODEL.test(model.trim());
+/** The agent's model as a list names it: itself, or a saved `openai/<id>` as `<id>`, as ChatGPT's lists name ids alone
+ *  (OpenRouter's name `openai/<id>` itself). */
+const asOffered = (offered: string[], model: string) => (offered.includes(model.trim()) ? model.trim() : model.trim().replace(/^openai\//, ''));
 
 /** The Model list of an agent whose provider lists its models (modelsPath): for OpenCode or Codex the models your
  *  ChatGPT account offers that its runtime can run, the first marked as the default (`first`), and the agent's own model
  *  at the end when it isn't among them (any more), so a saved one never vanishes from the form unseen. A saved
  *  `openai/<id>` stays as saved when `<id>` is offered. */
 export function modelOptions(offered: string[], current: string, first = ' (default)'): { value: string; label: string }[] {
-  const bare = current.trim().replace(/^openai\//, '');
+  const bare = asOffered(offered, current);
   const options = offered.map((m, i) => ({ value: m === bare ? current : m, label: i === 0 ? `${m}${first}` : m }));
   if (bare && !offered.includes(bare)) options.push({ value: current, label: `${current} (can't run now)` });
   return options;
@@ -168,7 +174,7 @@ export function modelOptions(offered: string[], current: string, first = ' (defa
  *  else the list's first, the rule scripts/runner-check.sh picks its check agent's model by: the first model your
  *  account offers that the runtime can run. */
 export function modelFor(offered: string[], model: string, runtime: Runtime, saved: { runtime: Runtime; model: string } | null): string {
-  if (offered.includes(model.trim().replace(/^openai\//, '')) || (saved?.runtime === runtime && saved.model === model)) return model;
+  if (offered.includes(asOffered(offered, model)) || (saved?.runtime === runtime && saved.model === model)) return model;
   return offered[0] ?? model;
 }
 
@@ -178,8 +184,10 @@ export function runsToday(today: number, max: number): { label: string; capped: 
   return { label: `${today} of ${max} run${max === 1 ? '' : 's'} today`, capped: today >= max };
 }
 
-/** What the cost limit per run does for a runtime: Claude Code enforces it, OpenCode and Codex can't. */
-export function costLimitNote(runtime: Runtime, max: number | null): string {
+/** What the cost limit per run does for a runtime: Claude Code enforces it, OpenCode and Codex can't; on OpenRouter, the
+ *  key's credit limit is the cap (ADR 0071). */
+export function costLimitNote(runtime: Runtime, max: number | null, provider = ''): string {
+  if (provider === 'openrouter') return 'Cost per run isn’t enforced on OpenRouter: the key’s credit limit is your cap.';
   if (runtime === 'opencode') return 'Not enforced for OpenCode: it has no cost limit, and prices a run on your ChatGPT subscription at 0.';
   if (runtime === 'codex') return 'Not enforced for Codex: it has no cost limit, and reports no price for a run on your ChatGPT subscription.';
   return max ? `Claude Code stops a run once its API-equivalent cost reaches $${max}; the last model response can take it a little over. 0: no limit.`

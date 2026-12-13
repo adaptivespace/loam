@@ -156,7 +156,7 @@ def box(tmp_path, settings) -> Box:
     # The zone loam runs on is stored, as scripts/timezone.sh stores it: deploys and starts keep it
     (tmp_path / "infisical" / "loam" / "LOAM_TIMEZONE").write_text(settings.timezone)
     # loam on compose.yml's networks: its own default one (as the fake names it), and the runners'
-    (tmp_path / "networks").write_text("checkout_default\nloam-runners\nloam-runners-openai\nloam-docker\n")
+    (tmp_path / "networks").write_text("checkout_default\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\nloam-docker\n")
     return b
 
 
@@ -1085,7 +1085,7 @@ def test_runner_setup_builds_starts_and_checks_the_runner_side(box):
     assert "docker run --rm --network none --entrypoint claude loam-agent-runner:local --version" in calls
     assert "docker run --rm --network none --entrypoint opencode loam-agent-runner:local --version" in calls
     assert "docker run --rm --network none --entrypoint python3 loam-agent-runner:local --version" in calls  # skills' scripts
-    assert "docker restart loam-egress loam-egress-openai" in calls
+    assert "docker restart loam-egress loam-egress-openai loam-egress-openrouter" in calls
     assert "api.anthropic.com through the egress proxy on loam-runners → 404" in result.stdout
     assert "chatgpt.com through the egress proxy on loam-runners-openai → 403" in result.stdout  # Cloudflare's answer: it got there
     assert "socket proxy: /_ping → OK, /images/json → 403" in result.stdout
@@ -1246,7 +1246,8 @@ def test_the_runner_build_fails_when_a_runtime_doesnt_install(tmp_path):
 def test_every_list_of_runtimes_names_the_same_ones(box):
     """A runtime is in all of them or none: runner/Dockerfile's install step, scripts/lib.sh's RUNTIMES
     (alphabetical, as loam.agents.not_built sorts the command it names) and runtime_parts, install/install.sh's,
-    loam's Runtime, its bundle templates and the orchestrator's networks, and the agent page's list. The Dockerfile's
+    loam's Runtime, its bundle templates, and the agent page's list; and the orchestrator has a network for each one's
+    provider host, runtime_parts' and key_parts' (OpenCode on OpenRouter), behind its proxy. The Dockerfile's
     default is lib.sh's DEFAULT_RUNTIMES, some of them (Codex only when picked). And `make runtime-check` installs the
     packages the Dockerfile pins, and compose.yml hands loam LOAM_RUNNER_RUNTIMES."""
     import typing
@@ -1256,14 +1257,14 @@ def test_every_list_of_runtimes_names_the_same_ones(box):
     assert re.search(r'^RUNTIMES="([^"]*)"', (ROOT / "install" / "install.sh").read_text(), re.M)[1].split() == shell
     assert re.findall(r"^\s+([a-z-]+)\) npm install -g ", DOCKERFILE, re.M) == list(INSTALLS) == shell
     assert [line[0].removeprefix("npm install -g ") for line in INSTALLS.values()] == PINS  # one pinned package each
-    assert sorted(typing.get_args(agents.Runtime)) == sorted(bundle.TEMPLATES) == sorted(orchestrator.NETWORKS) == shell
+    assert sorted(typing.get_args(agents.Runtime)) == sorted(bundle.TEMPLATES) == shell
     web = (ROOT / "web" / "src" / "lib" / "agents.ts").read_text()
     assert sorted(re.findall(r"\['([a-z-]+)', '[^']+'\]", re.search(r"export const RUNTIMES[^\n]*", web)[0])) == shell
     compose = yaml.safe_load((ROOT / "compose.yml").read_text())
     named = {n.get("name", key): key for key, n in compose["networks"].items()}
-    for runtime in shell:
-        network, egress, provider, binary = lib(box, f'runtime_parts {runtime}; echo "$network $egress $provider $binary"').stdout.split()
-        assert network == orchestrator.NETWORKS[runtime] and INSTALLS[runtime][1] == f"{binary} --version", runtime
+    for runtime, parts in [*((r, f"runtime_parts {r}") for r in shell), ("opencode", "key_parts openrouter")]:
+        network, egress, provider, binary = lib(box, f'{parts}; echo "$network $egress $provider $binary"').stdout.split()
+        assert network == orchestrator.NETWORKS[provider] and INSTALLS[runtime][1] == f"{binary} --version", parts
         [proxy] = [s for s in compose["services"].values() if s.get("container_name") == egress]  # its proxy, on its network
         assert named[network] in proxy["networks"], runtime
         [hosts] = [v.split(":")[0] for v in proxy["volumes"] if v.endswith(":/etc/squid/hosts:ro")]  # letting its provider through
@@ -1279,7 +1280,7 @@ def test_the_scripts_start_the_runner_side_only_on_a_host_that_set_it_up(dotenv,
     """A new host runs loam alone, without the socket proxy and its /var/run/docker.sock. runner-setup.sh opts it
     into agents; from then on every script starts the egress proxies and the socket proxy with loam, as on a host that
     runs them already, with no setting to make."""
-    side = ("loam-docker-proxy", "loam-egress", "loam-egress-openai")
+    side = ("loam-docker-proxy", "loam-egress", "loam-egress-openai", "loam-egress-openrouter")
     for name in side:
         (dotenv.tmp / f"state-{name}").write_text("missing\n")  # a new host: none of them was ever made
     dotenv.env["FAKE_TIMEZONE"] = "UTC"  # and its loam on the default zone, as nothing sets one
@@ -1353,7 +1354,9 @@ def claude(box, tmp_path, live, refusing_proxy):
                                     'echo "{\\"type\\": \\"result\\", \\"is_error\\": false, \\"result\\": \\"$word\\", \\"total_cost_usd\\": 0.0002}"\n')
     (bin_dir / "claude").chmod(0o755)
     (bin_dir / "opencode").write_text("#!/bin/sh\n"  # the same, as OpenCode's JSON events, if it got its ChatGPT access token
-                                      '[ -n "$OPENCODE_AUTH_CONTENT" ] || exit 3\n'
+                                      # or, on OpenRouter, the key and no ChatGPT token
+                                      'case "$*" in *"--model openrouter/"*) [ -n "$OPENROUTER_API_KEY" ] && [ -z "$OPENCODE_AUTH_CONTENT" ] || exit 3 ;;\n'
+                                      '  *) [ -n "$OPENCODE_AUTH_CONTENT" ] || exit 3 ;; esac\n'
                                       f'word="$(cat tasks/*/files/code-word.txt) $(node -e {shlex.quote(MCP_ME)}) {skill_word.format(".opencode")}"\n'
                                       'echo \'{"type": "step_start", "part": {}}\'\n'
                                       'echo \'{"type": "tool_use", "part": {"tool": "skill", "state": {"status": "completed", "input": {"name": "loam-check"}}}}\'\n'
@@ -1416,7 +1419,7 @@ def test_runner_check_proves_egress_is_shut_then_runs_an_agent_as_the_orchestrat
     assert task["deleted_at"]  # the test task is gone once the check is done
 
     spec = json.loads((box.tmp / "containers" / f"loam-run-{run['id']}.json").read_text())  # as the orchestrator creates it
-    assert spec == orchestrator.spec(run["id"], spec["Env"][2].removeprefix("LOAM_RUN_TOKEN="), "claude-code")
+    assert spec == orchestrator.spec(run["id"], spec["Env"][2].removeprefix("LOAM_RUN_TOKEN="), "api.anthropic.com")
     assert spec["HostConfig"]["NetworkMode"] == "loam-runners"
     for secret in ("loamrun_", stored_orchestrator_token(box), CLAUDE_TOKEN):  # not printed, not in any argument
         assert secret not in result.stdout + result.stderr + box.docker_calls()
@@ -1553,6 +1556,31 @@ esac
     box.env["FAKE_OPENCODE_MODELS"] = "gpt-5.5"
     assert_failed(box.run("runner-check.sh", "--runtime", "opencode"), "OpenCode in loam-agent-runner:local knows none of them")
     assert_failed(box.run("runner-check.sh", "--model", "gpt-6-luna"), "--model is for --runtime opencode or codex")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed")
+def test_runner_check_runs_opencode_on_an_openrouter_key_on_its_own_network(box, live, claude, monkeypatch):
+    """#75: --provider openrouter checks loam-runners-openrouter, whose proxy lets openrouter.ai through and not
+    chatgpt.com, and runs its own check agent, OpenCode on the OpenRouter key (no ChatGPT login needed, none handed over),
+    on OpenRouter's Claude Haiku alias unless --model names another, on that network."""
+    assert_ok(box.run("orchestrator-token.sh"))
+    key = "sk-or-v1-FAKE-test-only-" + "r" * 40
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)  # as Settings → Agents → Providers, or .env, leaves it for loam
+    result = box.run("runner-check.sh", "--provider", "openrouter")
+    assert_ok(result)
+    assert "The runner network loam-runners-openrouter is shut" in result.stdout
+    assert "openrouter.ai through the egress proxy → 403 (allowed)" in result.stdout
+    assert "chatgpt.com through the egress proxy → refused" in result.stdout  # a ChatGPT login's host: not from here
+    run = newest_run(box)
+    assert (run["name"], run["runtime"], run["model"], run["status"]) == ("runner-check-openrouter", "opencode", "~anthropic/claude-haiku-latest", "ok")
+    assert "check agent ended ok" in last_line(result) and "reach only loam and openrouter.ai" in last_line(result)
+    spec = json.loads((box.tmp / "containers" / f"loam-run-{run['id']}.json").read_text())
+    assert spec["HostConfig"]["NetworkMode"] == "loam-runners-openrouter"
+    assert key not in result.stdout + result.stderr + box.docker_calls()
+    assert_ok(box.run("runner-check.sh", "--provider", "openrouter", "--model", "anthropic/claude-haiku-4.5"))
+    assert newest_run(box)["model"] == "anthropic/claude-haiku-4.5"
+    assert_failed(box.run("runner-check.sh", "--runtime", "codex", "--provider", "openrouter"), "--provider openrouter runs opencode, not codex")
+    assert_failed(box.run("runner-check.sh", "--provider", "gemini"), "'gemini' is no provider with a runner network of its own")
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed")
@@ -1772,9 +1800,9 @@ def test_orchestrator_switch_starts_it_and_checks_it_reaches_loam_and_the_socket
     # The orchestrator's environment: tests/fake_bin/docker runs `docker exec loam-orchestrator …` here.
     box.env.update(LOAM_ORCHESTRATOR_TOKEN=token, LOAM_DOCKER_URL=socket_proxy)
     assert_failed(box.run("orchestrator-switch.sh"), "loam is on loam-docker, the socket proxy's network")  # the box puts everything there
-    (box.tmp / "networks-loam").write_text("checkout_default\nloam-runners\nloam-runners-openai\n")
+    (box.tmp / "networks-loam").write_text("checkout_default\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\n")
     assert_failed(box.run("orchestrator-switch.sh"), "loam isn't on loam-orchestrator yet: deploy this checkout first")
-    (box.tmp / "networks-loam").write_text("checkout_default\nloam-runners\nloam-runners-openai\nloam-orchestrator\n")
+    (box.tmp / "networks-loam").write_text("checkout_default\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\nloam-orchestrator\n")
 
     result = box.run("orchestrator-switch.sh")
     assert_ok(result)
@@ -1855,7 +1883,7 @@ def test_a_deploy_never_takes_loam_off_a_network_and_keep_networks_keeps_it_in_t
     git.chmod(0o755)
     box.env["PATH"] = f"{git.parent}{os.pathsep}{box.env['PATH']}"
     # loam as the deploy before this one left it; loam-docker, a network of loam's own, goes with compose.yml
-    (box.tmp / "networks-loam").write_text("checkout_default\napps-net\nrunners\nloam-runners\nloam-runners-openai\nloam-orchestrator\nloam-docker\n")
+    (box.tmp / "networks-loam").write_text("checkout_default\napps-net\nrunners\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\nloam-orchestrator\nloam-docker\n")
     calls = len(box.docker_calls().splitlines())
     result = box.run("deploy.sh")
     assert "Pulled old111..new222; deploying with the deploy.sh it brought." in result.stdout  # the pulled script ran it
@@ -1952,7 +1980,7 @@ def test_compose_yml_runs_loam_alone_on_any_host_and_the_agent_side_by_profile(b
     compose = yaml.safe_load((ROOT / "compose.yml").read_text())
     services = compose["services"]
     assert {name: s["profiles"] for name, s in services.items()} == {
-        "loam": ["core"], "egress": ["agents", "runners"], "egress-openai": ["agents", "runners"],
+        "loam": ["core"], "egress": ["agents", "runners"], "egress-openai": ["agents", "runners"], "egress-openrouter": ["agents", "runners"],
         "orchestrator": ["agents", "orchestrator"], "docker-proxy": ["agents", "runners"]}
     loam = services["loam"]
     assert loam["build"] == {"context": ".", "args": {"LOAM_REVISION": "${LOAM_REVISION:-}"}} and loam["env_file"] == ".env" and loam["ports"] == ["127.0.0.1:8484:8484"]
@@ -1970,8 +1998,8 @@ def test_compose_yml_runs_loam_alone_on_any_host_and_the_agent_side_by_profile(b
 def homelab(box) -> Box:
     """A host where loam runs behind Traefik (loam.example.com, on the network edge), and on
     honcho-net, which keep-networks.sh's override keeps it on; compose.yml alone has neither."""
-    (box.tmp / "networks").write_text("edge\nhoncho-net\nloam-runners\nloam-runners-openai\nloam-orchestrator\nloam-docker\n")
-    (box.tmp / "networks-loam").write_text("edge\nhoncho-net\nloam-runners\nloam-runners-openai\nloam-orchestrator\n")
+    (box.tmp / "networks").write_text("edge\nhoncho-net\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\nloam-orchestrator\nloam-docker\n")
+    (box.tmp / "networks-loam").write_text("edge\nhoncho-net\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\nloam-orchestrator\n")
     (box.tmp / "container-labels").write_text("traefik.enable=true\ntraefik.docker.network=edge\n")
     (box.checkout / "compose.override.yml").write_text(KEPT)
     return box
@@ -2028,8 +2056,8 @@ def test_traefik_override_on_a_new_host_checks_what_it_writes_and_puts_back_what
     assert_failed(box.run("traefik-override.sh", "loam.example.com", "edge", "traefik.edge,caddy"), "'traefik.edge,caddy' isn't an address like traefik.edge or traefik.edge,cloudflare")
     assert_failed(box.run("traefik-override.sh", "loam.example.com", "edge", "cloudflare"), "'cloudflare' isn't an address like traefik.edge or traefik.edge,cloudflare")
     assert_failed(box.run("traefik-override.sh", *BEHIND_TRAEFIK), "there's no Docker network edge here")
-    (box.tmp / "networks").write_text("checkout_default\nedge\nhoncho-net\nloam-runners\nloam-runners-openai\n")
-    (box.tmp / "networks-loam").write_text("checkout_default\nhoncho-net\nloam-runners\nloam-runners-openai\n")
+    (box.tmp / "networks").write_text("checkout_default\nedge\nhoncho-net\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\n")
+    (box.tmp / "networks-loam").write_text("checkout_default\nhoncho-net\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\n")
 
     (box.tmp / "compose-refuses").write_text("yaml: line 5: cannot unmarshal !reset\n")
     result = box.run("traefik-override.sh", *BEHIND_TRAEFIK)
@@ -2043,14 +2071,14 @@ def test_traefik_override_on_a_new_host_checks_what_it_writes_and_puts_back_what
     assert list(box.checkout.glob("compose.override.yml*")) == []  # no file of its own, nor a temporary one
 
     # A loam that first-start.sh started from compose.yml alone: it leaves its project's default network for Traefik's
-    (box.tmp / "networks-loam").write_text("checkout_default\nloam-runners\nloam-runners-openai\n")
+    (box.tmp / "networks-loam").write_text("checkout_default\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\n")
     result = box.run("traefik-override.sh", *BEHIND_TRAEFIK)
     assert_ok(result)
     assert "Wrote compose.override.yml; there was none." in result.stdout and "loam stays on every network it's on." in result.stdout
     assert last_line(box.run("keep-networks.sh")) == "OK: docker compose keeps loam on every network it's on; nothing to keep"
     config = fake_config(box, "--profile", "core")
     loam = config["services"]["loam"]
-    assert loam["networks"] == {"default": None, "runners": None, "runners-openai": None, "orchestrator": None}
+    assert loam["networks"] == {"default": None, "runners": None, "runners-openai": None, "runners-openrouter": None, "orchestrator": None}
     assert config["networks"]["default"] == {"name": "edge", "external": True}
     assert loam["environment"]["LOAM_TRUSTED_PROXY"] == "traefik.edge" and "ports" not in loam
     assert len([k for k in loam["labels"] if k.startswith("traefik.")]) == 11
@@ -2074,7 +2102,7 @@ def test_traefik_override_leaves_an_override_whose_loam_has_its_own_environment_
     """Two environment: (or labels:) under one loam: is a YAML error to compose: the file is put back, and the lines to
     merge in by hand are printed."""
     override = box.checkout / "compose.override.yml"
-    (box.tmp / "networks").write_text("checkout_default\nedge\nloam-runners\nloam-runners-openai\n")
+    (box.tmp / "networks").write_text("checkout_default\nedge\nloam-runners\nloam-runners-openai\nloam-runners-openrouter\n")
     mine = 'services:\n  loam:\n    environment:\n      LOAM_TIMEZONE: Europe/Lisbon\n    labels:\n      - "backup.enable=true"\n'
     override.write_text(mine)
     result = box.run("traefik-override.sh", *BEHIND_TRAEFIK)

@@ -144,7 +144,7 @@ test('Agents: no Schedule, the runs-per-day cap, built-in tools, Run now, the or
   const starter = await playwright.request.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
   const auth = { headers: { Authorization: `Bearer ${token}` } };
   const { due } = await (await starter.get('/api/v1/runs/due', auth)).json();
-  expect(due).toEqual([{ agent_id: expect.any(Number), name: 'e2e-runner', trigger: 'manual', runtime: 'claude-code' }]);
+  expect(due).toEqual([{ agent_id: expect.any(Number), name: 'e2e-runner', trigger: 'manual', runtime: 'claude-code', egress: 'api.anthropic.com' }]);
   expect((await starter.get('/api/v1/goals?q=x', auth)).status()).toBe(403);
   const run = await (await starter.post(`/api/v1/agents/${due[0].agent_id}/runs`, auth)).json();
   const end = await starter.post(`/api/v1/runs/${run.run_id}/end`, { ...auth, data: { status: 'ok', cost_usd: 0.12, summary: 'Planned the week' } });
@@ -195,7 +195,7 @@ test('Agents: cost limit, transcripts, what a run did, version changes, network 
   await page.getByLabel('Read files').check();
   await page.getByLabel('Web fetch').check();
   const network = page.getByRole('group', { name: 'Network' });
-  await expect(network).toContainText('reaches loam and api.anthropic.com, Claude Code’s model provider');
+  await expect(network).toContainText('reaches loam and api.anthropic.com, its model provider');
   await expect(network).toContainText('Web fetch reaches only those hosts in the runner');
   await page.getByLabel('Web fetch').uncheck();
   await page.getByLabel('Cost per run').fill('0.5');

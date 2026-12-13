@@ -57,7 +57,8 @@ IMAGE_ENV = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_UPDATES":
 
 
 class FakeModel:
-    """The Anthropic Messages API (streamed) or OpenAI's Responses API: its first answer asks for `tool` with `args`, each
+    """The Anthropic Messages API (streamed), OpenAI's Responses API, or OpenRouter's Chat Completions (`chat`, at
+    /api/v1/chat/completions, as OpenCode asks it): its first answer asks for `tool` with `args`, each
     of `then` (tool, args) after it in turn, any later one says "done". Records the tools each request offered, the tool
     results sent back and the whole request (`body`), every path asked for (`paths`) and the credential each request
     carried (`credentials`: its x-api-key and Authorization). `tokens`: the input tokens each answer reports, which is what a
@@ -96,6 +97,12 @@ class FakeModel:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
                 if api == "anthropic" and not self.path.startswith("/v1/messages?") and self.path != "/v1/messages":
                     return self._send(200, json.dumps({"input_tokens": 10}).encode(), "application/json")  # count_tokens
+                if api == "chat":
+                    if self.path != "/api/v1/chat/completions":
+                        return self._send(404, b"{}", "application/json")
+                    chunks = model._chat(body, steps, tokens)
+                    return self._send(200, b"".join(f"data: {json.dumps(c)}\n\n".encode() for c in chunks) + b"data: [DONE]\n\n",
+                                      "text/event-stream")
                 answer = (model._anthropic if api == "anthropic" else model._openai)(body, steps, tokens)
                 if not model.delay:
                     return self._send(200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in answer).encode(), "text/event-stream")
@@ -133,6 +140,21 @@ class FakeModel:
                 {"type": "message_delta", "delta": {"stop_reason": "end_turn" if done else "tool_use", "stop_sequence": None},
                  "usage": {"output_tokens": 5}},
                 {"type": "message_stop"}]
+
+    def _chat(self, body: dict, plan: list, tokens: int) -> list[dict]:
+        results = [m for m in body["messages"] if m.get("role") == "tool"]
+        self.requests.append({"tools": [t["function"]["name"] for t in body.get("tools", [])], "results": results, "body": json.dumps(body)})
+        if len(results) >= len(plan):
+            delta, end = {"role": "assistant", "content": self.answer}, "stop"
+        else:
+            tool, args = plan[len(results)]
+            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{len(self.requests)}", "type": "function",
+                                                          "function": {"name": tool, "arguments": json.dumps(args)}}]}
+            end = "tool_calls"
+        chunk = {"id": f"gen-{len(self.requests)}", "object": "chat.completion.chunk", "created": 1, "model": body["model"]}
+        return [chunk | {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                chunk | {"choices": [{"index": 0, "delta": {}, "finish_reason": end}],
+                         "usage": {"prompt_tokens": tokens, "completion_tokens": 5, "total_tokens": tokens + 5}}]
 
     def _openai(self, body: dict, plan: list, tokens: int) -> list[dict]:
         results = [i for i in body.get("input", []) if isinstance(i, dict) and i.get("type") == "function_call_output"]
@@ -337,6 +359,99 @@ def test_claude_code_runs_on_an_anthropic_api_key_from_its_bundle_and_never_gets
     assert end["status"] == "ok", (end, done.stderr)
     assert end["tools"] == [{"name": "Read", "calls": 1, "errors": 0}] and len(model.requests) == 2
     assert model.credentials and set(model.credentials) == {(key, None)}
+
+
+OPENROUTER_KEY = "sk-or-v1-FAKE-runtime-check-only-" + "0" * 32
+NEW_MODEL = "acme/brand-new-model"  # not in the list OpenCode ships: OpenRouter lists models before the pinned OpenCode knows them
+
+
+def openrouter_bundle(model: str = NEW_MODEL, url: str | None = None) -> dict:
+    """An OpenRouter agent's OpenCode bundle (bundle.opencode), with its one secret as loam hands it out; with `url`, its
+    one change: OpenRouter's address there, a fake's."""
+    agent = {"name": "check", "description": "", "soul_md": "You are a test agent.", "runtime": "opencode", "provider": "openrouter",
+             "model": model, "builtin_tools_json": '["read"]'}
+
+    class Store:  # loam's SecretStore as a run's bundle reads it: the OpenRouter key and Claude's token both there
+        def resolve(self, name: str) -> str | None:
+            return {bundle.OPENROUTER_KEY: OPENROUTER_KEY, bundle.CLAUDE_TOKEN: "sk-ant-oat01-FAKE-runtime-check-only"}.get(name)
+
+    rendered = bundle.opencode(agent, "Do your work.")
+    secrets = bundle.subscription(agent["provider"] or agent["runtime"], bundle.Keys(Store(), None, None), datetime.now(UTC))
+    assert secrets == {"OPENROUTER_API_KEY": OPENROUTER_KEY}  # the key alone: no ChatGPT login, no Claude token
+    if url:
+        config = json.loads(rendered["files"]["opencode.json"])
+        config["provider"]["openrouter"]["options"] = {"baseURL": f"{url}/api/v1"}
+        rendered["files"]["opencode.json"] = json.dumps(config)
+    return rendered | {"secrets": secrets}
+
+
+def run_through_the_runner(tmp_path, rendered: dict, env: dict) -> tuple[dict, subprocess.CompletedProcess]:
+    """runner/entrypoint.mjs with `rendered` as its bundle, from a fake loam: the run's end, and the runner's process."""
+    loam = FakeLoam({})
+    loam.bundle = a_bundle(loam.url, runtime="opencode", files=rendered["files"], command=rendered["command"], prompt=rendered["command"][2],
+                           secrets=rendered["secrets"])
+    for d in ("home", "tmp"):
+        (tmp_path / d).mkdir(parents=True, exist_ok=True)
+    env = {"PATH": f"{RUNTIMES}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp"),
+           "LOAM_URL": loam.url, "LOAM_RUN_ID": "7", "LOAM_RUN_TOKEN": RUN_TOKEN} | IMAGE_ENV | env
+    try:
+        done = subprocess.run(["node", str(ENTRYPOINT)], env=env, capture_output=True, text=True, timeout=120)
+    finally:
+        loam.server.shutdown()
+    [end] = loam.ends
+    return end, done
+
+
+def test_opencode_runs_on_openrouter_with_the_key_alone_on_a_model_its_list_lacks(tmp_path):
+    """#75: an agent on OpenRouter. The bundle enables only OpenCode's openrouter provider and declares the agent's model, and
+    hands the key alone; the runner gives the real OpenCode exactly that, and it runs a model its shipped list lacks, with
+    loam's permissions, sending OpenRouter's id unchanged and the key as a Bearer token, and asks no other host but npm
+    for its plugin (refused, as on ChatGPT). Without the declaration, the control, the same model isn't found."""
+    model, proxy = FakeModel("chat", "read", {"filePath": "system-prompt.md"}), ConnectLog()
+    try:
+        rendered = openrouter_bundle(url=model.url)
+        end, done = run_through_the_runner(tmp_path, rendered, {"HTTPS_PROXY": proxy.url, "HTTP_PROXY": proxy.url, "NO_PROXY": "127.0.0.1"})
+        assert end["status"] == "ok", (end, done.stderr)
+        assert end["tools"] == [{"name": "read", "calls": 1, "errors": 0}] and len(model.requests) == 2
+        sent = json.loads(model.requests[0]["body"])
+        assert sent["model"] == NEW_MODEL and model.requests[0]["tools"] == ["read"]  # loam's permission: Read alone
+        assert model.paths == ["POST /api/v1/chat/completions"] * 2
+        assert set(model.credentials) == {(None, f"Bearer {OPENROUTER_KEY}")}
+        assert {line.split()[1] for line in proxy.asked} <= {"registry.npmjs.org:443"}, proxy.asked
+
+        config = json.loads(rendered["files"]["opencode.json"])
+        del config["provider"]["openrouter"]["models"]  # the control: not declared
+        rendered["files"]["opencode.json"] = json.dumps(config)
+        end, done = run_through_the_runner(tmp_path / "control", rendered, {"HTTPS_PROXY": proxy.url, "NO_PROXY": "127.0.0.1"})
+        assert end["status"] == "failed" and end["summary"].startswith(f"opencode: ProviderModelNotFoundError: Model not found: openrouter/{NEW_MODEL}."), end
+    finally:
+        model.server.shutdown()
+        proxy.server.shutdown()
+
+
+def test_opencode_on_openrouter_reaches_openrouter_ai_and_no_other_host(tmp_path):
+    """The bundle's config as a run gets it, unchanged, through a logging proxy that refuses every CONNECT (as
+    runner/squid.conf's log records each): OpenCode asks for openrouter.ai, where its model is, and for nothing else but
+    npm's registry for its plugin package, which the runner's proxy refuses on ChatGPT's network too. With the
+    ChatGPT login, the control, it asks for chatgpt.com instead."""
+    proxy = ConnectLog()
+    try:
+        through = {"HTTPS_PROXY": proxy.url, "HTTP_PROXY": proxy.url, "NO_PROXY": "127.0.0.1"}  # loam directly, as the image's NO_PROXY=loam
+        end, done = run_through_the_runner(tmp_path, openrouter_bundle("anthropic/claude-haiku-4.5"), through)
+        assert (end["status"], end["summary"]) == ("failed", "opencode: Forbidden"), (end, done.stderr)  # the proxy's 403
+        asked = {line.split()[1] for line in proxy.asked}
+        assert "openrouter.ai:443" in asked and asked <= {"openrouter.ai:443", "registry.npmjs.org:443"}, proxy.asked
+
+        proxy.asked.clear()
+        agent = {"name": "check", "description": "", "soul_md": "You are a test agent.", "runtime": "opencode", "provider": "",
+                 "model": "gpt-5.5", "builtin_tools_json": '["read"]'}
+        login = {"OPENCODE_AUTH_CONTENT": json.dumps({"openai": {"type": "oauth", "refresh": "", "access": "x", "expires": 9999999999999}})}
+        rendered = bundle.opencode(agent, "Do your work.") | {"secrets": login}
+        end, done = run_through_the_runner(tmp_path / "control", rendered, through)
+        asked = {line.split()[1] for line in proxy.asked}
+        assert "chatgpt.com:443" in asked and "openrouter.ai:443" not in asked, proxy.asked
+    finally:
+        proxy.server.shutdown()
 
 
 def test_opencode_runs_the_models_loam_says_it_does(tmp_path):

@@ -1,7 +1,7 @@
 # loam's services, in profiles (ADR 0038):
 #   docker compose --profile core up -d                 loam alone, at http://127.0.0.1:8484
 #   COMPOSE_PROFILES=core,agents docker compose up -d   and what agent runs need: the orchestrator, the Docker socket
-#                                                       proxy and both egress proxies
+#                                                       proxy and the egress proxies
 # With neither profile nothing starts. The profiles runners (agents without the orchestrator) and orchestrator are the
 # scripts', not yours: the scripts (scripts/lib.sh) start core; runners too on a host that ran scripts/runner-setup.sh;
 # and orchestrator once scripts/orchestrator-switch.sh switched it on. All from the image they build from this checkout
@@ -73,8 +73,9 @@ services:
       - default # its way out, and the port above's. A reverse proxy's network can stand in for it (docs/INSTALL.md):
       # then every service here without networks: of its own would join that network too. Give a new one its networks.
       - runners # Claude Code runners reach loam here as http://loam:8484 (ADR 0004)
-      - runners-openai # and OpenCode and Codex runners here (ADR 0004, 0006, 0051). Both whichever runtimes the runner has: a profile
-      # picks services, not a service's networks (ADR 0045)
+      - runners-openai # and OpenCode and Codex runners on ChatGPT here (ADR 0004, 0006, 0051)
+      - runners-openrouter # and OpenCode runners on OpenRouter here (ADR 0071). All three whichever runtimes the runner has: a
+      # profile picks services, not a service's networks (ADR 0045)
       - orchestrator # the orchestrator's long poll reaches it here; loam is never on `docker`
 
   # The Claude Code runners' only way out (ADR 0004): HTTPS CONNECT to api.anthropic.com, nothing else
@@ -106,6 +107,23 @@ services:
       - ./runner/egress-openai.hosts:/etc/squid/hosts:ro
     networks:
       runners-openai:
+        aliases: [loam-egress]
+      outbound:
+
+  # The OpenCode runners on an OpenRouter key: HTTPS CONNECT to openrouter.ai, nothing else (egress-openrouter.hosts; ADR
+  # 0071). A network and proxy of their own, not a line in egress-openai.hosts: a ChatGPT run, which with Shell can read your
+  # ChatGPT history (ADR 0006), can't reach openrouter.ai, nor an OpenRouter run chatgpt.com. loam-egress on its network too.
+  egress-openrouter:
+    image: ubuntu/squid:6.6-24.04_beta@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    profiles: [agents, runners]
+    container_name: loam-egress-openrouter
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./runner/squid.conf:/etc/squid/squid.conf:ro
+      - ./runner/egress-openrouter.hosts:/etc/squid/hosts:ro
+    networks:
+      runners-openrouter:
         aliases: [loam-egress]
       outbound:
 
@@ -161,6 +179,9 @@ networks:
     internal: true
   runners-openai: # the same for OpenCode and Codex runners, with their own egress proxy
     name: loam-runners-openai
+    internal: true
+  runners-openrouter: # the same for OpenCode runners on OpenRouter, with theirs
+    name: loam-runners-openrouter
     internal: true
   outbound: # the egress proxy's way out
     name: loam-outbound

@@ -39,9 +39,9 @@ RUN set -euf; set -- $RUNTIMES; \
     npm cache clean --force
 # What it has, for the scripts to read (scripts/lib.sh built_runtimes) and hand to loam (LOAM_RUNNER_RUNTIMES).
 LABEL loam.runtimes="$RUNTIMES"
-# loam is reached directly; everything else only through the egress proxy, which lets through the runtime's model
-# provider and nothing else (api.anthropic.com for Claude Code, chatgpt.com for OpenCode and Codex: each provider has its
-# own network and proxy). Codex's switches are in the config.toml each run's bundle gives it (loam.bundle: no update
+# loam is reached directly; everything else only through the egress proxy, which lets through the run's model
+# provider and nothing else (api.anthropic.com for Claude Code, chatgpt.com for OpenCode and Codex on ChatGPT,
+# openrouter.ai for OpenCode on OpenRouter: each provider has its own network and proxy). Codex's switches are in the config.toml each run's bundle gives it (loam.bundle: no update
 # check, analytics, telemetry or feedback). CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC turns off auto-updates, telemetry and error reports;
 # DISABLE_UPDATES blocks updates of any kind; claude.ai's MCP connectors are never fetched. The OPENCODE_ switches
 # stop OpenCode's update check, its models.dev fetch (it uses the list it ships with), LSP downloads, and reading

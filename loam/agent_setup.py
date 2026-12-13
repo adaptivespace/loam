@@ -16,8 +16,8 @@ the environment, loam's store), and whether loam holds a ChatGPT login. Claude's
 a field here would make a feature of loam's.
 
 **Done** (read at each answer of GET /walkthrough, never stored) once a chief of staff is picked and a subscription of a
-runtime the runner has is there (`subscribed`): a ChatGPT login held, or Claude's token or an Anthropic API key in the
-environment or loam's store, or Infisical linked. None of it reads the network, as GET /walkthrough is asked at every login.
+runtime the runner has is there (`subscribed`): a ChatGPT login held, an API key (Anthropic's, OpenRouter's) or Claude's
+token in the environment or loam's store, or Infisical linked. None of it reads the network, as GET /walkthrough is asked at every login.
 """
 
 import os
@@ -52,10 +52,14 @@ def here(conn: sqlite3.Connection, settings: Settings) -> bool:
 
 
 def subscribed(conn: sqlite3.Connection, store: secrets.SecretStore) -> bool:
-    """A subscription of a runtime the runner has is there, read without a network call: a ChatGPT login loam holds, or
-    Claude's token or an Anthropic API key in the environment or loam's store, or Infisical linked."""
+    """A subscription of a runtime the runner has is there, read without a network call: a ChatGPT login loam holds, an
+    API key (Anthropic's, OpenRouter's) for a runtime the runner has in the environment or loam's store, or Claude's token
+    there, or Infisical linked."""
     built = store.settings.runner_runtimes or frozenset()
     if built & CHATGPT and chatgpt.held(conn):
+        return True
+    if any(built & set(p.runtimes) and (os.environ.get(p.credential) or providers.in_loam(conn, store, p.credential))
+           for p in providers.KEYED.values()):
         return True
     if "claude-code" not in built:
         return False
@@ -63,8 +67,7 @@ def subscribed(conn: sqlite3.Connection, store: secrets.SecretStore) -> bool:
     # would hold each one up to its timeouts. The token counts as there, where claude-token.sh stores it, even when it
     # isn't (a known limit, ADR 0062); the screen asks Infisical when it's opened, and a run without one fails, saying so.
     # The upgrade: remember the screen's last answer from Infisical, and read that here.
-    return (any(os.environ.get(name) or providers.in_loam(conn, store, name) for name in (CLAUDE_TOKEN, providers.ANTHROPIC.credential))
-            or store.configured)
+    return bool(os.environ.get(CLAUDE_TOKEN)) or store.configured or providers.in_loam(conn, store)
 
 
 def state(conn: sqlite3.Connection, store: secrets.SecretStore | None, left_once: bool) -> str | None:

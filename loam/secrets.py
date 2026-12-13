@@ -40,6 +40,7 @@ NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 OWN = ("LOAM_", "INFISICAL_", "TITAN_")
 CLAUDE_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # the variable Claude Code reads, and the secret's name wherever it's stored
 ANTHROPIC_KEY = "ANTHROPIC_API_KEY"  # an Anthropic API key: what Claude Code reads, and the name it's stored under
+OPENROUTER_KEY = "OPENROUTER_API_KEY"  # an OpenRouter key: what OpenCode reads for its openrouter provider, and its name here
 REDACTED = "[redacted]"
 MIN_SCRUB_LEN = 6  # shorter values would redact ordinary words; no real secret is that short
 HTTP_TIMEOUT = 10.0

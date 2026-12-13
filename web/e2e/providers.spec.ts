@@ -4,8 +4,9 @@
 // by POST /e2e/openai/entered). A reload opens it again by itself; Remove asks for the code too. Claude's card guides the command on
 // the computer loam runs on, with no field for its token. An Anthropic API key is added from Add a provider, checked by
 // loam with Anthropic (e2e's: tests/fake_anthropic.py) before the code, and an agent's Profile picks it under Runs on
-// (#74). On a desktop by keyboard and on a 360px phone by touch, each on a fresh server (fresh.ts) whose runner has
-// Claude Code and OpenCode.
+// (#74); an OpenRouter key the same way, with its credit said and a key without a limit warned of (#75, e2e's:
+// tests/fake_openrouter.py). On a desktop by keyboard and on a 360px phone by touch, each on a fresh server (fresh.ts)
+// whose runner has Claude Code and OpenCode.
 import type { Page } from '@playwright/test';
 import { audit, expect, fits, test } from './fresh';
 import { firstRun } from './loam';
@@ -18,6 +19,8 @@ const card = (page: Page, name: string) => page.getByRole('region', { name: new 
 const dialog = (page: Page) => page.getByRole('dialog');
 const PREREQUISITE = 'in ChatGPT → Settings → Security, turn on device code sign-in for Codex';
 const KEY = 'sk-ant-api03-FAKE-test-only-not-a-real-key-Q7'; // the one e2e's Anthropic takes (tests/fake_anthropic.py)
+const OR_KEY = `sk-or-v1-FAKE-test-only-not-a-real-key-${'0'.repeat(25)}`; // e2e's OpenRouter's, $6.90 left of $10 (tests/fake_openrouter.py)
+const NO_LIMIT_KEY = 'sk-or-v1-FAKE-e2e-only-a-key-without-a-limit'; // one it takes without a credit limit (web/e2e/server.py)
 const tab = (page: Page, name: string) => page.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
 
 test.describe('desktop', () => {
@@ -123,7 +126,7 @@ test.describe('desktop, Runs on', () => {
     await expect(card(page, 'Anthropic API key')).toContainText('Not connected');
     await page.getByRole('button', { name: 'Add a provider' }).click();
     await expect(dialog(page).getByRole('heading', { name: 'Add a provider' })).toBeVisible();
-    await expect(dialog(page).getByRole('button')).toHaveText(['', /^ChatGPT subscription/, /^Claude subscription/, /^Anthropic API key/, 'Cancel']);
+    await expect(dialog(page).getByRole('button')).toHaveText(['', /^ChatGPT subscription/, /^Claude subscription/, /^Anthropic API key/, /^OpenRouter/, 'Cancel']);
     await audit(page);
     await dialog(page).getByRole('button', { name: /^Anthropic API key/ }).click();
     await expect(dialog(page).getByRole('heading', { name: 'Connect an Anthropic API key' })).toBeVisible();
@@ -167,7 +170,8 @@ test.describe('desktop, Runs on', () => {
     await page.getByLabel('Name', { exact: true }).fill('e2e-on-key');
     await tab(page, 'Profile');
     const runsOn = page.getByRole('combobox', { name: 'Runs on' });
-    await expect(runsOn.locator('option')).toHaveText(['ChatGPT subscription (not connected)', 'Claude subscription (not connected)', 'Anthropic API key']);
+    await expect(runsOn.locator('option')).toHaveText(['ChatGPT subscription (not connected)', 'Claude subscription (not connected)', 'Anthropic API key',
+      'OpenRouter (not connected)']);
     await expect(runsOn).toHaveValue('claude');
     await expect(page.getByRole('status').filter({ hasText: 'Your Claude subscription isn’t set up, so e2e-on-key can’t run on it.' })
       .getByRole('link', { name: 'Settings → Agents → Providers' })).toHaveAttribute('href', '#/settings/providers');
@@ -204,6 +208,93 @@ test.describe('desktop, Runs on', () => {
     await page.goto(`/#/settings/agents/${id}/profile`);
     await expect(page.getByRole('combobox', { name: 'Runs on' })).toHaveValue('anthropic');
     await expect(page.getByRole('status').filter({ hasText: 'The Anthropic API key isn’t connected, so e2e-on-key can’t run on it.' })).toBeVisible();
+  });
+});
+
+test.describe('desktop, OpenRouter', () => {
+  test('an OpenRouter key: refused, one without a credit limit warned of, replaced by one whose credit is said; an agent on it in OpenCode', async ({ page, fresh }) => {
+    const { secret } = await firstRun(page, fresh.token);
+    const code = authenticator(secret);
+    const codeField = () => dialog(page).getByLabel('The 6-digit code your authenticator shows now');
+    await page.goto('/#/settings/providers');
+    await expect(card(page, 'OpenRouter')).toContainText('Not connected');
+    await expect(card(page, 'OpenRouter')).toContainText('Models from many companies with one key, billed per use at OpenRouter. Agents run in OpenCode.');
+    await page.getByRole('button', { name: 'Add a provider' }).click();
+    await dialog(page).getByRole('button', { name: /^OpenRouter/ }).click();
+    await expect(dialog(page).getByRole('heading', { name: 'Connect OpenRouter' })).toBeVisible();
+    await expect(dialog(page)).toContainText('Give the key a credit limit when you make it: it’s the only cap on what they spend');
+    await expect(dialog(page).getByRole('link', { name: 'Make a key at openrouter.ai/keys' })).toHaveAttribute('href', 'https://openrouter.ai/keys');
+    const key = dialog(page).getByLabel('Your OpenRouter key');
+    await expect(key).toHaveAttribute('type', 'password');
+    await expect(key).toHaveAttribute('autocomplete', 'new-password');
+    await audit(page);
+
+    // An Anthropic key, refused before anything; a key OpenRouter refuses, emptied: neither asks for the code
+    await key.fill('sk-ant-api03-FAKE-e2e-only-an-anthropic-key');
+    await key.press('Enter');
+    await expect(dialog(page).getByRole('alert')).toHaveText(/^That’s an Anthropic key, not an OpenRouter one/);
+    await key.fill('sk-or-v1-FAKE-e2e-only-a-revoked-key');
+    await key.press('Enter');
+    await expect(dialog(page).getByRole('alert')).toHaveText(/^OpenRouter didn’t accept that key\./);
+    await expect(key).toHaveValue('');
+    await expect(codeField()).toHaveCount(0);
+
+    // A key with no credit limit: saved with the code, and warned of
+    await key.fill(NO_LIMIT_KEY);
+    await key.press('Enter');
+    await expect(codeField()).toBeFocused();
+    await page.keyboard.type(await code());
+    await page.keyboard.press('Enter');
+    await expect(dialog(page).getByRole('heading', { name: 'Connected' })).toBeFocused();
+    await expect(dialog(page).getByRole('status')).toHaveText('OpenRouter accepted the key. loam keeps it, encrypted.');
+    await expect(dialog(page)).toContainText('This key has no credit limit, so agents can spend without a cap. Make a key with a limit at openrouter.ai and replace this one.');
+    await audit(page);
+    await dialog(page).getByRole('button', { name: 'Done' }).click();
+    await expect(card(page, 'OpenRouter')).toContainText('API key, billed per use · runs in OpenCode · used by no agent yet');
+    await expect(card(page, 'OpenRouter')).toContainText('This key has no credit limit, so agents can spend without a cap.');
+
+    // Replaced by a key with a limit: what's left of it said, the warning gone
+    await card(page, 'OpenRouter').getByRole('button', { name: 'Details: OpenRouter' }).click();
+    await expect(card(page, 'OpenRouter')).toContainText('No limit · $3.10 used');
+    await card(page, 'OpenRouter').getByRole('button', { name: 'Replace the key' }).click();
+    await expect(dialog(page).getByRole('heading', { name: 'Replace the OpenRouter key' })).toBeVisible();
+    await dialog(page).getByLabel('Your OpenRouter key').fill(OR_KEY);
+    await dialog(page).getByRole('button', { name: 'Check and save' }).click();
+    await codeField().fill(await code());
+    await dialog(page).getByRole('button', { name: 'Save' }).click();
+    await expect(dialog(page).getByRole('status')).toHaveText('OpenRouter accepted the key: $6.90 left of a $10.00 limit. loam keeps it, encrypted.');
+    await dialog(page).getByRole('button', { name: 'Done' }).click();
+    await expect(card(page, 'OpenRouter')).toContainText('The key’s credit limit, set at openrouter.ai, is the cap on what your agents spend on it: $6.90 left of a $10.00 limit.');
+    await expect(card(page, 'OpenRouter')).not.toContainText('no credit limit');
+    await card(page, 'OpenRouter').getByRole('button', { name: 'Check now' }).click();
+    await expect(card(page, 'OpenRouter').getByRole('status')).toHaveText('Works: $6.90 credit left of a $10.00 limit. Checked just now.');
+    expect(await page.content()).not.toContain(OR_KEY);
+    await audit(page);
+
+    // Runs on OpenRouter: its models that can call tools, no runtime to pick, its credit limit the cap
+    await page.goto('/#/settings/agents/new');
+    await page.getByLabel('Name', { exact: true }).fill('e2e-on-openrouter');
+    await tab(page, 'Profile');
+    await page.getByRole('combobox', { name: 'Runs on' }).selectOption('openrouter');
+    const model = page.getByRole('combobox', { name: 'Model' });
+    await expect(model.locator('option')).toHaveText(['anthropic/claude-haiku-4.5', '~anthropic/claude-haiku-latest', 'google/gemini-3.5-flash:free']);
+    await expect(model).toHaveValue('anthropic/claude-haiku-4.5');
+    await expect(page.getByText('From OpenRouter’s list now: only models that can use tools, which agents need to reach loam.')).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Runtime' })).toHaveCount(0);
+    await expect(page.getByText('On your OpenRouter key, billed per use, in OpenCode. Its runs reach openrouter.ai only, on a network of their own.'
+      + ' Cost per run isn’t enforced on OpenRouter: the key’s credit limit is your cap.')).toBeVisible();
+    await model.selectOption('~anthropic/claude-haiku-latest');
+    await tab(page, 'Access');
+    await expect(page.getByText(/reaches loam and openrouter\.ai, its model provider/)).toBeVisible();
+    await expect(page.getByText('Cost per run isn’t enforced on OpenRouter: the key’s credit limit is your cap.')).toBeVisible();
+    await audit(page);
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(page.getByText('Enabled · v1')).toBeVisible();
+    const id = /agents\/(\d+)/.exec(page.url())![1];
+    const saved = await (await page.request.get(`/ui/api/agents/${id}`)).json();
+    expect([saved.runtime, saved.provider, saved.model]).toEqual(['opencode', 'openrouter', '~anthropic/claude-haiku-latest']);
+    await page.goto('/#/settings/providers');
+    await expect(card(page, 'OpenRouter')).toContainText('used by e2e-on-openrouter');
   });
 });
 
@@ -268,6 +359,24 @@ test.describe('phone', () => {
     await tab(page, 'Profile');
     await page.getByRole('combobox', { name: 'Runs on' }).selectOption('anthropic');
     await expect(page.getByRole('combobox', { name: 'Model' })).toHaveValue('claude-opus-5-5');
+    await fits(page);
+    await audit(page);
+  });
+
+  test('360px: an OpenRouter key without a credit limit connected by touch, and warned of', async ({ page, fresh }) => {
+    const { secret } = await firstRun(page, fresh.token);
+    const code = authenticator(secret);
+    await page.goto('/#/settings/providers');
+    await card(page, 'OpenRouter').getByRole('button', { name: 'Connect: OpenRouter' }).tap();
+    await dialog(page).getByLabel('Your OpenRouter key').fill(NO_LIMIT_KEY);
+    await dialog(page).getByRole('button', { name: 'Check and save' }).tap();
+    await dialog(page).getByLabel('The 6-digit code your authenticator shows now').fill(await code());
+    await dialog(page).getByRole('button', { name: 'Save' }).tap();
+    await expect(dialog(page)).toContainText('This key has no credit limit, so agents can spend without a cap.');
+    await fits(page);
+    await audit(page);
+    await dialog(page).getByRole('button', { name: 'Done' }).tap();
+    await expect(card(page, 'OpenRouter')).toContainText('This key has no credit limit, so agents can spend without a cap.');
     await fits(page);
     await audit(page);
   });

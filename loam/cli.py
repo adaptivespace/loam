@@ -38,7 +38,7 @@ import pyotp
 import segno
 from cryptography.fernet import Fernet
 
-from loam import agents, attachments, auth, briefing, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, releases, runs, search, secrets, skills, tokens
+from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, releases, runs, search, secrets, skills, tokens
 from loam.backups import backup, database_file  # `loam backup`'s copy, loam's scheduled backups' too
 from loam.config import Settings
 from loam.errors import NotFound
@@ -401,15 +401,18 @@ CHECK_AGENT = {"name": "runner-check", "description": "Runs only when scripts/ru
                "runtime": "claude-code", "provider": "", "model": "haiku", "can_read": 1, "can_write": 0, "can_calendar": 0,
                "builtin_tools_json": '["bash", "read"]', "max_runs_per_day": agents.RUNS_PER_DAY}
 # OpenCode's and Codex's have no model of their own: scripts/runner-check.sh gives each one your ChatGPT account offers
-# (loam openai-models). Codex has no Read tool: it reads files with its shell (ADR 0051), so its soul says that.
+# (loam openai-models), or one of OpenRouter's. Codex has no Read tool: it reads files with its shell (ADR 0051), so its
+# soul says that. Keyed by what it runs on, as bundle.SUBSCRIPTIONS: a runtime's subscription, or an API key's provider
+# whose runs have a network of their own (OpenCode on OpenRouter, ADR 0071).
 CHECK_AGENTS = {"claude-code": CHECK_AGENT, "opencode": CHECK_AGENT | {"name": "runner-check-opencode", "runtime": "opencode", "model": ""},
                 "codex": CHECK_AGENT | {"name": "runner-check-codex", "runtime": "codex", "model": "",
-                                        "soul_md": CHECK_AGENT["soul_md"].replace("with the Read tool", "with your shell")}}
+                                        "soul_md": CHECK_AGENT["soul_md"].replace("with the Read tool", "with your shell")},
+                "openrouter": CHECK_AGENT | {"name": "runner-check-openrouter", "runtime": "opencode", "provider": "openrouter", "model": ""}}
 CHECK_TITLE = "runner-check's test task (scripts/runner-check.sh deletes it)"
 
 
-def _check_agent(conn: sqlite3.Connection, runtime: str) -> list[sqlite3.Row]:
-    return [a for a in agents.list_agents(conn) if a["name"].casefold() == CHECK_AGENTS[runtime]["name"]]
+def _check_agent(conn: sqlite3.Connection, kind: str) -> list[sqlite3.Row]:
+    return [a for a in agents.list_agents(conn) if a["name"].casefold() == CHECK_AGENTS[kind]["name"]]
 
 
 def runner_check_clear(conn: sqlite3.Connection, agent_id: int) -> int:
@@ -434,12 +437,12 @@ def check_skill(conn: sqlite3.Connection) -> dict:
     return skills.save(conn, skills.examine(entries, skills.free_space(conn), own="loam-check"), None)[0]
 
 
-def runner_check_agent(conn: sqlite3.Connection, runtime: str = "claude-code", model: str = "") -> tuple[sqlite3.Row, str]:
-    """The runtime's check agent (CHECK_AGENTS, with `model` if given, and the skill loam-check), created, or put back to
-    that definition and enabled if someone changed it, with one new test task: returns (agent, the code word in the task's
-    file)."""
-    definition = CHECK_AGENTS[runtime] | ({"model": model} if model else {}) | {"skills_json": json.dumps([check_skill(conn)["id"]])}
-    found = _check_agent(conn, runtime)
+def runner_check_agent(conn: sqlite3.Connection, kind: str = "claude-code", model: str = "") -> tuple[sqlite3.Row, str]:
+    """The check agent of `kind`, a runtime or `openrouter` (CHECK_AGENTS, with `model` if given, and the skill
+    loam-check), created, or put back to that definition and enabled if someone changed it, with one new test task:
+    returns (agent, the code word in the task's file)."""
+    definition = CHECK_AGENTS[kind] | ({"model": model} if model else {}) | {"skills_json": json.dumps([check_skill(conn)["id"]])}
+    found = _check_agent(conn, kind)
     agent = agents.update(conn, found[0]["id"], definition, "enabled") if found else agents.create(conn, definition)
     runner_check_clear(conn, agent["id"])
     word = f"loam-{goals.new_ulid()[-8:].lower()}"  # 40 random bits
@@ -506,14 +509,14 @@ def _cmd_briefings(conn: sqlite3.Connection, settings: Settings, args: argparse.
 
 
 def _cmd_runner_check_agent(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
-    agent, word = runner_check_agent(conn, args.runtime, args.model)
+    agent, word = runner_check_agent(conn, args.provider or args.runtime, args.model)
     print(f"{agent['id']}\t{word}\t{CHECK_WORD}\t{check_hash(word)}")
     return 0
 
 
 def _cmd_runner_check_clear(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
-    found = _check_agent(conn, args.runtime)
-    print(f"Deleted {runner_check_clear(conn, found[0]['id']) if found else 0} test tasks of {CHECK_AGENTS[args.runtime]['name']}.")
+    found = _check_agent(conn, args.provider or args.runtime)
+    print(f"Deleted {runner_check_clear(conn, found[0]['id']) if found else 0} test tasks of {CHECK_AGENTS[args.provider or args.runtime]['name']}.")
     return 0
 
 
@@ -2272,7 +2275,8 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("id", type=int, nargs="?", help="the account's id, as --list shows it")
             command.add_argument("--list", action="store_true", help="the Outlook.com accounts: id, name, address, signed in or not")
         if name.startswith("runner-check-"):
-            command.add_argument("--runtime", choices=sorted(CHECK_AGENTS), default="claude-code", help="whose check agent")
+            command.add_argument("--runtime", choices=sorted(bundle.TEMPLATES), default="claude-code", help="whose check agent")
+            command.add_argument("--provider", choices=["openrouter"], default="", help="its API key's, on a network of its own (it runs OpenCode)")
         if name == "runner-check-agent":
             command.add_argument("--model", default="", help="the model it runs on (OpenCode's has none of its own)")
         if name == "skill-import":

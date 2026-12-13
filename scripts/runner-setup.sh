@@ -2,11 +2,11 @@
 # Set up the agent runners (docs/OPERATIONS.md H4): build the runner image (loam-agent-runner:local, from runner/, with
 # the runtimes you pick, curl and python3), and create or update from compose.yml the runner networks with their egress
 # proxies (loam-runners and loam-egress for Claude Code, loam-runners-openai and loam-egress-openai for OpenCode and
-# Codex)
-# and the Docker socket proxy (loam-docker-proxy). loam joins both runner networks, which restarts it once, and learns
+# Codex on ChatGPT, loam-runners-openrouter and loam-egress-openrouter for OpenCode on OpenRouter)
+# and the Docker socket proxy (loam-docker-proxy). loam joins every runner network, which restarts it once, and learns
 # which runtimes the runner has: it refuses to run an agent of any other. Then it checks them: loam is on each
-# picked runtime's network, its egress proxy lets that runtime's provider through (api.anthropic.com, chatgpt.com),
-# and the socket proxy answers on loam-docker and refuses anything but containers.
+# picked runtime's networks, their egress proxies let their provider through (api.anthropic.com, chatgpt.com,
+# openrouter.ai), and the socket proxy answers on loam-docker and refuses anything but containers.
 # Running it opts this host into agents: from then on the scripts start the egress proxies and the socket proxy with
 # loam (scripts/lib.sh's runners_on); a host that never ran it runs loam alone.
 # Safe to run again; run it again after a deploy that changed runner/.
@@ -52,15 +52,14 @@ step "Networks, the egress proxies and the socket proxy"
 # proxy, picked or not: loam is on every runner network whatever the runner has, and compose's profiles start services,
 # not a service's networks (ADR 0045).
 compose up -d
-docker restart loam-egress loam-egress-openai >/dev/null # they read runner/squid.conf and their hosts when they start
+docker restart loam-egress loam-egress-openai loam-egress-openrouter >/dev/null # they read runner/squid.conf and their hosts when they start
 wait_healthy || fail "loam isn't healthy; its log is above"
 
 step "Check them"
 told=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" | sed -n 's/^LOAM_RUNNER_RUNTIMES=//p')
 [ "$told" = "$runtimes" ] || fail "loam was started with LOAM_RUNNER_RUNTIMES '$told', not '$runtimes': compose.yml must give loam that variable (its environment); run this again once it does"
 echo "  loam knows the runner has ${runtimes// /, }."
-for runtime in $runtimes; do
-  runtime_parts "$runtime"
+reaches() { # loam is on $network, and its egress proxy lets $provider through
   on_network "$CONTAINER" "$network" || fail "loam isn't on $network; check compose.yml, then run this again"
   echo "  loam is on $network."
   code=000
@@ -71,10 +70,15 @@ for runtime in $runtimes; do
   done
   [ "$code" != 000 ] || fail "the egress proxy on $network doesn't let $provider through (docker logs $egress says why)"
   echo "  $provider through the egress proxy on $network → $code"
+}
+for runtime in $runtimes; do
+  runtime_parts "$runtime"
+  reaches
 done
+case " $runtimes " in *" opencode "*) key_parts openrouter; reaches ;; esac # OpenCode on an OpenRouter key: its own network
 ping=$(probe loam-docker -s --max-time 10 http://loam-docker-proxy:2375/_ping || true)
 [ "$ping" = OK ] || fail "the socket proxy doesn't answer on loam-docker (docker logs loam-docker-proxy says why)"
 code=$(probe loam-docker -s -o /dev/null -w '%{http_code}' --max-time 10 http://loam-docker-proxy:2375/images/json || true)
 [ "$code" = 403 ] || fail "the socket proxy answered $code to /images/json; it must refuse everything but containers"
 echo "  socket proxy: /_ping → OK, /images/json → 403"
-ok "the runners are set up: $RUNNER_IMAGE with ${runtimes// /, }, loam-runners with loam-egress, loam-runners-openai with loam-egress-openai, and loam-docker-proxy. Next: docs/OPERATIONS.md H14"
+ok "the runners are set up: $RUNNER_IMAGE with ${runtimes// /, }, loam-runners with loam-egress, loam-runners-openai with loam-egress-openai, loam-runners-openrouter with loam-egress-openrouter, and loam-docker-proxy. Next: docs/OPERATIONS.md H14"

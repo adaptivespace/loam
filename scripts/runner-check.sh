@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # One agent run end to end, exactly as the orchestrator starts it (docs/OPERATIONS.md H7, H10). First it proves the runtime's runner network
 # is shut: a container on it gets nowhere but its provider through its egress proxy (api.anthropic.com for Claude Code
-# on loam-runners, chatgpt.com for OpenCode and Codex on loam-runners-openai), not even the other provider, can't
+# on loam-runners, chatgpt.com for OpenCode and Codex on loam-runners-openai, openrouter.ai for OpenCode on an
+# OpenRouter key on loam-runners-openrouter, which must not reach chatgpt.com), not even the other provider, can't
 # reach the internet directly, and can't resolve outside names (so nothing leaks through DNS lookups). Then a shell in
 # the runner image itself, with the orchestrator's container options, as an agent allowed Bash has one: it reaches loam and its
 # provider and nothing else, finds no credential in its environment or files, and has python3 for skills' scripts.
 # And every attachment in loam matches its sha256 (one that doesn't is never handed to an agent), and so does every
-# skill file. Then it creates or resets the runtime's harmless check agent (runner-check, runner-check-opencode
-# or runner-check-codex: only the Read and Shell tools; haiku, or the first model your ChatGPT account offers that
-# the runtime can run, as scripts/openai-models.sh lists them) with a test task: a goal assigned to it with a
+# skill file. Then it creates or resets the runtime's harmless check agent (runner-check, runner-check-opencode,
+# runner-check-codex or runner-check-openrouter: only the Read and Shell tools; haiku, the first model your ChatGPT
+# account offers that the runtime can run, as scripts/openai-models.sh lists them, or OpenRouter's newest Claude Haiku)
+# with a test task: a goal assigned to it with a
 # small text file holding a fresh code word. It presses Run now, starts the run with the orchestrator token, and
 # creates and starts the runner container through the socket proxy with the orchestrator's own spec (loam.orchestrator). It
 # waits for the run to end and checks it ended ok with the code word and the agent's id as its answer: the runner
@@ -18,29 +20,41 @@
 # run's tools must show the runtime's skill tool used it (Codex has none: it reads SKILL.md with its shell, so the word
 # is its proof). Its script must have run, with Bash and python3: the
 # answer must hold the code word's hash it prints, and that the egress proxy refused its request to example.com.
-# The test task is deleted at the end. A run costs a few tokens of your plan. No token is printed.
+# The test task is deleted at the end. A run costs a few tokens of your plan, or of your OpenRouter key's credit. No
+# token is printed.
 #
-# Usage: scripts/runner-check.sh [--runtime claude-code|codex|opencode] [--model MODEL]
+# Usage: scripts/runner-check.sh [--runtime claude-code|codex|opencode] [--provider openrouter] [--model MODEL]
 #   --runtime   which runtime to check (default claude-code)
+#   --provider  openrouter: OpenCode on your OpenRouter key (Settings → Agents → Providers), on its own network
 #   --model     OpenCode and Codex only: the model the check agent runs on, instead of the first your account offers
+#               (on OpenRouter, one of its list's ids, instead of ~anthropic/claude-haiku-latest)
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-runtime=claude-code model=""
+runtime="" via="" model=""
 while [ $# -gt 0 ]; do
   case $1 in
     -h | --help) usage ;;
     --runtime) runtime=${2:-}; shift ;;
+    --provider) via=${2:-}; shift ;;
     --model) model=${2:-}; shift ;;
     *) fail "unknown argument: $1 (see $0 --help)" ;;
   esac
   shift
 done
-runtime_parts "$runtime" # its network, egress proxy and provider; stops at one that's no runtime
-case $runtime in # what only this check needs: the other provider it must not reach, who answers, how its skill call reads
-  claude-code) other=chatgpt.com who=Claude used="Skill(loam-check)" ;;
-  opencode) other=api.anthropic.com who=OpenCode used="skill(loam-check)" ;;
-  codex) other=api.anthropic.com who=Codex used="" ;; # no skill tool (ADR 0051)
+if [ -n "$via" ]; then # its own network, egress proxy and provider, and its runtime
+  asked=$runtime
+  key_parts "$via"
+  [ -z "$asked" ] || [ "$asked" = "$runtime" ] || fail "--provider $via runs $runtime, not $asked"
+else
+  runtime=${runtime:-claude-code}
+  runtime_parts "$runtime" # its network, egress proxy and provider; stops at one that's no runtime
+fi
+case $runtime:$via in # what only this check needs: the other provider it must not reach, who answers, how its skill call reads
+  claude-code:) other=chatgpt.com who=Claude used="Skill(loam-check)" ;;
+  opencode:) other=api.anthropic.com who=OpenCode used="skill(loam-check)" ;;
+  codex:) other=api.anthropic.com who=Codex used="" ;; # no skill tool (ADR 0051)
+  opencode:openrouter) other=chatgpt.com who=OpenCode used="skill(loam-check)" model=${model:-"~anthropic/claude-haiku-latest"} ;;
 esac
 [ -z "$model" ] || [ "$runtime" != claude-code ] || fail "--model is for --runtime opencode or codex; Claude Code's check agent runs on haiku"
 need curl
@@ -48,9 +62,11 @@ need_running
 need_url
 need_secrets
 has_secret "$SECRET_ROOT/agents" "$ORCHESTRATOR_VAR" || fail "there's no $ORCHESTRATOR_VAR in $(where "$SECRET_ROOT/agents"); run scripts/orchestrator-token.sh first"
-if [ "$runtime" != claude-code ]; then
+# An API key isn't looked for here: it may be in loam's own store (Settings → Agents → Providers), and a run without one
+# ends failed, saying where to connect it.
+if [ -z "$via" ] && [ "$runtime" != claude-code ]; then
   docker exec "$CONTAINER" loam openai-login --check >/dev/null || fail "loam holds no ChatGPT login; run scripts/openai-login.sh first"
-else
+elif [ -z "$via" ]; then
   has_secret "$SECRET_ROOT/integrations" "$CLAUDE_VAR" || fail "there's no $CLAUDE_VAR in $(where "$SECRET_ROOT/integrations"); run scripts/claude-token.sh first"
 fi
 docker image inspect "$RUNNER_IMAGE" >/dev/null 2>&1 || fail "there's no $RUNNER_IMAGE image; run scripts/runner-setup.sh first"
@@ -100,7 +116,7 @@ echo "python3 $(python3 --version 2>/dev/null || echo missing)"
 grep -rIlE "$CREDENTIALS" / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null | head -20 | sed "s/^/found /"
 env | grep -E "$CREDENTIALS" | cut -d= -f1 | sed "s/^/found environment variable /"
 echo done'
-credentials='sk-ant-[a-z]{2,6}[0-9]{2}-[A-Za-z0-9_-]{20,}|(loam|titan)_[a-z0-9-]{1,20}_[A-Za-z0-9]{32}|(loam|titan)(run|orch)_[A-Za-z0-9]{32}'
+credentials='sk-ant-[a-z]{2,6}[0-9]{2}-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|(loam|titan)_[a-z0-9-]{1,20}_[A-Za-z0-9]{32}|(loam|titan)(run|orch)_[A-Za-z0-9]{32}'
 credentials+='|^-----BEGIN [A-Z ]*PRIVATE KEY-----$|"refresh_token" *: *"[^"]{16,}|eyJ[A-Za-z0-9_-]{16,}[.]eyJ[A-Za-z0-9_-]{16,}[.][A-Za-z0-9_-]{16,}'
 credentials+='|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|xox[abpr]-[0-9A-Za-z-]{10,}'
 cpus=$(docker info --format '{{.NCPU}}' | awk '{n = $1} END {print (n == 1) ? 1 : 2}') # the runner's limit: loam.orchestrator.RUNNER_CPUS, or the daemon's CPUs when fewer
@@ -138,7 +154,7 @@ bad=$(docker exec "$CONTAINER" loam skills-check) || rc=$?
 echo "  Every skill file does."
 
 offered="" usable=""
-if [ "$runtime" != claude-code ]; then
+if [ -z "$via" ] && [ "$runtime" != claude-code ]; then
   step "The models your ChatGPT account offers"
   if [ "$runtime" = codex ]; then # Codex is the client the account offers them to: it runs every one
     offered=$(docker exec "$CONTAINER" loam openai-models) || fail "loam couldn't list them (the reason is above)"
@@ -156,7 +172,8 @@ if [ "$runtime" != claude-code ]; then
 fi
 
 step "The check agent and its test task"
-check=$(docker exec "$CONTAINER" loam runner-check-agent --runtime "$runtime" ${model:+--model "$model"}) || fail "loam runner-check-agent failed (error above)"
+check=$(docker exec "$CONTAINER" loam runner-check-agent --runtime "$runtime" ${via:+--provider "$via"} ${model:+--model "$model"}) ||
+  fail "loam runner-check-agent failed (error above)"
 IFS=$'\t' read -r id word skill_word hash <<<"$check"
 [ -n "$hash" ] || fail "loam runner-check-agent named no skill word or script hash: the loam container is older than this script; deploy first (scripts/deploy.sh)"
 echo "Its test task: a goal with a text file holding the code word $word."
@@ -166,7 +183,7 @@ docker exec "$CONTAINER" loam run-now "$id" || fail "Run now for the check agent
 orchestrator=$(orchestrator_token)
 run_id="" container=""
 cleanup() { # a run this script started and didn't see end: stop its container and end it as failed
-  docker exec "$CONTAINER" loam runner-check-clear --runtime "$runtime" >/dev/null 2>&1 || true
+  docker exec "$CONTAINER" loam runner-check-clear --runtime "$runtime" ${via:+--provider "$via"} >/dev/null 2>&1 || true
   if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
   if [ -n "$run_id" ]; then
     api "$orchestrator" POST "/runs/$run_id/end" '{"status": "failed", "summary": "scripts/runner-check.sh stopped early"}' >/dev/null
@@ -192,12 +209,12 @@ else
   echo "Run $run_id started."
 
   step "Its runner, as the orchestrator starts it"
-  # The URL and body the orchestrator creates it with (loam.orchestrator), from loam's Python (none on this host). The
-  # run token goes in on stdin, never as an argument.
+  # The URL and body the orchestrator creates it with (loam.orchestrator), from loam's Python (none on this host), on the
+  # network of its provider's host. The run token goes in on stdin, never as an argument.
   spec=$(printf '%s' "$run_token" | docker exec -i "$CONTAINER" python -c 'import json, sys
 from loam import orchestrator as o
 print(f"{o.DOCKER_URL}/containers/create?name=loam-run-{sys.argv[1]}"); print(json.dumps(o.spec(int(sys.argv[1]), sys.stdin.read(), sys.argv[2])))' \
-    "$run_id" "$runtime") || fail "loam's orchestrator gave no container spec (error above)"
+    "$run_id" "$provider") || fail "loam's orchestrator gave no container spec (error above)"
   url=${spec%%$'\n'*} body=${spec#*$'\n'}
   container=loam-run-$run_id
   reply=$(printf '%s' "$body" | probe loam-docker -s -X POST -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' --max-time 30 "$url" || true)
@@ -240,7 +257,7 @@ case $status in
       :* | *:*"\"name\": \"$used\""*) ;; # Codex has no skill tool to show
       *) fail "run $watching ended ok with the word its skill adds, but its tools don't show $used: the runner didn't read the skill's use from the runtime's output" ;;
     esac
-    ok "run $watching of the $runtime check agent ended ok: $who answered \"$summary\", the code word in its task's file, its id from loam's me tool over /mcp, the word its skill loam-check adds${used:+ ($used)} and the line its script prints ($hash example.com refused), with your subscription, from a runner that can reach only loam and $provider"
+    ok "run $watching of the $runtime${via:+ on $via} check agent ended ok: $who answered \"$summary\", the code word in its task's file, its id from loam's me tool over /mcp, the word its skill loam-check adds${used:+ ($used)} and the line its script prints ($hash example.com refused), with your ${via:+$via key}${via:+, not your} subscription, from a runner that can reach only loam and $provider"
     ;;
   running) fail "run $watching hasn't ended after 5 min; docker logs $egress shows what the runner tried to reach" ;;
   *)

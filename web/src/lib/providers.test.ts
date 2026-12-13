@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countdown, installCommand, meta, nextAction, notice, removeText, runsOnNotice, STATE_LABEL, type Provider, type ProviderState } from './providers';
+import { countdown, creditText, installCommand, meta, nextAction, NO_LIMIT, notice, removeText, runsOnNotice, STATE_LABEL, type Provider, type ProviderState } from './providers';
 
 const chatgpt = (state: ProviderState, used: string[] = []): Provider => ({
   kind: 'chatgpt', label: 'ChatGPT', state, where: state === 'not_connected' ? null : 'loam', saved_at: null, expires_around: null,
@@ -8,6 +8,8 @@ const chatgpt = (state: ProviderState, used: string[] = []): Provider => ({
 });
 const claude = (state: ProviderState, used: string[] = []): Provider => ({ ...chatgpt(state, used), kind: 'claude', label: 'Claude', runtimes: ['claude-code'], add: 'host' });
 const anthropic = (state: ProviderState, used: string[] = []): Provider => ({ ...claude(state, used), kind: 'anthropic', label: 'Anthropic API key', add: 'api_key' });
+const openrouter = (state: ProviderState, limit: number | null = 10): Provider => ({ ...anthropic(state), kind: 'openrouter', label: 'OpenRouter',
+  runtimes: ['opencode'], egress: 'openrouter.ai', credit: { limit, left: limit === null ? null : 6.9, used: 3.1, checked_at: '2026-12-13T09:00:00.000Z' } });
 
 describe('Providers', () => {
   it('each non-connected state has exactly one next action; Connected and Set on the computer loam runs on have none', () => {
@@ -46,6 +48,21 @@ describe('Providers', () => {
     expect(notice(anthropic('failing', ['assistant']), '')).toBe('Anthropic didn’t accept the key at the last check: assistant can’t run. Make a new key at console.anthropic.com and replace this one.');
     expect(notice(anthropic('unreadable'), '')).toBe('loam can’t read the key: its own key changed since it was saved. No agent can run on it until you save it again.');
     expect(removeText(anthropic('connected'))).toBe('Remove the Anthropic API key? No agent runs on it. This removes loam’s copy. To revoke the key itself, delete it at console.anthropic.com.');
+  });
+
+  it('says an OpenRouter key’s credit, warns when it has no limit, and where to make and revoke one', () => {
+    expect(meta(openrouter('not_connected'))).toBe('Models from many companies with one key, billed per use at OpenRouter. Agents run in OpenCode.');
+    expect(meta(openrouter('connected'))).toBe('API key, billed per use · runs in OpenCode · used by no agent yet');
+    expect([creditText(openrouter('connected').credit!), creditText(openrouter('connected', null).credit!)]).toEqual(['$6.90 left of a $10.00 limit', 'No limit · $3.10 used']);
+    expect(notice(openrouter('connected'), '')).toBeNull();
+    expect(notice(openrouter('connected', null), '')).toBe(NO_LIMIT);
+    expect(notice(openrouter('elsewhere', null), '')).toBe(NO_LIMIT);
+    expect(notice({ ...openrouter('connected'), credit: null }, '')).toBeNull(); // not checked since loam started: nothing to say yet
+    expect(notice(openrouter('failing'), '')).toBe('OpenRouter didn’t accept the key at the last check: no agent can run on it. Make a new key at openrouter.ai/keys and replace this one.');
+    expect(removeText(openrouter('connected'))).toBe('Remove the OpenRouter key? No agent runs on it. This removes loam’s copy. To revoke the key itself, delete it at openrouter.ai/keys.');
+    expect(runsOnNotice(openrouter('not_connected'), 'scout')).toBe('The OpenRouter key isn’t connected, so scout can’t run on it. Connect it in');
+    expect(runsOnNotice(openrouter('failing'), 'scout')).toBe('OpenRouter didn’t accept the key at the last check, so scout’s runs fail until you replace it in');
+    expect(runsOnNotice(openrouter('unreadable'), 'scout')).toBe('loam can’t read the OpenRouter key, so scout can’t run until it’s saved again in');
   });
 
   it('tells an agent’s page when what it runs on can’t run it now', () => {
