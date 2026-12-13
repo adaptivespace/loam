@@ -821,6 +821,9 @@ def test_each_providers_runs_are_on_a_network_whose_proxy_lets_its_host_through_
         assert compose["networks"][key]["internal"] is True and key in nets(compose["services"]["loam"]), p.kind
         [proxy] = [s for s in compose["services"].values() if key in nets(s) and "squid" in s.get("image", "")]
         assert set(nets(proxy)) & runner_networks == {key}, p.kind  # on its own runner network, and no other
+        # loam and that proxy alone: never the socket proxy or the orchestrator, which would hand runs Docker
+        assert {name for name, s in compose["services"].items() if key in nets(s)} == {"loam", next(
+            name for name, s in compose["services"].items() if s is proxy)}, p.kind
         assert proxy["container_name"] == "loam-egress" or (nets(proxy)[key] or {}).get("aliases") == ["loam-egress"], p.kind
         [hosts] = [v.split(":")[0] for v in proxy["volumes"] if v.endswith(":/etc/squid/hosts:ro")]
         assert [h for h in (ROOT / hosts).read_text().split() if not h.startswith("#")] == [p.egress], p.kind

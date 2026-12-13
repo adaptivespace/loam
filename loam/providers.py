@@ -175,9 +175,21 @@ def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime,
 # An API key's kind whose provider refused it at the last check, with when loam's copy then was saved: Failing until a
 # check works, or another key is saved, however (here, Settings → Secrets).
 _refused: dict[str, str | None] = {}
-# OpenRouter's credit as the last check said (_credit_of), with when: in this process only, as _refused. GET /providers
-# asks OpenRouter nothing; the page asks for a check when it has none to show.
-_credit: dict[str, dict] = {}
+# OpenRouter's credit as the last check said (_credit_of), with when, and when loam's copy of the key then was saved (as
+# _refused): shown only while that copy is the one it was seen on, so a key saved since (Settings → Secrets too) shows
+# none, and the page asks for a check. In this process only; GET /providers asks OpenRouter nothing.
+_credit: dict[str, tuple[str | None, dict]] = {}
+
+
+def _saved(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider) -> str | None:
+    """When loam's copy of `p`'s key was saved, or None: what _refused and _credit follow the key by."""
+    kept = _kept(conn, store, p.credential)
+    return kept[0] if kept else None
+
+
+def _credit_now(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider) -> dict | None:
+    seen = _credit.get(p.kind)
+    return seen[1] if seen and seen[0] == _saved(conn, store, p) else None
 
 
 def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider, built: frozenset[str] | None, down: set[str]) -> dict:
@@ -219,7 +231,7 @@ def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
                     "not_built": agents.not_built(p.runtimes[0], built) if runnable is False else None,
                     "used_by": [{"id": a["id"], "name": a["name"], "shell": "bash" in json.loads(a["builtin_tools_json"])}
                                 for a in live if runs_on(a) == p.kind],
-                    "credit": _credit.get(p.kind) if found["state"] != "not_connected" else None})
+                    "credit": _credit_now(conn, store, p) if p.kind in _credit and found["state"] != "not_connected" else None})
     return out
 
 
@@ -547,19 +559,19 @@ def _key_facts(p: Provider, request: Request, conn: sqlite3.Connection) -> dict:
     try:
         said = _tried(p, key, request.app.state.integrations.transport)
     except _Refused as refused:
-        kept = _kept(conn, request.app.state.integrations.secrets, p.credential)
-        _refused[p.kind] = kept[0] if kept else None
+        _refused[p.kind] = _saved(conn, request.app.state.integrations.secrets, p)
         _credit.pop(p.kind, None)
         raise ApiError(409, "provider_refused", refused.said or _key_dead(p)) from None
-    _seen(p, said, request)
+    _seen(p, said, request, conn)
     return said
 
 
-def _seen(p: Provider, said: dict, request: Request) -> None:
-    """A check the key passed: not Failing; OpenRouter's credit kept, with when."""
+def _seen(p: Provider, said: dict, request: Request, conn: sqlite3.Connection) -> None:
+    """A check the key passed: not Failing; OpenRouter's credit kept, with when, for the copy of the key loam has now."""
     _refused.pop(p.kind, None)
     if "credit" in said:
-        _credit[p.kind] = said["credit"] | {"checked_at": _iso(request.app.state.integrations.now())}
+        _credit[p.kind] = (_saved(conn, request.app.state.integrations.secrets, p),
+                           said["credit"] | {"checked_at": _iso(request.app.state.integrations.now())})
 
 
 def _money(usd: float) -> str:
@@ -570,7 +582,9 @@ def credit_words(credit: dict) -> str:
     """"$6.90 credit left of a $10.00 limit", or that the key has none, with what it used."""
     if credit["limit"] is None:
         return f"the key has no credit limit, so nothing caps what agents spend ({_money(credit['used'])} used)"
-    return f"{_money(credit['left'] or 0)} credit left of a {_money(credit['limit'])} limit"
+    if credit["left"] is None:  # OpenRouter didn't say: never shown as $0.00
+        return f"a {_money(credit['limit'])} credit limit, what's left of it unknown"
+    return f"{_money(credit['left'])} credit left of a {_money(credit['limit'])} limit"
 
 
 def _openrouter_models(transport: httpx.BaseTransport | None) -> list[str]:
@@ -611,7 +625,7 @@ def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request,
         secrets.remember(key)  # the change accepted: scrubbed for good, as POST /secrets does
         done = secrets.write(conn, store.stored, {p.credential: key}, [], ip, session["id_hash"][:16])
     secrets.log_changes(done, ip)  # committed: only now does the log say it happened
-    _seen(p, tried, request)
+    _seen(p, tried, request, conn)
     return next(c for c in listing(conn, request) if c["kind"] == kind)
 
 

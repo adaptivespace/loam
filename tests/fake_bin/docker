@@ -328,7 +328,9 @@ case $cmd in
     if [[ " $* " == *" --entrypoint sh loam-agent-runner:local "* ]]; then # runner-check's shell in the runner
       printf '%s\n' "${FAKE_RUNNER_SHELL:-reach loam yes
 reach provider yes
-reach other no
+reach other api.anthropic.com no
+reach other chatgpt.com no
+reach other openrouter.ai no
 reach example.com no
 reach 1.1.1.1 no
 managed no

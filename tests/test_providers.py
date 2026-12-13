@@ -769,6 +769,8 @@ def test_check_now_says_the_credit_or_that_the_key_has_no_limit_and_a_refusal_re
     assert owner.post(f"{PROVIDERS}/openrouter/test").json()["detail"] == (
         "Works: the key has no credit limit, so nothing caps what agents spend ($3.10 used).")
     assert card(owner, "openrouter")["credit"]["limit"] is None
+    openrouter.keys[OR_KEY] = {"limit": 10.0, "left": None, "used": 3.1}  # a limit, and OpenRouter not saying what's left
+    assert owner.post(f"{PROVIDERS}/openrouter/test").json()["detail"] == "Works: a $10.00 credit limit, what's left of it unknown."
     openrouter.status = 503
     assert error(owner.post(f"{PROVIDERS}/openrouter/test")) == (503, "provider_unavailable")
     assert card(owner, "openrouter")["state"] == "connected"  # OpenRouter down isn't the key refused
@@ -778,6 +780,19 @@ def test_check_now_says_the_credit_or_that_the_key_has_no_limit_and_a_refusal_re
     assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("failing", None)
     assert owner.request("DELETE", f"{PROVIDERS}/openrouter", json={"code": owner.code()}).status_code == 204
     assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("not_connected", None)
+
+
+def test_the_credit_said_follows_the_key_it_was_seen_on(owner, openrouter):
+    """Another key saved since the check (here through Settings → Secrets) shows no credit, not the old key's, so the page
+    asks for a check; that check says the new key's."""
+    assert owner.post(OR_CONNECT, json={"key": OR_KEY, "code": owner.code()}).status_code == 200
+    assert card(owner, "openrouter")["credit"]["left"] == 6.9
+    other = "sk-or-v1-FAKE-test-only-saved-in-secrets"
+    openrouter.keys[other] = {"limit": None, "left": None, "used": 0}
+    assert owner.post(f"{UI}/secrets", json={"code": owner.code(), "save": {OPENROUTER: other}}).status_code == 200
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("connected", None)
+    assert owner.post(f"{PROVIDERS}/openrouter/test").status_code == 200
+    assert card(owner, "openrouter")["credit"]["limit"] is None  # the new key's: no limit
 
 
 def test_the_model_list_is_openrouters_public_one_of_models_that_can_call_tools_asked_without_the_key(owner, openrouter):

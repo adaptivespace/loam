@@ -54,6 +54,7 @@ describe('Providers', () => {
     expect(meta(openrouter('not_connected'))).toBe('Models from many companies with one key, billed per use at OpenRouter. Agents run in OpenCode.');
     expect(meta(openrouter('connected'))).toBe('API key, billed per use · runs in OpenCode · used by no agent yet');
     expect([creditText(openrouter('connected').credit!), creditText(openrouter('connected', null).credit!)]).toEqual(['$6.90 left of a $10.00 limit', 'No limit · $3.10 used']);
+    expect(creditText({ ...openrouter('connected').credit!, left: null })).toBe('A $10.00 limit, what’s left unknown'); // never $0.00
     expect(notice(openrouter('connected'), '')).toBeNull();
     expect(notice(openrouter('connected', null), '')).toBe(NO_LIMIT);
     expect(notice(openrouter('elsewhere', null), '')).toBe(NO_LIMIT);

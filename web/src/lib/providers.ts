@@ -38,7 +38,8 @@ export const KEYS: Record<string, { brand: string; console: string; key: string 
 /** "$6.90 left of a $10.00 limit", or "No limit · $3.10 used". */
 export const creditText = (c: Credit) => {
   const usd = (n: number) => `$${n.toFixed(2)}`;
-  return c.limit === null ? `No limit · ${usd(c.used)} used` : `${usd(c.left ?? 0)} left of a ${usd(c.limit)} limit`;
+  if (c.limit === null) return `No limit · ${usd(c.used)} used`;
+  return c.left === null ? `A ${usd(c.limit)} limit, what’s left unknown` : `${usd(c.left)} left of a ${usd(c.limit)} limit`;
 };
 /** The warning on an OpenRouter key with no credit limit: nothing caps what its agents spend (ADR 0071). */
 export const NO_LIMIT = 'This key has no credit limit, so agents can spend without a cap. Make a key with a limit at openrouter.ai and replace this one.';

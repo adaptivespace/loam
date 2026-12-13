@@ -755,7 +755,16 @@ def _check(fields: dict) -> None:
     if not 0 <= fields["max_cost_usd"] <= MAX_COST:
         raise Invalid(f"Cost per run: 0 (no limit) to {MAX_COST} US dollars")
     _check_provider(fields)
-    if fields.get("provider") == "openrouter":  # OpenCode, as _check_provider said: a model from OpenRouter's list, not ChatGPT's
+    _check_model(fields)
+    if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):
+        raise Invalid(why)
+
+
+def _check_model(fields: dict) -> None:
+    """A model its provider runs: on OpenRouter (OpenCode, as _check_provider said), one of OpenRouter's ids, not ChatGPT's;
+    else, for OpenCode and Codex, one your ChatGPT account may offer (OpenCode: one its pinned list knows), and for Claude
+    Code no OpenAI model."""
+    if fields.get("provider") == "openrouter":
         if not OPENROUTER_MODEL.fullmatch(fields["model"]):
             raise Invalid("An agent on OpenRouter runs a model from OpenRouter's list, such as anthropic/claude-haiku-4.5: pick one from"
                           " the Model list")
@@ -769,8 +778,6 @@ def _check(fields: dict) -> None:
         raise Invalid(f"OpenCode in loam's agent runner can't run {fields['model']}: pick one from the Model list")
     if fields["runtime"] == "claude-code" and openai:
         raise Invalid("Claude Code runs Claude models; for an OpenAI model pick the OpenCode or Codex runtime")
-    if fields["runtime"] == "codex" and (why := codex_refused(set(builtin_tools(fields)), bool(skills(fields)))):
-        raise Invalid(why)
 
 
 def _check_provider(fields: dict) -> None:

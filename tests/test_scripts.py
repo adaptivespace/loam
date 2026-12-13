@@ -31,7 +31,7 @@ import uvicorn
 import yaml
 from cryptography.fernet import Fernet
 
-from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, gateway, goals, memory, orchestrator, periods, skills
+from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, gateway, goals, memory, orchestrator, periods, providers, skills
 from loam.app import create_app, start_database
 from loam.config import Settings
 from loam.agents import OWNER_ID as ME
@@ -1400,7 +1400,8 @@ def test_runner_check_proves_egress_is_shut_then_runs_an_agent_as_the_orchestrat
            " refused)" in last_line(result)
     assert f"Its skill: loam-check, which adds the word quokka, and whose script prints {digest} for the code word." in result.stdout
     assert "chatgpt.com through the egress proxy → refused" in result.stdout  # not even the other runtime's provider
-    assert "loam and api.anthropic.com → reached; chatgpt.com, example.com and 1.1.1.1 → refused" in result.stdout
+    assert "openrouter.ai through the egress proxy → refused" in result.stdout  # nor OpenRouter's
+    assert "loam and api.anthropic.com → reached; chatgpt.com, openrouter.ai, example.com and 1.1.1.1 → refused" in result.stdout
     assert "No credential in its environment or its files, and no managed Claude Code settings." in result.stdout
     assert "  Python 3.11.2, for skills' scripts." in result.stdout
     shell = next(c for c in box.docker_calls().splitlines() if "--entrypoint sh" in c)  # the runner's options, a shell for entrypoint
@@ -1472,15 +1473,17 @@ def test_runner_check_proves_egress_is_shut_then_runs_an_agent_as_the_orchestrat
     assert_ok(box.run("runner-check.sh"))
     fake.write_text(fake.read_text().replace(f"{me}, $(HTTPS_PROXY", f"{me} $(HTTPS_PROXY", 1))
 
-    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other no\nreach example.com yes\nreach 1.1.1.1 no\ndone"
+    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other api.anthropic.com no\nreach other chatgpt.com no\nreach other openrouter.ai yes\ndone"
+    assert_failed(box.run("runner-check.sh"), 'a shell in the runner on loam-runners: expected "reach other openrouter.ai no"')  # any other provider's host
+    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other api.anthropic.com no\nreach other chatgpt.com no\nreach other openrouter.ai no\nreach example.com yes\nreach 1.1.1.1 no\ndone"
     assert_failed(box.run("runner-check.sh"), 'a shell in the runner on loam-runners: expected "reach example.com no"')
-    box.env["FAKE_RUNNER_SHELL"] = ("reach loam yes\nreach provider yes\nreach other no\nreach example.com no\nreach 1.1.1.1 no\n"
+    box.env["FAKE_RUNNER_SHELL"] = ("reach loam yes\nreach provider yes\nreach other api.anthropic.com no\nreach other chatgpt.com no\nreach other openrouter.ai no\nreach example.com no\nreach 1.1.1.1 no\n"
                                     "found /home/runner/.config/token.json\nfound environment variable OPENAI_API_KEY\ndone")
     assert_failed(box.run("runner-check.sh"), "a shell in the runner found what looks like a credential: /home/runner/.config/token.json;"
                                               "environment variable OPENAI_API_KEY")
-    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other no\nreach example.com no\nreach 1.1.1.1 no\nmanaged yes\ndone"
+    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other api.anthropic.com no\nreach other chatgpt.com no\nreach other openrouter.ai no\nreach example.com no\nreach 1.1.1.1 no\nmanaged yes\ndone"
     assert_failed(box.run("runner-check.sh"), "the runner image has /etc/claude-code, Claude Code's managed settings")
-    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other no\nreach example.com no\nreach 1.1.1.1 no\nmanaged no\npython3 missing\ndone"
+    box.env["FAKE_RUNNER_SHELL"] = "reach loam yes\nreach provider yes\nreach other api.anthropic.com no\nreach other chatgpt.com no\nreach other openrouter.ai no\nreach example.com no\nreach 1.1.1.1 no\nmanaged no\npython3 missing\ndone"
     assert_failed(box.run("runner-check.sh"), "the runner image has no python3, which skills' scripts run on; rebuild it with scripts/runner-setup.sh")
     del box.env["FAKE_RUNNER_SHELL"]
 
@@ -1525,6 +1528,7 @@ def test_runner_check_runs_an_opencode_agent_on_its_own_network(box, live, claud
     assert_ok(result)
     assert "chatgpt.com through the egress proxy → 403 (allowed)" in result.stdout
     assert "api.anthropic.com through the egress proxy → refused" in result.stdout
+    assert "openrouter.ai through the egress proxy → refused" in result.stdout  # OpenRouter has a network of its own (ADR 0071)
     assert "gpt-9-new gpt-6-sol gpt-6-luna (scripts/openai-models.sh" in result.stdout and "The check agent runs on gpt-6-sol." in result.stdout
     word = re.search(r"the code word (loam-[0-9a-z]{8})\.", result.stdout)[1]
     digest = hashlib.sha256(word.encode()).hexdigest()[:12]
@@ -1571,6 +1575,8 @@ def test_runner_check_runs_opencode_on_an_openrouter_key_on_its_own_network(box,
     assert "The runner network loam-runners-openrouter is shut" in result.stdout
     assert "openrouter.ai through the egress proxy → 403 (allowed)" in result.stdout
     assert "chatgpt.com through the egress proxy → refused" in result.stdout  # a ChatGPT login's host: not from here
+    assert "api.anthropic.com through the egress proxy → refused" in result.stdout  # nor Anthropic's
+    assert "loam routes it to openrouter.ai" in result.stdout  # loam's routing, not the script's choice, picks the network
     run = newest_run(box)
     assert (run["name"], run["runtime"], run["model"], run["status"]) == ("runner-check-openrouter", "opencode", "~anthropic/claude-haiku-latest", "ok")
     assert "check agent ended ok" in last_line(result) and "reach only loam and openrouter.ai" in last_line(result)
@@ -1581,6 +1587,9 @@ def test_runner_check_runs_opencode_on_an_openrouter_key_on_its_own_network(box,
     assert newest_run(box)["model"] == "anthropic/claude-haiku-4.5"
     assert_failed(box.run("runner-check.sh", "--runtime", "codex", "--provider", "openrouter"), "--provider openrouter runs opencode, not codex")
     assert_failed(box.run("runner-check.sh", "--provider", "gemini"), "'gemini' is no provider with a runner network of its own")
+    monkeypatch.setattr(providers, "egress", lambda definition: "chatgpt.com")  # loam routing it to ChatGPT's network: refused
+    assert_failed(box.run("runner-check.sh", "--provider", "openrouter"), "loam routes run")
+    assert not (box.tmp / "containers" / f"loam-run-{newest_run(box)['id']}.json").exists() and newest_run(box)["status"] == "failed"
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed")
