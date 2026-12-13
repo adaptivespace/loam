@@ -3,9 +3,9 @@ rules for using it: the runtimes it powers, the one host its runs reach, how it'
 table: each is one credential under a well-known name, kept where it already was (the ChatGPT login in `held_secret`,
 loam.chatgpt; Claude's token wherever SecretStore.resolve finds CLAUDE_CODE_OAUTH_TOKEN, ADR 0061).
 
-`GET /providers` answers each one's state, read with no network call but the one Setup's Agents screen makes too
-(Infisical asked whether it has Claude's token): never a value. Until an agent picks its provider (#74), an agent runs
-on its runtime's, so "used by" is the agents on its runtimes.
+`GET /providers` answers each one's state, read with no network call but Infisical asked whether it has Claude's token
+or an API key, as Setup's Agents screen asks too: never a value. An agent runs on its `provider` (agent.provider, an API
+key's) or, without one, on its runtime's subscription (`runs_on`), and so does "used by".
 
 **ChatGPT signs in from the browser:** a start, gated by a fresh 6-digit code (it decides whose account your agents'
 work goes to: a browser left logged in could otherwise point every OpenCode and Codex run at an account of its own),
@@ -17,6 +17,16 @@ takes the code too; Check now asks OpenAI for the account's models.
 
 **Claude: no route here takes its token, ever** (Anthropic's terms, ADR 0062): the page guides the command on the
 computer loam runs on, and checks again. Nor does loam call Anthropic with it, so Check now has nothing to ask (409).
+
+**An Anthropic API key is pasted here** (#74), kept in ADR 0061's store as ANTHROPIC_API_KEY, where Infisical and `.env`
+win over it. Connect checks, cheapest first so a mistake doesn't use up the code: the body (422: its length, and a
+prefix that's clearly another credential's, such as a Claude subscription token), the lockout (429), the name set
+elsewhere (409, or 503 while Infisical can't say), then the key tried from loam's server against api.anthropic.com
+(the host fixed in code, never typed, so the check can't be pointed anywhere new; only the answer's status and its
+models' ids are read, its body never answered or logged; a refusal counts against the lockouts, so a browser left
+logged in can't test keys for free), then the fresh 6-digit code, and one write that claims the code's step, saves
+and audits. Check now and the agent page's model list ask Anthropic the same with the key a run would get; a refusal
+there makes the card Failing until a check works, remembered in this process only. Remove takes the code too.
 """
 
 import json
@@ -26,15 +36,16 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
-from loam import agents, auth, chatgpt, db, secrets
+from loam import agents, auth, chatgpt, db, secrets, secrets_api
 from loam.bundle import CLAUDE_TOKEN
 from loam.http import ApiError, get_db
+from loam.secrets import ANTHROPIC_KEY
 
 log = logging.getLogger("loam")
 
@@ -49,12 +60,16 @@ class Provider:
     credential: str  # where it's kept: `held:<name>` (loam.chatgpt), else the name SecretStore.resolve finds
     runtimes: tuple[str, ...]  # what it powers; the first is the one runner-setup.sh is told to add
     egress: str  # the one host its runs reach (runner/egress-*.hosts)
-    add: str  # `device_code`: signed in from the browser; `host`: a step on the computer loam runs on
+    add: str  # `device_code`: signed in from the browser; `host`: a step on the computer loam runs on; `api_key`: pasted here
 
 
 CHATGPT = Provider("chatgpt", "ChatGPT", f"held:{chatgpt.LOGIN}", ("opencode", "codex"), "chatgpt.com", "device_code")
 CLAUDE = Provider("claude", "Claude", CLAUDE_TOKEN, ("claude-code",), "api.anthropic.com", "host")
-PROVIDERS = {p.kind: p for p in (CHATGPT, CLAUDE)}
+ANTHROPIC = Provider("anthropic", "Anthropic API key", ANTHROPIC_KEY, ("claude-code",), "api.anthropic.com", "api_key")
+PROVIDERS = {p.kind: p for p in (CHATGPT, CLAUDE, ANTHROPIC)}
+SUBSCRIPTIONS = [p for p in PROVIDERS.values() if p.add != "api_key"]  # what an agent without a `provider` runs on
+KEYED = {p.kind: p for p in PROVIDERS.values() if p.add == "api_key"}  # what an agent's `provider` may name (loam.agents)
+RUNTIME_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 TOKEN_LIFE = timedelta(days=365)  # claude setup-token's token lasts a year (code.claude.com/docs/en/authentication)
 EXPIRING = timedelta(days=30)  # before then, the card says to make a new one
 
@@ -66,40 +81,44 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def runs_on(agent: sqlite3.Row | dict) -> str:
+    """The kind of provider an agent runs on: its `provider`, or its runtime's subscription."""
+    return agent["provider"] or next(p.kind for p in SUBSCRIPTIONS if agent["runtime"] in p.runtimes)
+
+
 # --- where Claude's token is (Setup's Agents screen asks the same, loam.agent_setup) -----------------------------------
 
 
-def _kept(conn: sqlite3.Connection, store: secrets.SecretStore) -> tuple[str, bool] | None:
-    """Claude's token in loam's store: (when it was saved, whether this key reads it), or None."""
-    row = conn.execute("SELECT value_enc, saved_at FROM stored_secret WHERE name = ?", (CLAUDE_TOKEN,)).fetchone()
+def _kept(conn: sqlite3.Connection, store: secrets.SecretStore, name: str = CLAUDE_TOKEN) -> tuple[str, bool] | None:
+    """`name` (Claude's token, or an API key) in loam's store: (when it was saved, whether this key reads it), or None."""
+    row = conn.execute("SELECT value_enc, saved_at FROM stored_secret WHERE name = ?", (name,)).fetchone()
     if row is None:
         return None
-    return row["saved_at"], isinstance(store.stored, secrets.Stored) and store.stored.readable(CLAUDE_TOKEN, row["value_enc"])
+    return row["saved_at"], isinstance(store.stored, secrets.Stored) and store.stored.readable(name, row["value_enc"])
 
 
-def in_loam(conn: sqlite3.Connection, store: secrets.SecretStore) -> bool:
-    """Claude's token is saved in loam's store and can be read with this key."""
-    kept = _kept(conn, store)
+def in_loam(conn: sqlite3.Connection, store: secrets.SecretStore, name: str = CLAUDE_TOKEN) -> bool:
+    """`name` (Claude's token unless said) is saved in loam's store and can be read with this key."""
+    kept = _kept(conn, store, name)
     return bool(kept and kept[1])
 
 
-def claude_where(conn: sqlite3.Connection, store: secrets.SecretStore) -> str | None:
-    """Where Claude's token is, as a run's bundle would find it: `elsewhere` (Infisical or the environment, first), `loam`
-    (its store), or None. 503 while Infisical can't say."""
+def where(conn: sqlite3.Connection, store: secrets.SecretStore, name: str = CLAUDE_TOKEN, what: str = "your Claude token") -> str | None:
+    """Where Claude's token (or `name`, `what` in words) is, as a run's bundle would find it: `elsewhere` (Infisical or
+    the environment, first), `loam` (its store), or None. 503 while Infisical can't say."""
     try:
-        if store.elsewhere(CLAUDE_TOKEN):
+        if store.elsewhere(name):
             return "elsewhere"
     except secrets.Unavailable:
-        raise ApiError(503, "secrets_unavailable", "loam can't reach Infisical to see whether it has your Claude token. "
-                       "Try again later") from None
-    return "loam" if in_loam(conn, store) else None
+        raise ApiError(503, "secrets_unavailable", f"loam can't reach Infisical to see whether it has {what}. Try again later") from None
+    return "loam" if in_loam(conn, store, name) else None
 
 
 # --- GET /providers -------------------------------------------------------------------------------------------------
 
 
 def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime) -> dict:
-    if claude_where(conn, store) == "elsewhere":
+    if where(conn, store) == "elsewhere":
         return {"state": "elsewhere", "where": "elsewhere"}
     kept = _kept(conn, store)
     if kept is None:
@@ -108,6 +127,19 @@ def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime)
     expires = datetime.fromisoformat(saved_at) + TOKEN_LIFE
     state = "unreadable" if not readable else "expiring" if now >= expires - EXPIRING else "connected"
     return {"state": state, "where": "loam", "saved_at": saved_at, "expires_around": _iso(expires)}
+
+
+_refused: set[str] = set()  # the API keys' kinds whose provider refused the key at the last check: Failing, until one works
+
+
+def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider) -> dict:
+    if where(conn, store, p.credential, f"your {p.label}") == "elsewhere":
+        return {"state": "elsewhere", "where": "elsewhere"}
+    kept = _kept(conn, store, p.credential)
+    if kept is None:
+        return {"state": "not_connected"}
+    state = "unreadable" if not kept[1] else "failing" if p.kind in _refused else "connected"
+    return {"state": state, "where": "loam", "saved_at": kept[0]}
 
 
 def _chatgpt(conn: sqlite3.Connection, request: Request) -> dict:
@@ -119,25 +151,24 @@ def _chatgpt(conn: sqlite3.Connection, request: Request) -> dict:
 
 
 def listing(conn: sqlite3.Connection, request: Request) -> list[dict]:
-    """Each provider's card, never a value: its state (`connected`, `expiring`, `needs_sign_in`, `unreadable`, `elsewhere`
-    or `not_connected`), where it's kept, when it was saved, about when it expires (Claude's in loam's store), its
-    runtimes and host, whether the runner has a runtime of it (and else the command that adds one), and the agents on it
-    (with whether each has Shell: on ChatGPT that reads your ChatGPT history, ADR 0006)."""
+    """Each provider's card, never a value: its state (`connected`, `expiring`, `needs_sign_in`, `failing`, `unreadable`,
+    `elsewhere` or `not_connected`), where it's kept, when it was saved, about when it expires (Claude's in loam's store),
+    its runtimes and host, whether the runner has a runtime of it (and else the command that adds one), and the agents on
+    it (with whether each has Shell: on ChatGPT that reads your ChatGPT history, ADR 0006)."""
     store = request.app.state.integrations.secrets
     built = store.settings.runner_runtimes
     now = request.app.state.integrations.now()
-    # staff-engineer: until an agent picks its provider (agent.provider, #74), an agent runs on its runtime's
-    # subscription, so "used by" is the agents on that provider's runtimes.
-    live = conn.execute("SELECT id, name, runtime, builtin_tools_json FROM agent WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id").fetchall()
+    live = conn.execute("SELECT id, name, runtime, provider, builtin_tools_json FROM agent WHERE deleted_at IS NULL"
+                        " ORDER BY name COLLATE NOCASE, id").fetchall()
     out = []
     for p in PROVIDERS.values():
-        found = _chatgpt(conn, request) if p is CHATGPT else _claude(conn, store, now)
+        found = _chatgpt(conn, request) if p is CHATGPT else _claude(conn, store, now) if p is CLAUDE else _keyed(conn, store, p)
         runnable = None if built is None else bool(built & set(p.runtimes))
         out.append({"kind": p.kind, "label": p.label, "where": None, "saved_at": None, "expires_around": None, **found,
                     "runtimes": list(p.runtimes), "egress": p.egress, "add": p.add, "runnable": runnable,
                     "not_built": agents.not_built(p.runtimes[0], built) if runnable is False else None,
                     "used_by": [{"id": a["id"], "name": a["name"], "shell": "bash" in json.loads(a["builtin_tools_json"])}
-                                for a in live if a["runtime"] in p.runtimes]})
+                                for a in live if runs_on(a) == p.kind]})
     return out
 
 
@@ -283,10 +314,14 @@ def remove_chatgpt(body: Code, session: auth.Session, request: Request, conn: Co
 
 @owner_router.post("/providers/{kind}/test")
 def check_provider(kind: str, request: Request, conn: Conn) -> dict:
-    """Check now. ChatGPT: the account asked for its models, which refreshes the login first when it needs it. Not gated
-    (ADR 0061: it reaches only what you chose). Claude: 409, loam asks Anthropic nothing with your token (ADR 0062)."""
+    """Check now. ChatGPT: the account asked for its models, which refreshes the login first when it needs it. An API key:
+    its provider asked for its models with the key a run would get. Not gated (ADR 0061: it reaches only what you
+    chose). Claude: 409, loam asks Anthropic nothing with your token (ADR 0062)."""
     if kind == CLAUDE.kind:
         raise ApiError(409, "not_testable", "loam doesn’t check your Claude token with Anthropic itself: an agent’s next run shows it works.")
+    if kind in KEYED:
+        listed = _key_models(KEYED[kind], request)
+        return {"ok": True, "detail": f"Works: Anthropic lists {len(listed)} Claude model{'s' * (len(listed) != 1)} for the key."}
     if kind != CHATGPT.kind:
         raise ApiError(404, "not_found", f"No provider {kind!r}")
     env = request.app.state.integrations
@@ -299,3 +334,142 @@ def check_provider(kind: str, request: Request, conn: Conn) -> dict:
             raise
         raise ApiError(409, exc.code, words) from None
     return {"ok": True, "detail": f"Works: your account offers {len(offered)} model{'s' * (len(offered) != 1)} in Codex."}
+
+
+@owner_router.get("/providers/{kind}/models")
+def provider_models(kind: str, request: Request, conn: Conn, runtime: Literal["codex", "opencode"] | None = None) -> dict:
+    """For the agent page's Model list, your session only: what the provider offers that the agent can run, its default
+    first. ChatGPT (`?runtime=codex` or `opencode`): the models your account offers in Codex that the runtime can run
+    (loam.chatgpt.runnable); 409 without a working login or a model the runtime can run, 503 when Codex can't answer now.
+    An API key: the Claude models Anthropic lists for it, newest first; 409 without a key or when Anthropic refuses it,
+    503 when it can't answer now. Claude's subscription: 409, as loam asks Anthropic nothing with its token."""
+    if kind == CHATGPT.kind:
+        if runtime is None:
+            raise ApiError(422, "invalid", "Say which runtime the models are for: ?runtime=codex or ?runtime=opencode")
+        env = request.app.state.integrations
+        return {"models": chatgpt.runnable(chatgpt.models(conn, auth.fernet(request.app.state.settings), env.transport, env.now), runtime)}
+    if kind == CLAUDE.kind:
+        raise ApiError(409, "not_listable", "loam doesn’t ask Anthropic with your Claude token: type the model’s name, or leave it"
+                       " empty for Claude Code’s default.")
+    if kind not in KEYED:
+        raise ApiError(404, "not_found", f"No provider {kind!r}")
+    return {"models": _key_models(KEYED[kind], request)}
+
+
+# --- An API key: an Anthropic one, pasted here (#74) -----------------------------------------------------------------
+
+ANTHROPIC_API = "https://api.anthropic.com"  # fixed in code, never typed: a key is only ever sent here
+ANTHROPIC_VERSION = "2023-06-01"  # the Messages API's version header, which every request to it carries
+# A clearly wrong credential, refused before anything else, in words, never echoed.
+WRONG = {"anthropic": (("sk-ant-oat", "That’s a Claude subscription token, from claude setup-token, not an API key. loam doesn’t "
+                                      "take it here: see Claude, on this page. Nothing was saved."),
+                       ("sk-or-", "That’s an OpenRouter key, not an Anthropic one. Nothing was saved."))}
+KEY_REFUSED = ("Anthropic didn’t accept that key. Check you copied all of it, and that it hasn’t been deleted at "
+               "console.anthropic.com. Nothing was saved.")
+KEY_DEAD = "Anthropic doesn’t accept the key loam has any more: replace it, or check it wasn’t deleted at console.anthropic.com."
+SAVING = "Saving a key your agents run on needs the 6-digit code your authenticator app shows now."
+REMOVING_KEY = "Removing a key your agents run on stops them, so it needs the 6-digit code your authenticator app shows now."
+
+
+class KeyIn(BaseModel):
+    key: SecretStr = SecretStr("")  # SecretStr: no repr, traceback or log of the model shows it. Checked in the route, after its kind
+    code: auth.Code = ""
+
+
+def _key_kind(kind: str) -> Provider:
+    if kind not in KEYED:
+        raise ApiError(404, "not_found", f"No API key provider {kind!r}")
+    return KEYED[kind]
+
+
+def _listed(key: str, transport: httpx.BaseTransport | None) -> list[str] | None:
+    """The Claude models Anthropic lists for `key`, newest first, or None when it refuses the key (401, 403). Only the
+    answer's status and its models' ids are read: its body is never answered or logged. 503 provider_unavailable when
+    Anthropic can't be reached or answers anything else."""
+    unavailable = "loam couldn’t reach Anthropic just now. Check the computer loam runs on is online, then try again."
+    try:
+        # staff-engineer: one page of 1,000 models, Anthropic's most; it lists a few dozen.
+        with httpx.Client(base_url=ANTHROPIC_API, timeout=secrets.HTTP_TIMEOUT, transport=transport, headers={"User-Agent": "loam/1 (+agents)"}) as client:
+            r = client.get("/v1/models", params={"limit": 1000}, headers={"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION})
+    except httpx.HTTPError as exc:
+        log.info("Anthropic not reached: %s", type(exc).__name__)
+        raise ApiError(503, "provider_unavailable", unavailable) from None
+    if r.status_code in (401, 403):
+        return None
+    try:
+        ids = [m["id"] for m in r.json()["data"]] if r.status_code == 200 else None
+    except (ValueError, KeyError, TypeError):
+        ids = None
+    if ids is None:
+        log.info("Anthropic's model list answered %s", r.status_code)
+        raise ApiError(503, "provider_unavailable", f"Anthropic didn’t answer as expected ({r.status_code}). Try again in a minute.")
+    return [i for i in ids if isinstance(i, str) and i.startswith("claude-")]
+
+
+def _key_models(p: Provider, request: Request) -> list[str]:
+    """`_listed` with the key a run would get (Infisical, the environment, then loam's store): the card is Failing while
+    Anthropic refuses it (409 provider_refused), connected again once it doesn't."""
+    try:
+        key = request.app.state.integrations.secrets.resolve(p.credential)
+    except secrets.SecretError as exc:
+        raise ApiError(503, "secrets_unavailable", f"loam can't read {p.credential} now: {exc}") from None
+    if not key:
+        raise ApiError(409, "subscription_missing", f"loam has no {p.label}: connect one in Settings → Agents → Providers.")
+    listed = _listed(key, request.app.state.integrations.transport)
+    if listed is None:
+        _refused.add(p.kind)
+        raise ApiError(409, "provider_refused", KEY_DEAD)
+    _refused.discard(p.kind)
+    return listed
+
+
+@owner_router.post("/providers/{kind}/connect")
+def connect_key(kind: str, body: KeyIn, session: auth.Session, request: Request, conn: Conn) -> dict:
+    """Connect or replace an API key, as the module says: the body (422), the lockout (429), the name set elsewhere (409,
+    503), the key tried with its provider (400 provider_refused, counted against the lockouts; 503 provider_unavailable),
+    the code (400), then one write. Answers the card."""
+    p = _key_kind(kind)
+    key = body.key.get_secret_value().strip()
+    if why := secrets_api._unkept(key):
+        raise ApiError(422, "invalid", f"The key: {why}. Nothing was saved.")
+    if said := next((words for prefix, words in WRONG.get(kind, ()) if key.startswith(prefix)), None):
+        raise ApiError(422, "invalid", said)
+    store = secrets_api._store(request)
+    auth.refuse_if_locked(conn, request)
+    secrets_api._refuse_elsewhere(store, [p.credential])
+    secrets.remember_for(key, secrets_api.CHECKING_S)  # while it's checked: whatever that logs is scrubbed of it
+    if _listed(key, request.app.state.integrations.transport) is None:
+        auth.count_failure(conn, request)  # so a browser left logged in can't try keys for free
+        raise ApiError(400, "provider_refused", KEY_REFUSED)
+    step = auth.code_if_needed(conn, request, body.code, True, f"Connecting the {p.label}", SAVING)
+    ip = auth.client_ip(request)
+    with db.write(conn):
+        auth.claim_step(conn, step)
+        secrets.remember(key)  # the change accepted: scrubbed for good, as POST /secrets does
+        done = secrets.write(conn, store.stored, {p.credential: key}, [], ip, session["id_hash"][:16])
+    secrets.log_changes(done, ip)  # committed: only now does the log say it happened
+    _refused.discard(kind)
+    return next(c for c in listing(conn, request) if c["kind"] == kind)
+
+
+@owner_router.delete("/providers/{kind}", status_code=204)
+def remove_key(kind: str, body: Code, session: auth.Session, request: Request, conn: Conn) -> Response:
+    """Remove loam's copy of an API key: the body (422), the lockout (429), a key loam keeps (404), the code (400), then
+    removed and audited in the write that claims the code's step. Allowed while agents run on it; the provider isn't
+    told, so the key works there until it's deleted there."""
+    p = _key_kind(kind)
+    auth.refuse_if_locked(conn, request)
+    gone = ApiError(404, "not_found", f"loam keeps no {p.label}")
+    if not conn.execute("SELECT 1 FROM stored_secret WHERE name = ?", (p.credential,)).fetchone():
+        raise gone
+    step = auth.code_if_needed(conn, request, body.code, True, f"Removing the {p.label}", REMOVING_KEY)
+    ip = auth.client_ip(request)
+    try:
+        with db.write(conn):
+            auth.claim_step(conn, step)
+            done = secrets.write(conn, None, {}, [p.credential], ip, session["id_hash"][:16])
+    except LookupError:  # removed meanwhile: rolled back, the code with it
+        raise gone from None
+    secrets.log_changes(done, ip)
+    _refused.discard(kind)
+    return Response(status_code=204)

@@ -46,6 +46,9 @@ it, a device code waiting until POST /e2e/openai/entered says it was typed at Op
 once), and PUT /e2e/openai/refuse?on=true refusing every start, as OpenAI does for an account without device code
 sign-in, until ?on=false.
 
+An Anthropic API key is checked against the pytest suite's fake too (tests/fake_anthropic.py): api.anthropic.com lists
+its models for fake_anthropic.KEY, and refuses any other key.
+
 Snipd's export API is the pytest suite's fake too (tests/fake_snipd.py): api.snipd.com answers from it, and POST
 /e2e/snipd/signin runs loam's own pairing against it (loam.integrations.snipd.sign_in), as scripts/snipd-login.sh
 would, the fake answering the token at once.
@@ -150,12 +153,14 @@ os.environ["TEST_MATTERMOST_TOKEN"] = BOT_TOKEN
 mattermost = MattermostRemote()
 DM = mattermost.direct(OWNER, ASSISTANT)["id"]  # where POST /e2e/mattermost/dm posts, as you (the message view)
 from fake_snipd import SnipdRemote  # noqa: E402
+from fake_anthropic import Anthropic  # noqa: E402
 from fake_openai import Codex  # noqa: E402
 
 snipd_remote = SnipdRemote()
 snipd.PACE = 0.05  # the fake answers at once; a second between requests would only slow the spec
 openai_remote = Codex()
 openai_remote.pending = 10**9  # until a spec says the code was typed at OpenAI
+anthropic_remote = Anthropic()
 # GitHub's API is the pytest suite's fake too (tests/fake_github_api.py): api.github.com, octo-owner's token in
 # E2E_GITHUB_TOKEN, a token that doesn't expire.
 from fake_github_api import OWNER_TOKEN, FakeGitHub  # noqa: E402
@@ -166,7 +171,8 @@ github_remote.expires = None
 github_remote.extra[(102, "PUT /contents/docs/e2e.md")] = lambda request: httpx.Response(201, json={"content": {"path": "docs/e2e.md"}})
 github_remote.extra[(102, "PUT /pulls/7/merge")] = lambda request: httpx.Response(200, json={"merged": True})
 FAKES = {"honcho-api": honcho.transport, "mattermost.test": mattermost.transport, "api.snipd.com": snipd_remote.transport,
-         "api.github.com": github_remote.transport, "auth.openai.com": openai_remote.transport, "chatgpt.com": openai_remote.transport}
+         "api.github.com": github_remote.transport, "auth.openai.com": openai_remote.transport, "chatgpt.com": openai_remote.transport,
+         "api.anthropic.com": anthropic_remote.transport}
 
 # The Reader's inbox: its mail host.
 from email.message import EmailMessage  # noqa: E402
@@ -189,7 +195,7 @@ smtphost = FakeSmtp({SENDER: SENDER_PASSWORD}).__enter__()
 
 
 class Transport(httpx.BaseTransport):
-    """Honcho's, Mattermost's, Snipd's, GitHub's and OpenAI's hosts to their fakes, any other to the network. Never closed: each sync's client shares it."""
+    """Honcho's, Mattermost's, Snipd's, GitHub's, OpenAI's and Anthropic's hosts to their fakes, any other to the network. Never closed: each sync's client shares it."""
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         return FAKES.get(request.url.host, network).handle_request(request)

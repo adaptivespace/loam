@@ -396,7 +396,7 @@ export type Change = { what: string; from: string; to: string; wider: boolean };
 
 /** The rest of a definition, each in plain words: what a save sends besides its rights. */
 const OTHER: Record<Exclude<keyof Definition, keyof Rights>, string> = {
-  name: 'its name', description: 'its description', soul_md: 'its instructions', runtime: 'its runtime', model: 'its model',
+  name: 'its name', description: 'its description', soul_md: 'its instructions', runtime: 'its runtime', provider: 'what it runs on', model: 'its model',
   builtin_tools: 'the tools it may use', skills: 'its skills', max_runs_per_day: 'its runs per day', max_chats_per_day: 'its chat turns per day',
   max_sends_per_hour: 'how many messages it may send an hour', max_cost_usd: 'its cost limit per run', keep_transcripts: 'whether it keeps transcripts',
   keep_memories: 'whether it keeps memories',

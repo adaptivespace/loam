@@ -54,6 +54,7 @@
   const section = $derived(route.section ?? (wide.current ? FIRST : null));
   const detail = $derived(route.id === null ? null : `${route.section}/${route.id}`);
   let pane = $state<HTMLElement>();
+  let cards = $state<ReturnType<typeof Providers>>(); // Providers' cards, for Add a provider
   // The walkthrough's steps, for Setup's checklist and the quiet count of what's left beside it in the nav. Read
   // as Settings opens, so they're current again after a screen the checklist opened (App shows it in place of Settings),
   // and again each time Setup is opened from another section: what's done is read from the server (the Reader's mailbox
@@ -129,8 +130,10 @@
         {:else if section === 'shared'}<SharedCalendars />
         {:else if section === 'providers'}
           <section aria-labelledby="providers-h">
-            <SettingsHead id="providers-h" title="Providers" lead="What your agents run on: your Claude or ChatGPT subscription. An agent runs on its runtime’s: Claude Code on Claude, Codex and OpenCode on ChatGPT." />
-            <Providers />
+            <SettingsHead id="providers-h" title="Providers" lead="What your agents run on: a Claude or ChatGPT subscription, or an API key. Each agent picks one on its Profile, under Runs on.">
+              <button type="button" class="btn" onclick={() => cards?.choose()}><Icon name="plus" size={15} />Add a provider</button>
+            </SettingsHead>
+            <Providers bind:this={cards} />
           </section>
         {:else if section === 'agents'}<Agents />
         {:else if section === 'channels'}<Accounts />

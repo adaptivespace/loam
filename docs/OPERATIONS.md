@@ -372,6 +372,8 @@ Paste the token when asked (it isn't shown). It stores it as `CLAUDE_CODE_OAUTH_
 
 **Settings → Agents → Providers** (and, once the runner is built and the orchestrator runs, H4 and H14, **Settings → Setup → Agents**) says whether loam finds the token (in `/loam/integrations`, `.env` or loam's own store, in the order a run looks) and, when loam's own store keeps it, about when it expires: a year after it was saved. Its Claude card shows the command above, and **Check again**. No field there takes the token: Anthropic's terms don't let apps like loam take your Claude sign-in ([ADR 0071](adr/0071-providers-what-agents-run-on-connected-from-settings.md)).
 
+**Or an Anthropic API key, from a browser:** without a Claude subscription, Claude Code runs on an Anthropic API key, billed per use. Make one at console.anthropic.com, give it a spend limit there (it's the cap on what your agents spend; an agent's cost per run stays optional), then in **Settings → Agents → Providers** use **Add a provider → Anthropic API key**: loam checks the key with Anthropic, asks for the 6-digit code, and keeps it as `ANTHROPIC_API_KEY` in its own store (or set that name in `/loam/integrations` or `.env`, which wins). An agent runs on it once its **Profile**'s **Runs on** says so; its runs get the key and never your Claude token ([ADR 0071](adr/0071-providers-what-agents-run-on-connected-from-settings.md)). **Remove** forgets loam's copy only: delete the key at console.anthropic.com to revoke it.
+
 ### H3. Do one run by hand
 In **Settings → Agents**, open the agent (Claude Code), give it a soul (**Profile**), and tick the **Built-in tools** it may use (**Access**; none by default). Then:
 ```bash

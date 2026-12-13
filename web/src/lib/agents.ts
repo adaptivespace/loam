@@ -69,6 +69,7 @@ export type GitHubAccount = { id: number; name: string; login: string; enabled: 
 export type GitHubRepo = { id: number; name: string; account_id: number; level: SourceLevel; archived: boolean };
 export type Definition = {
   name: string; description: string; soul_md: string; runtime: Runtime; model: string; scopes: Scope[];
+  provider: string; // an API key's provider (`anthropic`), or '' for the runtime's subscription (ADR 0071)
   builtin_tools: Tool[]; max_runs_per_day: number; grants: Grant[]; max_sends_per_hour: number;
   max_cost_usd: number; // 0: no limit
   keep_transcripts: boolean; // off unless you turn it on
@@ -83,7 +84,7 @@ export type Agent = Definition & { id: number; state: 'enabled' | 'paused'; run_
   modified_at: string };
 // A version saved before tools, the daily cap and grants existed lacks them.
 type Later = 'builtin_tools' | 'max_runs_per_day' | 'grants' | 'max_sends_per_hour' | 'max_cost_usd' | 'keep_transcripts' | 'vault_grants' | 'max_chats_per_day' | 'skills'
-  | 'github_grants' | 'keep_memories' | 'clearance';
+  | 'github_grants' | 'keep_memories' | 'clearance' | 'provider';
 export type Version = Omit<Definition, Later> & Partial<Pick<Definition, Later>> &
   { version: number; restored_from: number | null; current: boolean; created_at: string };
 export type GatewayAction = 'sent' | 'refused' | 'held' | 'approved' | 'discarded' | 'failed';
@@ -105,6 +106,31 @@ export const CHIEF_OF_STAFF = '{{chief_of_staff}}';
 export const RUNTIMES: [Runtime, string][] = [['claude-code', 'Claude Code'], ['opencode', 'OpenCode'], ['codex', 'Codex']];
 /** The runtimes on your ChatGPT subscription (ADR 0006, ADR 0051): the agent page offers your account's models for them. */
 export const onChatGPT = (runtime: Runtime) => runtime === 'opencode' || runtime === 'codex';
+
+/** What an agent runs on, as the agent page's Runs on offers it (ADR 0071): a provider of loam.providers' registry, which
+ *  GET /providers answers by `kind`. `provider` is what the agent saves: an API key's kind, or '' for its runtime's
+ *  subscription; `runtimes` what it runs, the first a new pick's. Mirrors the registry, as EGRESS mirrors the hosts files. */
+export const RUNS_ON: { kind: string; label: string; provider: string; runtimes: Runtime[]; reach: string }[] = [
+  { kind: 'chatgpt', label: 'ChatGPT subscription', provider: '', runtimes: ['opencode', 'codex'],
+    reach: 'On your ChatGPT subscription, within its limits. Its runs reach chatgpt.com only.' },
+  { kind: 'claude', label: 'Claude subscription', provider: '', runtimes: ['claude-code'],
+    reach: 'On your Claude subscription, within its limits, in Claude Code. Its runs reach api.anthropic.com only.' },
+  { kind: 'anthropic', label: 'Anthropic API key', provider: 'anthropic', runtimes: ['claude-code'],
+    reach: 'On your Anthropic API key, billed per use, in Claude Code. Its runs reach api.anthropic.com only. Your spend limit in the Anthropic Console is the cap on what the key spends.' },
+];
+/** The kind of provider an agent runs on: its `provider`, or its runtime's subscription. */
+export const runsOn = (f: { provider?: string; runtime: Runtime }) => RUNS_ON.find((o) => o.kind === f.provider)?.kind ?? (onChatGPT(f.runtime) ? 'chatgpt' : 'claude');
+/** Runs on `kind`: what the agent saves, keeping its runtime when the provider runs it. */
+export function pickRunsOn(kind: string, runtime: Runtime): { provider: string; runtime: Runtime } {
+  const o = RUNS_ON.find((x) => x.kind === kind) ?? RUNS_ON[1];
+  return { provider: o.provider, runtime: o.runtimes.includes(runtime) ? runtime : o.runtimes[0] };
+}
+/** Where the agent page asks for its Model list: the provider's models (GET /providers/{kind}/models), for ChatGPT those
+ *  its runtime can run; null on Claude's subscription, whose model is typed (loam asks Anthropic nothing with its token). */
+export function modelsPath(f: { provider: string; runtime: Runtime }): string | null {
+  if (f.provider) return `/providers/${f.provider}/models`;
+  return onChatGPT(f.runtime) ? `/providers/chatgpt/models?runtime=${f.runtime}` : null;
+}
 /** The Runtime list of an agent: Codex only when loam's agent runner has it (GET /agents' `runtimes`; null: loam
  *  doesn't know, so it isn't offered), or the agent runs on it already, so a saved one never vanishes from the form.
  *  Claude Code and OpenCode are offered as before; Settings → Agents says when the runner lacks one. */
@@ -126,13 +152,13 @@ export const TRIGGERS: Record<Run['trigger'], string> = { schedule: 'Schedule (r
 const OPENAI_MODEL = /^(openai\/)?(gpt|o\d|codex)[\w.-]*$/; // as loam checks an OpenCode or Codex agent's model (loam/agents.py)
 export const isOpenAIModel = (model: string) => OPENAI_MODEL.test(model.trim());
 
-/** The Model list of an OpenCode or Codex agent: the models your ChatGPT account offers that its runtime can run (GET
- *  /openai/models), the first marked as the default, and the agent's own model at the end when it isn't among them
- *  (any more), so a saved one never vanishes from the form unseen. A saved `openai/<id>` stays as saved when `<id>` is
- *  offered. */
-export function modelOptions(offered: string[], current: string): { value: string; label: string }[] {
+/** The Model list of an agent whose provider lists its models (modelsPath): for OpenCode or Codex the models your
+ *  ChatGPT account offers that its runtime can run, the first marked as the default (`first`), and the agent's own model
+ *  at the end when it isn't among them (any more), so a saved one never vanishes from the form unseen. A saved
+ *  `openai/<id>` stays as saved when `<id>` is offered. */
+export function modelOptions(offered: string[], current: string, first = ' (default)'): { value: string; label: string }[] {
   const bare = current.trim().replace(/^openai\//, '');
-  const options = offered.map((m, i) => ({ value: m === bare ? current : m, label: i === 0 ? `${m} (default)` : m }));
+  const options = offered.map((m, i) => ({ value: m === bare ? current : m, label: i === 0 ? `${m}${first}` : m }));
   if (bare && !offered.includes(bare)) options.push({ value: current, label: `${current} (can't run now)` });
   return options;
 }
@@ -507,7 +533,8 @@ export function versionChanges(older: Version, newer: Version, accounts: { id: n
     + ` ${x.level === 'act' ? 'read and act on' : 'read'} ${githubText(x, github.repos)}`).join(', ') || 'none');
   const fields: [string, (v: Version) => string][] = [
     ['Name', (v) => v.name], ['Description', (v) => plain(v.description, 'none')],
-    ['Runtime', (v) => RUNTIMES.find(([r]) => r === v.runtime)?.[1] ?? v.runtime], ['Model', (v) => plain(v.model, 'the runtime’s default')],
+    ['Runtime', (v) => RUNTIMES.find(([r]) => r === v.runtime)?.[1] ?? v.runtime], ['Runs on', (v) => RUNS_ON.find((o) => o.kind === runsOn(v))!.label],
+    ['Model', (v) => plain(v.model, 'the runtime’s default')],
     ['loam access', (v) => access(v.scopes)], ['Channels', (v) => grants(v.grants)], ['Vaults', (v) => notes(v.vault_grants)], ['GitHub', (v) => hub(v.github_grants)],
     ['Messages per hour', (v) => plain(v.max_sends_per_hour)],
     ['Built-in tools', (v) => tools(v.builtin_tools)], ['Skills', (v) => named(v.skills)],
@@ -523,7 +550,7 @@ export function versionChanges(older: Version, newer: Version, accounts: { id: n
 /** The agent page's form: one draft for Profile and Access, saved together as one version. `reads` is
  *  nothing, its assigned goals, or all goals. */
 export type AgentForm = {
-  name: string; description: string; runtime: Runtime; model: string; reads: '' | 'assigned' | 'read'; write: boolean;
+  name: string; description: string; runtime: Runtime; provider: string; model: string; reads: '' | 'assigned' | 'read'; write: boolean;
   calendar: boolean; contacts: boolean; reading: boolean; soul: string; tools: Tool[]; maxRuns: number; grants: Grant[]; maxSends: number;
   maxCost: number; keep: boolean; vaultGrants: VaultGrant[]; maxChats: number; skills: number[]; githubGrants: GitHubGrant[]; memories: boolean;
   clearance: SourceLevel;
@@ -533,12 +560,12 @@ export type AgentForm = {
  *  reports back on them: the narrowest an agent can be, at standard; anything more is a choice you make. */
 export function formOf(a?: Definition): AgentForm {
   if (!a) {
-    return { name: '', description: '', runtime: 'claude-code', model: '', reads: 'assigned', write: true, calendar: false, contacts: false, reading: false,
+    return { name: '', description: '', runtime: 'claude-code', provider: '', model: '', reads: 'assigned', write: true, calendar: false, contacts: false, reading: false,
       soul: '', tools: [], maxRuns: 20, grants: [], maxSends: 10, maxCost: 0, keep: false, vaultGrants: [], maxChats: 100, skills: [], githubGrants: [],
       memories: true, clearance: NEW_AGENT };
   }
   return {
-    name: a.name, description: a.description, runtime: a.runtime, model: a.model,
+    name: a.name, description: a.description, runtime: a.runtime, provider: a.provider ?? '', model: a.model,
     reads: a.scopes.includes('read') ? 'read' : a.scopes.includes('assigned') ? 'assigned' : '',
     write: a.scopes.includes('write'), calendar: a.scopes.includes('calendar'), contacts: a.scopes.includes('contacts'), reading: a.scopes.includes('reading'),
     soul: a.soul_md, tools: [...a.builtin_tools], maxRuns: a.max_runs_per_day,
@@ -556,7 +583,7 @@ export const scopesOf = (f: AgentForm): Scope[] =>
 
 /** The definition a form saves, in loam's canonical order, so an unchanged form equals the saved agent. */
 export const definitionOf = (f: AgentForm): Definition => ({
-  name: f.name.trim(), description: f.description.trim(), soul_md: f.soul, runtime: f.runtime, model: f.model.trim(), scopes: scopesOf(f),
+  name: f.name.trim(), description: f.description.trim(), soul_md: f.soul, runtime: f.runtime, provider: f.provider, model: f.model.trim(), scopes: scopesOf(f),
   builtin_tools: [...f.tools].sort(), max_runs_per_day: f.maxRuns,
   grants: [...f.grants].sort((a, b) => a.account_id - b.account_id), max_sends_per_hour: f.maxSends, max_cost_usd: f.maxCost || 0,
   keep_transcripts: f.keep, vault_grants: [...f.vaultGrants].sort((a, b) => a.vault_id - b.vault_id), max_chats_per_day: f.maxChats,
@@ -565,7 +592,7 @@ export const definitionOf = (f: AgentForm): Definition => ({
 });
 
 const TAB_FIELDS: Record<'profile' | 'access', (keyof Definition)[]> = {
-  profile: ['name', 'description', 'runtime', 'model', 'soul_md'],
+  profile: ['name', 'description', 'runtime', 'provider', 'model', 'soul_md'],
   access: ['scopes', 'grants', 'vault_grants', 'github_grants', 'max_sends_per_hour', 'builtin_tools', 'skills', 'max_runs_per_day', 'max_chats_per_day',
     'max_cost_usd', 'keep_transcripts', 'keep_memories', 'clearance'],
 };

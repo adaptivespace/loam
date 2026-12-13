@@ -110,7 +110,7 @@
     const runtime = form.runtime;
     [askedFor, offered, offeredError] = [runtime, null, ''];
     try {
-      const models = (await api.get<{ models: string[] }>(`/openai/models?runtime=${runtime}`)).models;
+      const models = (await api.get<{ models: string[] }>(`/providers/chatgpt/models?runtime=${runtime}`)).models;
       if (askedFor === runtime) [offered, form.model] = [models, modelFor(models, form.model, runtime, null)];
     } catch (err) {
       if (askedFor === runtime) offeredError = err instanceof HttpError ? err.message : 'Couldn’t ask ChatGPT which models it offers';

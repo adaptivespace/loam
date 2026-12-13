@@ -39,6 +39,7 @@ NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 # loam's own settings (.env, Infisical's identity), and TITAN_, their names before the rename: never an integration's secret
 OWN = ("LOAM_", "INFISICAL_", "TITAN_")
 CLAUDE_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # the variable Claude Code reads, and the secret's name wherever it's stored
+ANTHROPIC_KEY = "ANTHROPIC_API_KEY"  # an Anthropic API key: what Claude Code reads, and the name it's stored under
 REDACTED = "[redacted]"
 MIN_SCRUB_LEN = 6  # shorter values would redact ordinary words; no real secret is that short
 HTTP_TIMEOUT = 10.0

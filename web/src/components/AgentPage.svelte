@@ -8,8 +8,8 @@
   // starts the run within seconds. A new agent has only the draft's two tabs.
   import { onDestroy, onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
-  import { clearanceNeeds, clearanceProblem, definitionOf, dirtyTabs, exportBlock, formOf, formProblem, modelFor, NO_REACH, OWN_START, onChatGPT, privateAccounts, privateRepos,
-    privateSources, privateVaults, restrictedBy, restriction, runsToday, type Agent, type LevelReach, type OwnLevels, type Runtime, type SkillTarget, type Version } from '../lib/agents';
+  import { clearanceNeeds, clearanceProblem, definitionOf, dirtyTabs, exportBlock, formOf, formProblem, modelFor, modelsPath, NO_REACH, OWN_START, privateAccounts, privateRepos,
+    privateSources, privateVaults, restrictedBy, restriction, runsToday, type Agent, type LevelReach, type OwnLevels, type SkillTarget, type Version } from '../lib/agents';
   import { FreshCode } from '../lib/freshcode.svelte';
   import CodeField from './CodeField.svelte';
   import { ago } from '../lib/format';
@@ -37,10 +37,10 @@
   let today = $state(0);
   let busy = $state('');
   let formEl = $state<HTMLFormElement>();
-  // The models your ChatGPT account offers that the runtime can run (GET /openai/models), asked once the runtime is
-  // OpenCode or Codex, and again when it changes between them.
+  // The models the agent's provider offers that it can run (GET /providers/{kind}/models: lib/agents modelsPath), asked
+  // once it runs on one that lists them, and again when that changes, or its ChatGPT runtime does.
   let offered = $state<string[] | null>(null);
-  let offeredFor = $state<Runtime | null>(null); // the runtime asked about: offered and offeredError answer for it
+  let offeredFor = $state<string | null>(null); // the list asked for: offered and offeredError answer for it
   let own = $state<OwnLevels>(OWN_START); // loam's own levels (GET /levels): what its scopes need (ADR 0066)
   let reach = $state<LevelReach>(NO_REACH); // calendars all goals reads, and whether a profile is held (GET /levels/reach)
   const gate = new FreshCode(); // a change of its clearance takes the 6-digit code, either way (ADR 0066)
@@ -72,19 +72,21 @@
     privateVaults(item.vault_grants ?? [], vaults.list), privateRepos(item.github_grants ?? [], github.repos), own), item.clearance) : '');
 
   async function loadModels() {
-    const runtime = form.runtime;
-    [offeredFor, offered, offeredError] = [runtime, null, ''];
+    const path = modelsPath(form);
+    if (!path) return;
+    [offeredFor, offered, offeredError] = [path, null, ''];
     try {
-      const models = (await api.get<{ models: string[] }>(`/openai/models?runtime=${runtime}`)).models;
-      if (offeredFor === runtime) offered = models; // else the runtime changed meanwhile: its own answer counts
+      const models = (await api.get<{ models: string[] }>(path)).models;
+      if (offeredFor === path) offered = models; // else what it runs on changed meanwhile: its own answer counts
     } catch (err) {
-      if (offeredFor === runtime) offeredError = err instanceof HttpError ? err.message : 'Couldn’t ask ChatGPT which models it offers';
+      if (offeredFor === path) offeredError = err instanceof HttpError ? err.message : 'Couldn’t ask which models it offers';
     }
   }
   $effect(() => {
-    if (!onChatGPT(form.runtime)) return;
-    if (offeredFor !== form.runtime) void loadModels();
-    else if (offered) form.model = modelFor(offered, form.model, form.runtime, item);
+    const path = modelsPath(form);
+    if (!path) return;
+    if (offeredFor !== path) void loadModels();
+    else if (offered) form.model = modelFor(offered, form.model, form.runtime, item?.provider === form.provider ? item : null);
   });
   const fail = (err: unknown) => toast(err instanceof HttpError ? err.message : 'Something went wrong', { tone: 'error' });
 

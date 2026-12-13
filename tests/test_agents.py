@@ -109,7 +109,8 @@ def test_the_migration_maps_every_stored_name_to_an_id(settings, request):
 def test_migration_57_drops_the_schedule_keeping_every_agent_version_and_run_and_logs_one_still_set(tmp_path, caplog, monkeypatch):
     """The Schedule goes from agents and their versions; one still set is named in the log, not a failure."""
     later = {"github_grants_json": "[]", "keep_memories": 1,  # columns added after 57: not there to write yet, their default once they are
-             "clearance": "restricted"}  # migration 129's: what reading all goals needs (ADR 0066)
+             "clearance": "restricted",  # migration 129's: what reading all goals needs (ADR 0066)
+             "provider": ""}  # migration 146's: the runtime's subscription
     monkeypatch.setattr(agents, "VERSIONED", tuple(k for k in agents.VERSIONED if k not in later))
     monkeypatch.setattr(agents, "check_clearance", lambda *args: None)  # loam's own levels are migration 128's
     with closing(db.connect(str(tmp_path / "t.db"))) as c:
@@ -143,7 +144,7 @@ def pilot_database(path, *, copy_deleted: bool = True) -> None:
     in the agent and in its version, a run whose pack was recorded, and a copy the use eval made, deleted or not."""
     with closing(db.connect(str(path))) as c, pytest.MonkeyPatch.context() as mp:
         assert db.migrate(c, upto=124) == 124
-        mp.setattr(agents, "VERSIONED", tuple(k for k in agents.VERSIONED if k != "clearance"))  # migration 129's
+        mp.setattr(agents, "VERSIONED", tuple(k for k in agents.VERSIONED if k not in ("clearance", "provider")))  # migrations 129's and 146's
         mp.setattr(agents, "check_clearance", lambda *args: None)  # loam's own levels are migration 128's
         chief = agents.create(c, {"name": "chief", "description": "", "soul_md": "", "runtime": "claude-code", "model": "",
                                   "can_read": 1, "can_write": 0, "can_calendar": 0, "builtin_tools_json": "[]"})

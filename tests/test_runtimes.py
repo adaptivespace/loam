@@ -59,7 +59,8 @@ IMAGE_ENV = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_UPDATES":
 class FakeModel:
     """The Anthropic Messages API (streamed) or OpenAI's Responses API: its first answer asks for `tool` with `args`, each
     of `then` (tool, args) after it in turn, any later one says "done". Records the tools each request offered, the tool
-    results sent back and the whole request (`body`), and every path asked for (`paths`). `tokens`: the input tokens each answer reports, which is what a
+    results sent back and the whole request (`body`), every path asked for (`paths`) and the credential each request
+    carried (`credentials`: its x-api-key and Authorization). `tokens`: the input tokens each answer reports, which is what a
     runtime prices."""
 
     def __init__(self, api: str, tool: str, args: dict, tokens: int = 10, then: tuple = (), answer: str = "done", delay: float = 0):
@@ -68,6 +69,7 @@ class FakeModel:
         self.answer, self.delay = answer, delay
         self.requests: list[dict] = []
         self.paths: list[str] = []  # every request's method and path, the model's and any other
+        self.credentials: list[tuple] = []
         steps = [(tool, args), *then]
         model = self
 
@@ -90,6 +92,7 @@ class FakeModel:
 
             def do_POST(self):
                 model.paths.append(f"POST {self.path}")
+                model.credentials.append((self.headers.get("x-api-key"), self.headers.get("Authorization")))
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
                 if api == "anthropic" and not self.path.startswith("/v1/messages?") and self.path != "/v1/messages":
                     return self._send(200, json.dumps({"input_tokens": 10}).encode(), "application/json")  # count_tokens
@@ -301,6 +304,39 @@ def test_the_runner_reports_the_tools_and_keeps_the_transcript_from_the_runtimes
     assert end["tools"] == [{"name": tool, "calls": 1, "errors": int(refused)}]
     events = [json.loads(line) for line in end["transcript"].split("\n")]
     assert events[-1]["type"] == ("result" if runtime == "claude-code" else "step_finish") and RUN_TOKEN not in end["transcript"]
+
+
+def test_claude_code_runs_on_an_anthropic_api_key_from_its_bundle_and_never_gets_claudes_token(tmp_path):
+    """#74: an agent on the Anthropic API key (`provider` anthropic). loam's bundle holds the key alone, though Claude's
+    token is there too (bundle.SUBSCRIPTIONS, keyed by `provider or runtime`); runner/entrypoint.mjs hands the real Claude
+    Code exactly that, and every request it makes to the (fake) Anthropic API carries the key, and no OAuth token."""
+    key = "sk-ant-api03-FAKE-runtime-check-only-" + "k" * 20
+
+    class Store:  # loam's SecretStore as a run's bundle reads it: Claude's token and the key both there
+        def resolve(self, name: str) -> str | None:
+            return {bundle.CLAUDE_TOKEN: "sk-ant-oat01-FAKE-runtime-check-only-not-a-token", "ANTHROPIC_API_KEY": key}.get(name)
+
+    agent = {"name": "check", "description": "", "soul_md": "You are a test agent.", "runtime": "claude-code", "provider": "anthropic",
+             "model": "claude-haiku-4-5", "builtin_tools_json": '["read"]'}
+    given = bundle.subscription(agent["provider"] or agent["runtime"], bundle.Keys(Store(), None, None), datetime.now(UTC))
+    assert given == {"ANTHROPIC_API_KEY": key}
+    model = FakeModel("anthropic", "Read", {"file_path": "system-prompt.md"})
+    rendered = rendered_for("claude-code", agent, model)
+    loam = FakeLoam({})
+    loam.bundle = a_bundle(loam.url, files=rendered["files"], command=rendered["command"], prompt=rendered["command"][2], secrets=given)
+    (tmp_path / "home").mkdir()
+    (tmp_path / "tmp").mkdir()
+    env = {k: v for k, v in runtime_env("claude-code", model, tmp_path / "home").items() if k != "ANTHROPIC_API_KEY"}  # the bundle's alone
+    env |= {"TMPDIR": str(tmp_path / "tmp"), "LOAM_URL": loam.url, "LOAM_RUN_ID": "7", "LOAM_RUN_TOKEN": RUN_TOKEN}
+    try:
+        done = subprocess.run(["node", str(ENTRYPOINT)], env=env, capture_output=True, text=True, timeout=120)
+    finally:
+        model.server.shutdown()
+        loam.server.shutdown()
+    [end] = loam.ends
+    assert end["status"] == "ok", (end, done.stderr)
+    assert end["tools"] == [{"name": "Read", "calls": 1, "errors": 0}] and len(model.requests) == 2
+    assert model.credentials and set(model.credentials) == {(key, None)}
 
 
 def test_opencode_runs_the_models_loam_says_it_does(tmp_path):

@@ -1,7 +1,9 @@
 """Settings → Agents → Providers (ADR 0071): each provider's state, read without a network call; ChatGPT signed in from
 the browser (a start gated by the fresh 6-digit code, polls throttled to OpenAI's interval, the sign-in bound to the
-session that started it, the login saved and audited, never a value answered or logged); Check now; signing out; and
-Claude's token, which no route here takes."""
+session that started it, the login saved and audited, never a value answered or logged); Check now; signing out;
+Claude's token, which no route here takes; and an Anthropic API key (#74): connected in the issue's order, checked with
+Anthropic from loam's server, never echoed, Failing once refused, removed with the code, and what an agent runs on
+(agent.provider), checked against the registry."""
 
 import base64
 import dataclasses
@@ -18,6 +20,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from conftest import BASE, PASSWORD, PUBLIC_URL, TIMEZONE, cleared
+from fake_anthropic import KEY, Anthropic
 from fake_openai import Codex, OpenAI
 from test_destination_gate import error
 from test_mcp import bearer
@@ -30,6 +33,8 @@ PROVIDERS = f"{UI}/providers"
 SIGN_IN = f"{PROVIDERS}/chatgpt/sign-in"
 POLL = f"{SIGN_IN}/poll"
 CLAUDE = bundle.CLAUDE_TOKEN
+ANTHROPIC = "ANTHROPIC_API_KEY"
+CONNECT = f"{PROVIDERS}/anthropic/connect"
 FAKE_CLAUDE = "sk-ant-oat01-FAKE-test-only-not-a-real-token-P4"  # the shape claude setup-token prints; no real token is this
 
 
@@ -49,9 +54,11 @@ def conn(settings, app):
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     monkeypatch.delenv(CLAUDE, raising=False)  # whatever the shell running the tests has
+    monkeypatch.delenv(ANTHROPIC, raising=False)
     monkeypatch.setattr(secrets, "_known", set())
     monkeypatch.setattr(secrets, "_transient", {})
     monkeypatch.setattr(providers, "_pending", {})
+    monkeypatch.setattr(providers, "_refused", set())
 
 
 class Clock:
@@ -78,6 +85,14 @@ def clock(app):
 def openai(app):
     """auth.openai.com and chatgpt.com, as loam reaches them (the integrations' transport, as e2e's server sets it)."""
     fake = Codex()
+    app.state.integrations.transport = fake.transport
+    return fake
+
+
+@pytest.fixture
+def anthropic(app):
+    """api.anthropic.com, as loam reaches it (the integrations' transport, as e2e's server sets it)."""
+    fake = Anthropic()
     app.state.integrations.transport = fake.transport
     return fake
 
@@ -121,7 +136,8 @@ def test_each_provider_has_a_card_saying_its_state_and_rules_with_no_network_cal
     got = owner.get(PROVIDERS).json()["providers"]
     assert [(p["kind"], p["label"], p["state"], p["runtimes"], p["egress"], p["add"]) for p in got] == [
         ("chatgpt", "ChatGPT", "not_connected", ["opencode", "codex"], "chatgpt.com", "device_code"),
-        ("claude", "Claude", "not_connected", ["claude-code"], "api.anthropic.com", "host")]
+        ("claude", "Claude", "not_connected", ["claude-code"], "api.anthropic.com", "host"),
+        ("anthropic", "Anthropic API key", "not_connected", ["claude-code"], "api.anthropic.com", "api_key")]
     assert all(p["runnable"] is True and p["not_built"] is None and p["used_by"] == [] for p in got)
     assistant = owner.post(f"{UI}/agents", json=cleared(owner, {"name": "assistant", "scopes": ["read", "write"], "runtime": "opencode",
                                                                 "model": "gpt-6-luna", "builtin_tools": ["bash"]}))
@@ -396,3 +412,166 @@ def test_no_login_token_or_sign_in_id_is_ever_answered_logged_or_kept_in_clear(o
                 assert form not in text, (value, where)
             for path, data in files.items():
                 assert form.encode() not in data, (value, path)
+
+
+# --- an Anthropic API key (#74) --------------------------------------------------------------------------------------
+
+
+def stored(conn) -> list[str]:
+    return [r[0] for r in conn.execute("SELECT name FROM stored_secret ORDER BY name")]
+
+
+def connected(owner, key: str = KEY) -> dict:
+    r = owner.post(CONNECT, json={"key": key, "code": owner.code()})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_connecting_a_key_checks_the_body_the_lockout_where_it_is_anthropic_then_the_code_and_saves_once_audited(
+        owner, app, conn, anthropic, monkeypatch, caplog):
+    for key, words in (("sk-a", "too short"), ("sk-ant-oat01-FAKE-test-only-a-subscription-token", "That’s a Claude subscription token"),
+                       ("sk-or-v1-FAKE-test-only-an-openrouter-key", "That’s an OpenRouter key")):
+        r = owner.post(CONNECT, json={"key": key, "code": owner.code()})
+        assert error(r) == (422, "invalid") and words in r.json()["error"]["message"] and key not in r.text
+    assert error(owner.post(f"{PROVIDERS}/claude/connect", json={"key": KEY})) == (404, "not_found")
+    monkeypatch.setenv(ANTHROPIC, "sk-ant-api03-FAKE-test-only-in-the-environment")  # .env wins over loam's store
+    r = owner.post(CONNECT, json={"key": KEY})
+    assert error(r) == (409, "secret_elsewhere") and card(owner, "anthropic")["state"] == "elsewhere"
+    monkeypatch.delenv(ANTHROPIC)
+    assert anthropic.asked == []  # nothing asked of Anthropic yet
+
+    wrong = "sk-ant-api03-FAKE-test-only-revoked-key"
+    r = owner.post(CONNECT, json={"key": wrong})
+    assert error(r) == (400, "provider_refused") and wrong not in r.text  # the fake's body echoes it: never passed on
+    assert r.json()["error"]["message"].startswith("Anthropic didn’t accept that key.")
+    assert conn.execute("SELECT count(*) FROM login_attempt WHERE success = 0").fetchone()[0] == 1  # counted, as a wrong code
+    assert anthropic.asked == [("api.anthropic.com", "/v1/models", wrong, "2023-06-01")]  # the host fixed in code
+    r = owner.post(CONNECT, json={"key": f" {KEY}\n"})  # pasted with its line end
+    assert error(r) == (400, "code_required") and "Saving a key your agents run on" in r.json()["error"]["message"]
+    assert anthropic.asked[-1][2] == KEY and stored(conn) == [] and audits(conn) == []
+    code = owner.code()
+    assert error(owner.post(CONNECT, json={"key": KEY, "code": f"{(int(code) + 1) % 1_000_000:06d}"})) == (400, "invalid_code")
+    with caplog.at_level(logging.WARNING, logger="loam"):
+        r = owner.post(CONNECT, json={"key": KEY, "code": code})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert (got["kind"], got["state"], got["where"]) == ("anthropic", "connected", "loam") and got["saved_at"] and KEY not in r.text
+    assert stored(conn) == [ANTHROPIC] and audits(conn) == [(ANTHROPIC, "saved", "testclient", 16)]
+    assert f"Secret {ANTHROPIC} saved in loam's store (ip=testclient)" in caplog.text
+    assert app.state.integrations.secrets.resolve(ANTHROPIC) == KEY  # what a run gets
+    connected(owner)  # again: replaced
+    assert [a[1] for a in audits(conn)] == ["saved", "replaced"]
+
+
+def test_connect_is_refused_while_locked_and_says_so_when_anthropic_cant_be_reached(owner, app, conn, anthropic):
+    for _ in range(auth.IP_LOCK_AFTER):
+        with conn:
+            conn.execute("INSERT INTO login_attempt (at, ip, username, success) VALUES (?, 'testclient', 'owner', 0)", (auth._iso(auth._now()),))
+    assert error(owner.post(CONNECT, json={"key": "x"})) == (422, "invalid")  # the body first, even locked
+    assert error(owner.post(CONNECT, json={"key": KEY, "code": owner.code()})) == (429, "locked") and anthropic.asked == []
+    with conn:
+        conn.execute("DELETE FROM login_attempt")
+    anthropic.status = 529
+    r = owner.post(CONNECT, json={"key": KEY, "code": owner.code()})
+    assert error(r) == (503, "provider_unavailable") and "529" in r.json()["error"]["message"] and KEY not in r.text
+    app.state.integrations.transport = httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    assert error(owner.post(CONNECT, json={"key": KEY, "code": owner.code()})) == (503, "provider_unavailable")
+    assert stored(conn) == [] and conn.execute("SELECT count(*) FROM login_attempt WHERE success = 0").fetchone()[0] == 0
+
+
+def test_check_now_and_the_model_list_ask_anthropic_with_the_key_and_a_refusal_reads_failing(owner, anthropic):
+    assert error(owner.post(f"{PROVIDERS}/anthropic/test")) == (409, "subscription_missing")
+    assert error(owner.get(f"{PROVIDERS}/anthropic/models")) == (409, "subscription_missing")
+    connected(owner)
+    assert owner.post(f"{PROVIDERS}/anthropic/test").json() == {"ok": True, "detail": "Works: Anthropic lists 3 Claude models for the key."}
+    assert owner.get(f"{PROVIDERS}/anthropic/models").json() == {"models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"]}
+    anthropic.valid = set()  # deleted at console.anthropic.com
+    r = owner.post(f"{PROVIDERS}/anthropic/test")
+    assert error(r) == (409, "provider_refused") and KEY not in r.text and card(owner, "anthropic")["state"] == "failing"
+    assert error(owner.get(f"{PROVIDERS}/anthropic/models")) == (409, "provider_refused")
+    anthropic.valid = {KEY}
+    assert owner.get(f"{PROVIDERS}/anthropic/models").status_code == 200 and card(owner, "anthropic")["state"] == "connected"
+    anthropic.status = 529
+    assert error(owner.post(f"{PROVIDERS}/anthropic/test")) == (503, "provider_unavailable")
+    assert card(owner, "anthropic")["state"] == "connected"  # Anthropic busy isn't the key refused
+    assert error(owner.get(f"{PROVIDERS}/claude/models")) == (409, "not_listable")  # loam asks Anthropic nothing with Claude's token
+    assert error(owner.get(f"{PROVIDERS}/openrouter/models")) == (404, "not_found")
+
+
+def test_removing_the_key_takes_the_code_is_audited_and_allowed_while_agents_run_on_it(owner, conn, anthropic):
+    assert error(owner.request("DELETE", f"{PROVIDERS}/anthropic", json={})) == (404, "not_found")
+    connected(owner)
+    made = owner.post(f"{UI}/agents", json=cleared(owner, {"name": "assistant", "scopes": ["read", "write"], "provider": "anthropic"}))
+    assert made.status_code == 201, made.text
+    r = owner.request("DELETE", f"{PROVIDERS}/anthropic", json={})
+    assert error(r) == (400, "code_required") and "Removing a key your agents run on" in r.json()["error"]["message"]
+    assert owner.request("DELETE", f"{PROVIDERS}/anthropic", json={"code": owner.code()}).status_code == 204
+    assert stored(conn) == [] and card(owner, "anthropic")["state"] == "not_connected"
+    assert [a[:2] for a in audits(conn)] == [(ANTHROPIC, "saved"), (ANTHROPIC, "removed")]
+    assert owner.get(f"{UI}/agents/{made.json()['id']}").json()["provider"] == "anthropic"  # its runs now fail, saying why
+    assert error(owner.request("DELETE", f"{PROVIDERS}/claude", json={"code": owner.code()})) == (404, "not_found")
+
+
+def test_an_agent_runs_on_a_provider_from_the_registry_that_runs_its_runtime_versioned_and_owner_only(app, owner, conn, mint):
+    def made(**body):
+        return owner.post(f"{UI}/agents", json=cleared(owner, {"name": f"a{random.token_hex(3)}", "scopes": ["read", "write"], **body}))
+
+    on_key = made(provider="anthropic", model="claude-haiku-4-5")
+    assert on_key.status_code == 201 and on_key.json()["provider"] == "anthropic"
+    on_sub = made()
+    assert on_sub.json()["provider"] == ""  # the runtime's subscription
+    for body, words in (({"provider": "anthropic", "runtime": "opencode", "model": "gpt-6-luna"}, "The Anthropic API key runs Claude Code agents"),
+                        ({"provider": "claude"}, "Runs on: an API key's provider (anthropic)"), ({"provider": "openrouter"}, "Runs on:")):
+        r = made(**body)
+        assert r.status_code == 422 and r.json()["error"]["message"].startswith(words), r.text
+    used = {p["kind"]: [a["id"] for a in p["used_by"]] for p in owner.get(PROVIDERS).json()["providers"]}
+    assert used == {"chatgpt": [], "claude": [on_sub.json()["id"]], "anthropic": [on_key.json()["id"]]}
+
+    agent_id = on_key.json()["id"]
+    assert owner.patch(f"{UI}/agents/{agent_id}", json={"runtime": "opencode", "model": "gpt-6-luna"}).status_code == 422  # still on the key
+    back = owner.patch(f"{UI}/agents/{agent_id}", json={"provider": ""}).json()
+    assert (back["provider"], back["version"]) == ("", 2)
+    assert [(v["version"], v["provider"]) for v in owner.get(f"{UI}/agents/{agent_id}/versions").json()["versions"]] == [(2, ""), (1, "anthropic")]
+    assert owner.post(f"{UI}/agents/{agent_id}/versions/1/restore").json()["provider"] == "anthropic"
+    with db.write(conn):  # a version saved before agent.provider: it ran on the subscription, and does again
+        conn.execute("UPDATE agent_version SET snapshot_json = json_remove(snapshot_json, '$.provider') WHERE agent_id = ? AND version = 2", (agent_id,))
+    assert owner.post(f"{UI}/agents/{agent_id}/versions/2/restore").json()["provider"] == ""
+    agent = bearer(app, mint("assistant", "read", "write")["token"])
+    assert agent.patch(f"/api/v1/agents/{agent_id}", json={"provider": "anthropic"}).status_code == 403  # owner only
+    assert owner.get(f"{UI}/agents/{agent_id}").json()["provider"] == ""
+
+
+def test_no_anthropic_key_is_ever_answered_logged_or_kept_in_clear(owner, app, settings, conn, anthropic, monkeypatch, tmp_path):
+    """The key through every route here (connect refused and saved, Check now, the model list, a refusal, remove), and a
+    traceback that carries it: in no answer, log line, database file, backup or export."""
+    key = f"sk-ant-api03-FAKE-canary{random.token_hex(8)}"
+    anthropic.valid = {key}
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(handler.format(record))
+    handler.setFormatter(logging.Formatter("%(name)s %(message)s"))
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [*root.handlers, handler])
+    monkeypatch.setattr(root, "level", logging.DEBUG)
+    secrets.install_redaction()
+    answers = [r.text + json.dumps(dict(r.headers)) for r in (
+        owner.post(CONNECT, json={"key": key + "x"}),  # refused: the fake echoes it
+        owner.post(CONNECT, json={"key": key}),
+        owner.post(CONNECT, json={"key": key, "code": owner.code()}),
+        owner.get(PROVIDERS), owner.post(f"{PROVIDERS}/anthropic/test"), owner.get(f"{PROVIDERS}/anthropic/models"))]
+    anthropic.valid = set()
+    answers += [owner.post(f"{PROVIDERS}/anthropic/test").text, owner.get(PROVIDERS).text]
+    try:
+        raise RuntimeError(f"it held {key}")
+    except RuntimeError:
+        logging.getLogger("loam.somewhere").exception("Exception in ASGI application")
+    backup = cli.backup(conn, str(tmp_path / "backup.db"))
+    files = {path: Path(path).read_bytes() for path in (settings.db_path, settings.db_path + "-wal", str(backup)) if Path(path).exists()}
+    places = {"answers": "\n".join(answers), "log": "\n".join(lines), "export": json.dumps(cli.export(conn))}
+    assert "Traceback" in places["log"] and f"Secret {ANTHROPIC} saved" in places["log"] and stored(conn) == [ANTHROPIC]
+    assert owner.request("DELETE", f"{PROVIDERS}/anthropic", json={"code": owner.code()}).status_code == 204
+    for form in (key, base64.b64encode(key.encode()).decode()):
+        for where, text in places.items():
+            assert form not in text, where
+        for path, data in files.items():
+            assert form.encode() not in data, path

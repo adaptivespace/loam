@@ -58,7 +58,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
-from loam import agents, attachments, auth, bundle, chat, chatgpt, comments, db, desk, goals, inbox, levels, memory, passage, periods, secrets, skills, targets, tokens, user_md, wake
+from loam import agents, attachments, auth, bundle, chat, comments, db, desk, goals, inbox, levels, memory, passage, periods, secrets, skills, targets, tokens, user_md, wake
 from loam.config import Settings
 from loam.errors import NotFound
 from loam.http import LOG_PAGE, ApiError, get_db
@@ -554,14 +554,6 @@ def run_now(request: Request, conn: Conn, tasks: BackgroundTasks, agent_id: int)
     row = request_run(conn, agent_id, _tz(request), built=_built(request))
     wake.later(request, tasks)
     return agents.to_json(row)
-
-
-@owner_router.get("/openai/models")
-def get_openai_models(request: Request, conn: Conn, runtime: Literal["codex", "opencode"]) -> dict:
-    """For the agent page's Model list: the models your ChatGPT account offers in Codex that `runtime` can run, its
-    default first (loam.chatgpt.models, runnable). Your session only: no token reaches it. 409 without a working login
-    or a model the runtime can run, 503 when Codex can't answer now."""
-    return {"models": chatgpt.runnable(chatgpt.models(conn, auth.fernet(request.app.state.settings)), runtime)}
 
 
 @owner_router.get("/agents/{agent_id}/runs")

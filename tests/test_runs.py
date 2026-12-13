@@ -493,6 +493,28 @@ def test_a_bundle_without_a_subscription_token_says_how_to_fix_it(orchestrator, 
     assert as_run.post(f"{API}/runs/{run['run_id']}/end", json={"status": "failed", "summary": "no bundle"}).status_code == 200
 
 
+def test_an_agent_on_an_anthropic_api_key_gets_the_key_and_never_claudes_token(owner, orchestrator, agent, app, monkeypatch):
+    """`provider or runtime` (ADR 0071): a Claude Code agent on the Anthropic API key gets ANTHROPIC_API_KEY alone, whatever
+    Claude's token is there too; without one, the run fails saying where it's connected. A run keeps the provider of the
+    version it's pinned to."""
+    key = "sk-ant-api03-FAKE-test-only-" + "k" * 30
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # whatever the shell running the tests has
+    assistant = agent(provider="anthropic")
+    run = start(orchestrator, assistant["id"])
+    owner.patch(f"{AGENTS}/{assistant['id']}", json={"provider": ""})  # the run keeps v1's
+    as_run = bearer(app, run["run_token"])
+    r = as_run.get(f"{API}/runs/{run['run_id']}/bundle")
+    assert (r.status_code, error(r)) == (409, "subscription_missing") and CLAUDE_TOKEN not in r.text
+    assert r.json()["error"]["message"].endswith("connect the Anthropic API key in Settings → Agents → Providers")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+    r = as_run.get(f"{API}/runs/{run['run_id']}/bundle")
+    assert r.status_code == 200 and r.json()["secrets"] == {"ANTHROPIC_API_KEY": key}
+    assert CLAUDE_TOKEN not in r.text and r.json()["runtime"] == "claude-code"
+    finish(orchestrator, run["run_id"])
+    run = start(orchestrator, assistant["id"])  # v2: the subscription again
+    assert bearer(app, run["run_token"]).get(f"{API}/runs/{run['run_id']}/bundle").json()["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_TOKEN}
+
+
 def test_the_subscription_token_never_reaches_the_run_log(owner, orchestrator, agent, app):
     assistant = agent()
     run = start(orchestrator, assistant["id"])

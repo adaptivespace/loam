@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countdown, installCommand, meta, nextAction, notice, removeText, STATE_LABEL, type Provider, type ProviderState } from './providers';
+import { countdown, installCommand, meta, nextAction, notice, removeText, runsOnNotice, STATE_LABEL, type Provider, type ProviderState } from './providers';
 
 const chatgpt = (state: ProviderState, used: string[] = []): Provider => ({
   kind: 'chatgpt', label: 'ChatGPT', state, where: state === 'not_connected' ? null : 'loam', saved_at: null, expires_around: null,
@@ -7,15 +7,19 @@ const chatgpt = (state: ProviderState, used: string[] = []): Provider => ({
   used_by: used.map((name, i) => ({ id: i + 1, name, shell: false })),
 });
 const claude = (state: ProviderState, used: string[] = []): Provider => ({ ...chatgpt(state, used), kind: 'claude', label: 'Claude', runtimes: ['claude-code'], add: 'host' });
+const anthropic = (state: ProviderState, used: string[] = []): Provider => ({ ...claude(state, used), kind: 'anthropic', label: 'Anthropic API key', add: 'api_key' });
 
 describe('Providers', () => {
   it('each non-connected state has exactly one next action; Connected and Set on the computer loam runs on have none', () => {
     const states = Object.keys(STATE_LABEL) as ProviderState[];
     expect(Object.fromEntries(states.map((s) => [s, nextAction(chatgpt(s))]))).toEqual({
-      connected: null, expiring: 'Make a new token', needs_sign_in: 'Sign in again', unreadable: 'Sign in again', elsewhere: null, not_connected: 'Connect',
-    });
+      connected: null, expiring: 'Make a new token', needs_sign_in: 'Sign in again', failing: null, unreadable: 'Sign in again', elsewhere: null, not_connected: 'Connect',
+    }); // failing is an API key's alone
     expect(Object.fromEntries(states.map((s) => [s, nextAction(claude(s))]))).toEqual({
-      connected: null, expiring: 'Make a new token', needs_sign_in: 'Sign in again', unreadable: 'Make a new token', elsewhere: null, not_connected: 'Set it up',
+      connected: null, expiring: 'Make a new token', needs_sign_in: 'Sign in again', failing: null, unreadable: 'Make a new token', elsewhere: null, not_connected: 'Set it up',
+    });
+    expect(Object.fromEntries(['connected', 'failing', 'unreadable', 'elsewhere', 'not_connected'].map((s) => [s, nextAction(anthropic(s as ProviderState))]))).toEqual({
+      connected: null, failing: 'Replace the key', unreadable: 'Save it again', elsewhere: null, not_connected: 'Connect',
     });
   });
 
@@ -29,6 +33,24 @@ describe('Providers', () => {
     expect(notice(claude('unreadable'), '')).toBe('loam can’t read the token: its own key changed since it was saved. No agent can run on it until you make a new one.');
     expect(notice(chatgpt('connected'), '')).toBeNull();
     expect(removeText(chatgpt('connected', ['assistant']))).toBe('Remove ChatGPT? assistant will stop running until it’s connected again. This removes loam’s copy of the login; your ChatGPT account isn’t changed.');
+  });
+
+  it('says an Anthropic API key is billed per use, what stops while it’s refused, and where to revoke it', () => {
+    expect(meta(anthropic('connected', ['assistant']))).toBe('API key, billed per use · runs in Claude Code · used by assistant');
+    expect(meta(anthropic('not_connected'))).toBe('Claude models without a subscription, billed per use at Anthropic. Added here, in the browser.');
+    expect(notice(anthropic('failing', ['assistant']), '')).toBe('Anthropic didn’t accept the key at the last check: assistant can’t run. Make a new key at console.anthropic.com and replace this one.');
+    expect(notice(anthropic('unreadable'), '')).toBe('loam can’t read the key: its own key changed since it was saved. No agent can run on it until you save it again.');
+    expect(removeText(anthropic('connected'))).toBe('Remove the Anthropic API key? No agent runs on it. This removes loam’s copy. To revoke the key itself, delete it at console.anthropic.com.');
+  });
+
+  it('tells an agent’s page when what it runs on can’t run it now', () => {
+    expect(runsOnNotice(anthropic('not_connected'), 'assistant')).toBe('The Anthropic API key isn’t connected, so assistant can’t run on it. Connect it in');
+    expect(runsOnNotice(anthropic('failing'), 'assistant')).toBe('Anthropic didn’t accept the key at the last check, so assistant’s runs fail until you replace it in');
+    expect(runsOnNotice(chatgpt('needs_sign_in'), 'assistant')).toBe('OpenAI ended loam’s ChatGPT login, so assistant can’t run until you sign in again in');
+    expect(runsOnNotice(claude('unreadable'), 'assistant')).toBe('loam can’t read your Claude token, so assistant can’t run until it’s saved again in');
+    expect(runsOnNotice(claude('not_connected'), 'assistant')).toBe('Your Claude subscription isn’t set up, so assistant can’t run on it. Set it up in');
+    expect(runsOnNotice(chatgpt('not_connected'), 'assistant')).toBe('ChatGPT isn’t connected, so assistant can’t run on it. Connect it in');
+    for (const ok of [anthropic('connected'), claude('elsewhere'), chatgpt('expiring'), undefined]) expect(runsOnNotice(ok, 'assistant')).toBeNull();
   });
 
   it('gives Claude’s token on the host with the runtimes the runner has, and counts the code down', () => {

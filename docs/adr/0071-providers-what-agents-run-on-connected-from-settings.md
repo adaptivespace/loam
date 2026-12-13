@@ -33,8 +33,25 @@
   - **A restart forgets a sign-in waiting for its code;** the page says start again (a new code needs the 6-digit code again).
   - **The terminal's sign-in is audited without an address or a session:** the CLI has neither.
   - **Remove forgets loam's copy only:** OpenAI isn't told, so the login works at OpenAI until it's signed out there (ChatGPT's security settings).
-  - **"Used by" is the agents on the provider's runtimes** until an agent picks its provider (#74).
+  - **"Used by" is the agents on the provider's runtimes** until an agent picks its provider (#74, which it now does: the amendment below).
   - **Claude needs a terminal on loam's host,** as before; an Anthropic API key (#74) is the way without one.
   - **Infisical out of reach makes the page a 503,** as Setup's Agents screen is: it can't say where Claude's token is.
 
-Status: accepted; implemented in the first slice (#72): the registry and `GET /providers`, ChatGPT signed in from the browser, Claude guided on the host, Check now, Remove, and Setup's Agents step showing the same cards.
+## Amendment (2026-12-13): Runs on, and an Anthropic API key (#74)
+
+- **Context:** the second slice of #71: Claude Code on a credential other than the subscription, so an agent has to say which it runs on; and the way to run Claude from the browser alone.
+- **Facing:** existing agents unchanged; ADR 0061's rules for a key (write-only, the fresh code, audited, nothing usable in a backup); no new egress; Anthropic's terms (loam never calls Anthropic with Claude's token).
+- **We decided for:**
+  - **`agent.provider`** (migration 0146, no CHECK: loam.agents checks it against the registry, as widening a CHECK cost 0104 a rebuild of the table), versioned with the definition: `''` for the runtime's subscription, or a registry kind with an API key whose runtimes include the agent's (`anthropic`, Claude Code only). The subscriptions are never named there: `''` is the one way to say one. A version saved before it ran on the subscription, so a restore of it does again. Only your session changes it, as every agent field.
+  - **The Anthropic API key** is a registry entry (`add: api_key`) kept as `ANTHROPIC_API_KEY` in ADR 0061's store, where Infisical and `.env` win. `POST /providers/anthropic/connect {key, code}` checks the body (length, and a clear prefix of another credential: a Claude subscription token is refused in words), the lockout, the name set elsewhere, then the key with `GET https://api.anthropic.com/v1/models` from loam's server (the host a constant; only the status and the models' ids read, the body never passed on), then the code, and saves and audits in one write. The check comes before the code because the host is fixed: it can't be pointed anywhere new, and a typo doesn't use up a code. A refusal counts against the lockouts, so a browser left logged in can't test keys for free. Check now, the model list and Remove follow the other providers; the card is Failing after Anthropic refused the key at a check, until one works, kept in memory only.
+  - **A run gets its provider's credential alone:** `bundle.SUBSCRIPTIONS` is keyed by the agent's `provider or runtime`, so an agent on the key gets `ANTHROPIC_API_KEY` and never `CLAUDE_CODE_OAUTH_TOKEN`; same network, same `api.anthropic.com`.
+  - **`GET /providers/{kind}/models`** took over from `GET /openai/models`: ChatGPT's per runtime, as before; the key's Claude models as Anthropic lists them; none for Claude's subscription (`409 not_listable`), whose model stays typed.
+  - **Runs on, on an agent's Profile:** the provider first, each saying when it can't run an agent now, with a link to Providers; then the model from its list; the runtime only for ChatGPT. Cost per run stays optional (decided, #71): the key's card and its connect step say to set a spend limit in the Anthropic Console.
+- **And neglected:** storing `claude` or `chatgpt` in `agent.provider` too (two names for one thing); the code before the key's check (a code spent on a typo, and no gain while the host is fixed: for an address the owner types, the order must flip); keeping Failing in the database (a restart forgets it, and the next check says it again); checking the model against Anthropic's list on save (a network call on every save, and the run says it anyway).
+- **To achieve:** Claude agents without a subscription or a terminal, existing agents untouched, and a run that can only ever hold the one credential it runs on.
+- **Accepting that:**
+  - a session without the phone can learn whether a key it already holds works, at the lockout's pace;
+  - Settings → Secrets can still save `ANTHROPIC_API_KEY` itself, with the code but without Anthropic's check; Providers' card then shows it as kept by loam;
+  - like Claude's token, the key is handed whole to each run: an agent with Shell can read it, and reach only `api.anthropic.com` with it.
+
+Status: accepted; implemented in the first slice (#72): the registry and `GET /providers`, ChatGPT signed in from the browser, Claude guided on the host, Check now, Remove, and Setup's Agents step showing the same cards; and in the second (#74), the amendment above.

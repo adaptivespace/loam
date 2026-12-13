@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aboveClearance, access, clearanceNeeds, clearanceProblem, NEW_AGENT, OWN_START, atLevel, consequence, grantText, withGrant, withResource, restrictedBy, capabilities, costLimitNote, definitionOf, exportBlock, lineDiff, versionChanges, type Version, gatewayLine, TRIGGERS, memoryKey, memoryLine, toolsLine, withPage, type Memory, transcriptLines, bySession, inUserMd, dirtyTabs, formOf, formProblem, grantLevel, isOpenAIModel, modelFor, modelOptions, codexProblem, onChatGPT, runtimeOptions, type Runtime, pickupLabel, privateAccounts, privateSources, pullAssignee, restriction, runsToday, type Definition, type GrantTarget, type Scope, privateVaults, withVaultGrant, writeRefused, type VaultTarget, skillsLine, skillsNote, type SkillTarget, githubReach, privateRepos, withGitHubGrant, withRepo, type GitHubRepo, actNote, definitionLevel, profileNeed, readingNote, readsAbove, readsAt, underCeiling, ceilingNote, privateGoalsNote } from './agents';
+import { aboveClearance, access, clearanceNeeds, clearanceProblem, NEW_AGENT, OWN_START, atLevel, consequence, grantText, withGrant, withResource, restrictedBy, capabilities, costLimitNote, definitionOf, exportBlock, lineDiff, versionChanges, type Version, gatewayLine, TRIGGERS, memoryKey, memoryLine, toolsLine, withPage, type Memory, transcriptLines, bySession, inUserMd, dirtyTabs, formOf, formProblem, grantLevel, isOpenAIModel, modelFor, modelOptions, modelsPath, pickRunsOn, runsOn, codexProblem, onChatGPT, runtimeOptions, type Runtime, pickupLabel, privateAccounts, privateSources, pullAssignee, restriction, runsToday, type Definition, type GrantTarget, type Scope, privateVaults, withVaultGrant, writeRefused, type VaultTarget, skillsLine, skillsNote, type SkillTarget, githubReach, privateRepos, withGitHubGrant, withRepo, type GitHubRepo, actNote, definitionLevel, profileNeed, readingNote, readsAbove, readsAt, underCeiling, ceilingNote, privateGoalsNote } from './agents';
 import { splitTime } from './format';
 
 const [assistant, briefing, health] = [{ id: 3, name: 'assistant' }, { id: 4, name: 'Briefing' }, { id: 7, name: 'net-health' }];
@@ -88,8 +88,29 @@ describe('the Model list of an OpenCode agent', () => {
     expect(modelFor(offered, 'gpt-6.1-terra', 'opencode', { runtime: 'opencode', model: 'gpt-6.1-terra' })).toBe('gpt-6.1-terra'); // saved: shown, not swapped
     expect(modelFor(offered, 'openai/gpt-6-luna', 'opencode', null)).toBe('openai/gpt-6-luna');
   });
+  it('marks no default in a list that has none, as an API key’s', () => {
+    expect(modelOptions(['claude-opus-5-5', 'claude-haiku-4-5'], 'claude-haiku-4-5', '')[0]).toEqual({ value: 'claude-opus-5-5', label: 'claude-opus-5-5' });
+  });
   it('tells an OpenAI model from a Claude one, as loam does', () => {
     expect([isOpenAIModel('gpt-6.1-sol'), isOpenAIModel('openai/o3'), isOpenAIModel('claude-opus-5-5'), isOpenAIModel('')]).toEqual([true, true, false, false]);
+  });
+});
+
+describe('Runs on', () => {
+  it('is the agent’s provider, or its runtime’s subscription', () => {
+    expect([runsOn({ provider: '', runtime: 'claude-code' }), runsOn({ provider: '', runtime: 'codex' }), runsOn({ provider: 'anthropic', runtime: 'claude-code' }),
+      runsOn({ runtime: 'opencode' })]).toEqual(['claude', 'chatgpt', 'anthropic', 'chatgpt']); // a version from before agent.provider
+  });
+  it('picks what the agent saves, keeping a runtime the provider runs', () => {
+    expect(pickRunsOn('anthropic', 'opencode')).toEqual({ provider: 'anthropic', runtime: 'claude-code' });
+    expect(pickRunsOn('claude', 'claude-code')).toEqual({ provider: '', runtime: 'claude-code' });
+    expect(pickRunsOn('chatgpt', 'claude-code')).toEqual({ provider: '', runtime: 'opencode' });
+    expect(pickRunsOn('chatgpt', 'codex')).toEqual({ provider: '', runtime: 'codex' });
+  });
+  it('asks its provider for the Model list, ChatGPT’s for its runtime, and none for Claude’s subscription', () => {
+    expect(modelsPath({ provider: 'anthropic', runtime: 'claude-code' })).toBe('/providers/anthropic/models');
+    expect(modelsPath({ provider: '', runtime: 'codex' })).toBe('/providers/chatgpt/models?runtime=codex');
+    expect(modelsPath({ provider: '', runtime: 'claude-code' })).toBeNull();
   });
 });
 
@@ -119,7 +140,7 @@ describe('data flow', () => {
 });
 
 const saved: Definition = {
-  name: 'assistant', description: 'Plans my week', soul_md: 'You are Assistant.', runtime: 'claude-code', model: '', scopes: ['read', 'write'],
+  name: 'assistant', description: 'Plans my week', soul_md: 'You are Assistant.', runtime: 'claude-code', provider: '', model: '', scopes: ['read', 'write'],
   builtin_tools: ['bash', 'read'], max_runs_per_day: 20, grants: [{ account_id: 1, level: 'send', resources: null }], max_sends_per_hour: 10, max_cost_usd: 0, keep_transcripts: false,
   vault_grants: [{ vault_id: 7, level: 'write' }], max_chats_per_day: 40, skills: [2, 5], github_grants: [{ account_id: 9, level: 'read', repos: [31] }],
   keep_memories: true, clearance: 'restricted',
@@ -424,6 +445,7 @@ describe('versions', () => {
     ]);
     expect(versionChanges(v({}), v({ grants: [] }), [{ id: 1, name: 'assistant@' }])).toEqual([{ label: 'Channels', before: 'assistant@: send', after: 'none' }]);
     expect(versionChanges(v({}), v({ max_runs_per_day: 5 }))).toEqual([{ label: 'Runs per day', before: '20', after: '5' }]);
+    expect(versionChanges(v({}), v({ provider: 'anthropic' }))).toEqual([{ label: 'Runs on', before: 'Claude subscription', after: 'Anthropic API key' }]);
     expect(versionChanges(v({ skills: undefined }), v({ skills: [2, 5] }), [], [], [{ id: 2, name: 'asd-ste100' }])).toEqual([
       { label: 'Skills', before: '—', after: 'asd-ste100, skill 5 (deleted)' }]);
     expect(versionChanges(v({}), v({ skills: [] }))[0]).toEqual({ label: 'Skills', before: 'skill 2 (deleted), skill 5 (deleted)', after: 'none' });
