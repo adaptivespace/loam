@@ -103,6 +103,8 @@ def _check_refs(kind: type, refs: dict, config: dict) -> dict:
             raise Invalid(f"secret reference {name!r} for {field}: use the secret's name (letters, digits and _)")
         if why := reserved(name):
             raise Invalid(why)
+        if name.upper() == secrets.CLAUDE_TOKEN:  # #71: for agent runs only; not in reserved(), so runs still read it
+            raise Invalid(f"{name} is your Claude subscription's token, for agent runs only: not a secret an integration can use")
         out[field] = name
     extra = sorted(set(refs) - set(required) - set(optional))
     if extra and extra[0] in (*kind.secret_fields, *getattr(kind, "optional_secret_fields", ())):

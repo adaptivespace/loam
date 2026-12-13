@@ -179,4 +179,13 @@
 - **To achieve:** a session alone can't redirect a reset.
 - **Accepting that:** one more code prompt when you set up or tidy your addresses. `titan main-address`, on the computer loam runs on, needs none.
 
-Status: accepted; implemented in the fourth slice, and the gate on where integrations send their secrets in the PR right after it. ADR 0066 puts every change of a source's level, either way, behind the same gate, and the amendment above puts changing or removing your own addresses behind it too.
+## Amendment (2026-12-13): the Claude subscription's token isn't saved here
+
+- **Context:** #71 (ADR 0071): no field in loam takes the token `claude setup-token` prints, as Anthropic's terms don't let third-party apps collect or store Claude.ai credentials. This store took it under `CLAUDE_CODE_OAUTH_TOKEN`, and Claude Code runs read it from here (`bundle.subscription`).
+- **Facing:** the rule without a side door, and no Claude Code run stopped by it.
+- **We decided for** (the owner, 2026-12-13): `POST /secrets` refuses a save of `CLAUDE_CODE_OAUTH_TOKEN`, a replace too, with a 422 in words pointing to Settings → Agents → Providers → Claude and the host step (`install.sh --agents` from a release, `scripts/claude-token.sh` in a checkout). Removing it still works, and one saved before still resolves for runs. An integration's or account's `secret_refs` can't name it either (`integrations.store`, in any case), so none can send it to a host of its own; a row naming it before still resolves.
+- **And neglected:** adding the name to `secrets.reserved()`: `SecretStore.resolve` asks it too, so no run could read the token from anywhere; deleting saved tokens in a migration: runs would stop until the owner did the host step.
+- **To achieve:** the browser never takes the token, and nothing breaks on an update.
+- **Accepting that:** a token saved here before stays until the owner removes it.
+
+Status: accepted; implemented in the fourth slice, and the gate on where integrations send their secrets in the PR right after it. ADR 0066 puts every change of a source's level, either way, behind the same gate, the first amendment above puts changing or removing your own addresses behind it too, and the second refuses a save of the Claude subscription's token.
