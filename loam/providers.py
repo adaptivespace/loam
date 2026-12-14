@@ -173,7 +173,8 @@ def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime,
 
 
 # An API key's kind whose provider refused it at the last check, with when loam's copy then was saved: Failing until a
-# check works, or another key is saved, however (here, Settings → Secrets).
+# check works, or another key is saved, however (here, Settings → Secrets). A key set on the computer loam runs on (None
+# here when loam keeps no copy) is Failing until a check works: loam can't see it change there.
 _refused: dict[str, str | None] = {}
 # OpenRouter's credit as the last check said (_credit_of), with when, and when loam's copy of the key then was saved (as
 # _refused): shown only while that copy is the one it was seen on, so a key saved since (Settings → Secrets too) shows
@@ -193,8 +194,10 @@ def _credit_now(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provide
 
 
 def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider, built: frozenset[str] | None, down: set[str]) -> dict:
+    """A key set on the computer loam runs on is Failing too once its service refused it at a check (#81): until a check
+    works, or loam restarts."""
     if found := _elsewhere(store, p, built, down):
-        return found
+        return found | {"state": "failing"} if found["state"] == "elsewhere" and p.kind in _refused else found
     kept = _kept(conn, store, p.credential)
     if kept is None:
         return {"state": "not_connected"}

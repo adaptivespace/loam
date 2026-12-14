@@ -66,6 +66,14 @@ describe('Providers', () => {
     expect(runsOnNotice(openrouter('unreadable'), 'scout')).toBe('loam can’t read the OpenRouter key, so scout can’t run until it’s saved again in');
   });
 
+  it('sends a refused key set on the computer loam runs on back there, with no Replace the key (#81)', () => {
+    const there = { ...openrouter('failing'), where: 'elsewhere' as const, credit: null };
+    expect(nextAction(there)).toBeNull(); // its dialog could only answer 409 secret_elsewhere
+    expect(notice(there, '')).toBe('OpenRouter didn’t accept the key at the last check: no agent can run on it. Make a new key at openrouter.ai/keys and replace this one on the computer loam runs on, then press Check now.');
+    expect(runsOnNotice({ ...anthropic('failing'), where: 'elsewhere' }, 'assistant')).toBe(
+      'Anthropic didn’t accept the key at the last check, so assistant’s runs fail until you replace it on the computer loam runs on and press Check now in');
+  });
+
   it('tells an agent’s page when what it runs on can’t run it now', () => {
     expect(runsOnNotice(anthropic('not_connected'), 'assistant')).toBe('The Anthropic API key isn’t connected, so assistant can’t run on it. Connect it in');
     expect(runsOnNotice(anthropic('failing'), 'assistant')).toBe('Anthropic didn’t accept the key at the last check, so assistant’s runs fail until you replace it in');
