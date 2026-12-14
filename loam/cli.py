@@ -352,10 +352,11 @@ def _cmd_run_now(conn: sqlite3.Connection, settings: Settings, args: argparse.Na
 
 
 def _cmd_runs(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
-    """The agent's run log, newest first, one JSON object per line (no token, no transcript: there are none)."""
+    """The agent's run log, newest first, one JSON object per line (no token, no transcript: there are none). Text is
+    printed as it is, not as \\u escapes: scripts/runner-check.sh shows a run's summary from these lines."""
     names = agents.names(conn)
     for row in runs.list_runs(conn, int(args.path)):
-        print(json.dumps(runs.to_json(row, names)))
+        print(json.dumps(runs.to_json(row, names), ensure_ascii=False))
     return 0
 
 
