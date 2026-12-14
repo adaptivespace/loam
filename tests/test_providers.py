@@ -782,6 +782,29 @@ def test_check_now_says_the_credit_or_that_the_key_has_no_limit_and_a_refusal_re
     assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["credit"]) == ("not_connected", None)
 
 
+def test_a_key_set_on_the_computer_that_a_check_refuses_reads_failing_until_a_check_works(owner, app, settings, openrouter, monkeypatch):
+    """#81: loam keeps no copy of a key in Infisical or .env, yet its runs fail once the service refuses it: the card stays
+    Failing, a reload too, until a check works; Infisical out of reach still says so."""
+    there = "sk-or-v1-FAKE-test-only-in-the-environment"
+    monkeypatch.setenv(OPENROUTER, there)
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["where"]) == ("elsewhere", "elsewhere")
+    r = owner.post(f"{PROVIDERS}/openrouter/test")  # the fake knows no such key: deleted at openrouter.ai
+    assert error(r) == (409, "provider_refused") and there not in r.text
+    assert r.json()["error"]["message"] == ("OpenRouter doesn’t accept the key any more: replace it, or check it wasn’t deleted "
+                                            "at openrouter.ai/keys.")  # where, and how: the card says
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["where"]) == ("failing", "elsewhere")
+    assert card(owner, "openrouter")["state"] == "failing"  # read again, as a reload does
+    monkeypatch.delenv(OPENROUTER)
+    infisical(app, settings, FakeInfisical({}, down=True))
+    assert card(owner, "openrouter")["state"] == "unavailable"  # refused or not: loam can't say where the key is
+    rotated = "sk-or-v1-FAKE-test-only-rotated-in-infisical"
+    infisical(app, settings, FakeInfisical({OPENROUTER: rotated}))
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["where"]) == ("failing", "elsewhere")  # until Check now
+    openrouter.keys[rotated] = {"limit": 10.0, "left": 6.9, "used": 3.1}
+    assert owner.post(f"{PROVIDERS}/openrouter/test").status_code == 200
+    assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["where"]) == ("elsewhere", "elsewhere")
+
+
 def test_the_credit_said_follows_the_key_it_was_seen_on(owner, openrouter):
     """Another key saved since the check (here through Settings → Secrets) shows no credit, not the old key's, so the page
     asks for a check; that check says the new key's."""
