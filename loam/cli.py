@@ -38,7 +38,7 @@ import pyotp
 import segno
 from cryptography.fernet import Fernet
 
-from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, releases, runs, search, secrets, skills, tokens
+from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, providers, releases, runs, search, secrets, skills, tokens
 from loam.backups import backup, database_file  # `loam backup`'s copy, loam's scheduled backups' too
 from loam.config import Settings
 from loam.errors import NotFound
@@ -403,10 +403,11 @@ CHECK_AGENT = {"name": "runner-check", "description": "Runs only when scripts/ru
 # OpenCode's and Codex's have no model of their own: scripts/runner-check.sh gives each one your ChatGPT account offers
 # (loam openai-models), or one of OpenRouter's. Codex has no Read tool: it reads files with its shell (ADR 0051), so its
 # soul says that. Keyed by what it runs on, as bundle.SUBSCRIPTIONS: a runtime's subscription, or an API key's provider
-# whose runs have a network of their own (OpenCode on OpenRouter, ADR 0071).
+# (providers.KEYED: Claude Code on an Anthropic key, on haiku as Claude's; OpenCode on OpenRouter, ADR 0071).
 CHECK_AGENTS = {"claude-code": CHECK_AGENT, "opencode": CHECK_AGENT | {"name": "runner-check-opencode", "runtime": "opencode", "model": ""},
                 "codex": CHECK_AGENT | {"name": "runner-check-codex", "runtime": "codex", "model": "",
                                         "soul_md": CHECK_AGENT["soul_md"].replace("with the Read tool", "with your shell")},
+                "anthropic": CHECK_AGENT | {"name": "runner-check-anthropic", "provider": "anthropic"},
                 "openrouter": CHECK_AGENT | {"name": "runner-check-openrouter", "runtime": "opencode", "provider": "openrouter", "model": ""}}
 CHECK_TITLE = "runner-check's test task (scripts/runner-check.sh deletes it)"
 
@@ -438,7 +439,7 @@ def check_skill(conn: sqlite3.Connection) -> dict:
 
 
 def runner_check_agent(conn: sqlite3.Connection, kind: str = "claude-code", model: str = "") -> tuple[sqlite3.Row, str]:
-    """The check agent of `kind`, a runtime or `openrouter` (CHECK_AGENTS, with `model` if given, and the skill
+    """The check agent of `kind`, a runtime or an API key's provider (CHECK_AGENTS, with `model` if given, and the skill
     loam-check), created, or put back to that definition and enabled if someone changed it, with one new test task:
     returns (agent, the code word in the task's file)."""
     definition = CHECK_AGENTS[kind] | ({"model": model} if model else {}) | {"skills_json": json.dumps([check_skill(conn)["id"]])}
@@ -2276,7 +2277,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--list", action="store_true", help="the Outlook.com accounts: id, name, address, signed in or not")
         if name.startswith("runner-check-"):
             command.add_argument("--runtime", choices=sorted(bundle.TEMPLATES), default="claude-code", help="whose check agent")
-            command.add_argument("--provider", choices=["openrouter"], default="", help="its API key's, on a network of its own (it runs OpenCode)")
+            command.add_argument("--provider", choices=sorted(providers.KEYED), default="", help="its API key's provider, instead of a subscription")
         if name == "runner-check-agent":
             command.add_argument("--model", default="", help="the model it runs on (OpenCode's has none of its own)")
         if name == "skill-import":

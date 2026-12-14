@@ -863,6 +863,13 @@ def test_no_openrouter_key_is_ever_answered_logged_or_kept_in_clear(owner, app, 
             assert form.encode() not in data, path
 
 
+def test_runner_checks_anthropic_agent_runs_claude_code_on_the_key(owner, conn):
+    """scripts/runner-check.sh --provider anthropic: its own check agent, Claude Code on the Anthropic key, on haiku."""
+    agent, _ = cli.runner_check_agent(conn, "anthropic")
+    assert (agent["name"], agent["runtime"], agent["provider"], agent["model"]) == ("runner-check-anthropic", "claude-code", "anthropic", "haiku")
+    assert cli.runner_check_agent(conn)[0]["provider"] == ""  # Claude Code's on the subscription is another
+
+
 def test_runner_checks_openrouter_agent_runs_opencode_on_the_key(owner, conn):
     """scripts/runner-check.sh --provider openrouter: its own check agent, OpenCode on OpenRouter, on the model given."""
     agent, _ = cli.runner_check_agent(conn, "openrouter", "~anthropic/claude-haiku-latest")

@@ -401,6 +401,12 @@ Then it creates (or resets) the harmless agent **runner-check** (only the **Read
 
 A failure says which part didn't hold: one naming the word means the runner didn't hand over the skill or the runtime didn't load it; one naming the hash means the agent didn't run the script (its Shell, or the image's `python3`); one saying the script reached example.com means a run's network isn't shut (`runner/squid.conf`); one saying it couldn't reach the egress proxy at all means the check proved nothing (the failure names the proxy whose log to look at).
 
+On an Anthropic API key instead of the subscription (H2):
+```bash
+scripts/runner-check.sh --provider anthropic
+```
+The same check, on `loam-runners`, with the harmless agent **runner-check-anthropic** (Claude Code on the key, `haiku`; Read and Shell). It needs no Claude token, and its run gets the key and never your token. You should see `OK: run … of the claude-code on anthropic check agent ended ok: …, with your anthropic key, not your subscription, …`. It costs a few cents against the key's workspace spend limit at most. Without a key loam can read, the run ends failed, saying where to connect it.
+
 ### H8. After an update that changed the runner
 **When:** the deploy's list of commits (§Deploy) changed something under `runner/`. Rebuild the runner image, with the runtimes it has, and check it:
 ```bash
@@ -408,9 +414,10 @@ scripts/runner-setup.sh
 scripts/runner-check.sh
 scripts/runner-check.sh --runtime opencode
 scripts/runner-check.sh --runtime codex
+scripts/runner-check.sh --provider anthropic
 scripts/runner-check.sh --provider openrouter
 ```
-Leave out the second line if the runner has no Claude Code, and the ones for OpenCode or Codex if it has neither (H4): `runner-check.sh` stops at a runtime the runner doesn't have, naming the command that adds it. Leave out the last without an OpenRouter key (H11).
+Leave out the second line if the runner has no Claude Code or you have no Claude subscription token (H2), and the ones for OpenCode or Codex if it has neither (H4): `runner-check.sh` stops at a runtime the runner doesn't have, naming the command that adds it. Claude Code on an Anthropic API key (H2) is the `--provider anthropic` line: leave it out without one. Leave out the last without an OpenRouter key (H11).
 
 ### H9. Your ChatGPT subscription, for OpenCode and Codex agents
 OpenCode and Codex agents use OpenAI models through your ChatGPT plan, with the one login loam holds: a Codex run gets the same short-lived access token as an OpenCode run, as the file Codex reads its login from, and no refresh token ([ADR 0051](adr/0051-codex-cli-as-a-runtime.md)). Its sign-in can't be pasted in once like Claude's: every refresh replaces the token, so loam keeps the login itself, encrypted in its own database, and refreshes it. Nothing is stored in `.env` or Infisical.
