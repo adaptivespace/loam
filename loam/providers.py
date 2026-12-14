@@ -30,8 +30,9 @@ counts against the lockouts, so a browser left logged in can't test keys for fre
 a key scoped to one workspace), then the fresh 6-digit code, and one write that claims the code's step, saves and
 audits. Check now and the agent page's model list ask Anthropic the same with the key a run would get; a refusal there
 makes the card Failing until a check works, another key is saved or loam restarts, remembered in this process only (a
-key set in Infisical or .env: until a check works or loam restarts). Remove takes the code too. Anthropic caps spending per workspace, not per key: the page says to keep loam's key in a workspace of its own
-and to set that workspace's monthly spend limit.
+key set in Infisical or .env: until a check works or loam restarts). Remove takes the code too. Anthropic caps spending
+per workspace, not per key: the page says to keep loam's key in a workspace of its own and to set that workspace's
+monthly spend limit.
 
 **An OpenRouter key is pasted here too** (#75), as OPENROUTER_API_KEY, the same way. Its runs are OpenCode's, on a
 runner network and egress proxy of their own that reach openrouter.ai only (loam.orchestrator.NETWORKS by the
@@ -470,23 +471,9 @@ def _key_refused(p: Provider) -> str:
             f"{CONSOLE[p.kind]}. Nothing was saved.")
 
 
-def _key_dead(p: Provider, there: bool) -> str:
-    """`there`: the key is set on the computer loam runs on, so it's replaced there, as the card says."""
-    if there:
-        return (f"{BRAND[p.kind]} doesn’t accept the key set on the computer loam runs on any more: make a new one at "
-                f"{CONSOLE[p.kind]} and replace it there: in Infisical, then press Check now; in .env, then restart loam.")
-    return f"{BRAND[p.kind]} doesn’t accept the key loam has any more: replace it, or check it wasn’t deleted at {CONSOLE[p.kind]}."
-
-
-def _set_there(store: secrets.SecretStore, p: Provider, saved: str | None) -> bool:
-    """Whether the key a run gets is set on the computer loam runs on: surely when loam keeps no copy (else: as the card
-    says, Infisical asked; out of reach, loam's copy is assumed)."""
-    if saved is None:
-        return True
-    try:
-        return bool(store.elsewhere(p.credential))
-    except secrets.Unavailable:
-        return False
+def _key_dead(p: Provider) -> str:
+    """Wherever the key is kept: its card says where it's replaced, and how."""
+    return f"{BRAND[p.kind]} doesn’t accept the key any more: replace it, or check it wasn’t deleted at {CONSOLE[p.kind]}."
 
 
 class KeyIn(BaseModel):
@@ -579,10 +566,9 @@ def _key_facts(p: Provider, request: Request, conn: sqlite3.Connection) -> dict:
     try:
         said = _tried(p, key, request.app.state.integrations.transport)
     except _Refused as refused:
-        store = request.app.state.integrations.secrets
-        _refused[p.kind] = saved = _saved(conn, store, p)
+        _refused[p.kind] = _saved(conn, request.app.state.integrations.secrets, p)
         _credit.pop(p.kind, None)
-        raise ApiError(409, "provider_refused", refused.said or _key_dead(p, _set_there(store, p, saved))) from None
+        raise ApiError(409, "provider_refused", refused.said or _key_dead(p)) from None
     _seen(p, said, request, conn)
     return said
 

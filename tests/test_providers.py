@@ -790,9 +790,8 @@ def test_a_key_set_on_the_computer_that_a_check_refuses_reads_failing_until_a_ch
     assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["where"]) == ("elsewhere", "elsewhere")
     r = owner.post(f"{PROVIDERS}/openrouter/test")  # the fake knows no such key: deleted at openrouter.ai
     assert error(r) == (409, "provider_refused") and there not in r.text
-    assert r.json()["error"]["message"] == ("OpenRouter doesn’t accept the key set on the computer loam runs on any more: make a "
-                                            "new one at openrouter.ai/keys and replace it there: in Infisical, then press Check "
-                                            "now; in .env, then restart loam.")
+    assert r.json()["error"]["message"] == ("OpenRouter doesn’t accept the key any more: replace it, or check it wasn’t deleted "
+                                            "at openrouter.ai/keys.")  # where, and how: the card says
     assert (card(owner, "openrouter")["state"], card(owner, "openrouter")["where"]) == ("failing", "elsewhere")
     assert card(owner, "openrouter")["state"] == "failing"  # read again, as a reload does
     monkeypatch.delenv(OPENROUTER)

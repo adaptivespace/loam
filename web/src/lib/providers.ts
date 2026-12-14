@@ -1,8 +1,9 @@
 // Settings → Agents → Providers (loam.providers, ADR 0071): what agents run on, a card each, as GET /providers answers
 // it. Each card shows one state, and every state but Connected, Set on the computer loam runs on and Can’t be checked
 // now (Infisical out of reach: try again later) has exactly one next action. Claude's token goes in on the computer loam
-// runs on (Anthropic's terms, ADR 0062): its card shows the command, never a field. An API key is pasted on its card, checked by loam with its service first: Anthropic's (#74), or
-// OpenRouter's (#75), whose card says the key's credit as the last check said, and warns when the key has no limit.
+// runs on (Anthropic's terms, ADR 0062): its card shows the command, never a field. An API key is pasted on its card,
+// checked by loam with its service first: Anthropic's (#74), or OpenRouter's (#75), whose card says the key's credit as
+// the last check said, and warns when the key has no limit.
 
 export type ProviderState = 'connected' | 'expiring' | 'expired' | 'needs_sign_in' | 'failing' | 'unreadable' | 'elsewhere' | 'unavailable' | 'not_connected';
 export type UsedBy = { id: number; name: string; shell: boolean };
@@ -110,7 +111,7 @@ export function runsOnNotice(p: Provider | undefined, who: string): string | nul
   }
   if (p.state === 'needs_sign_in') return `OpenAI ended loam’s ChatGPT login, so ${who} can’t run until you sign in again in`;
   if (p.state === 'expired') return `Your Claude token likely expired, so ${who} can’t run until you make a new one in`;
-  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check, so ${who}’s runs fail ${p.where === 'elsewhere' ? 'until it’s replaced on the computer loam runs on (in .env, then restart loam); then press Check now in' : 'until you replace it in'}`;
+  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check, so ${who}’s runs fail ${p.where === 'elsewhere' ? 'until it’s replaced on the computer loam runs on: its card says how, in' : 'until you replace it in'}`;
   if (p.state === 'unreadable') return `loam can’t read ${what}, so ${who} can’t run until it’s saved again in`;
   return null;
 }
