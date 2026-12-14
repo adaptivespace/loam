@@ -277,6 +277,18 @@ def test_the_run_log_shows_a_page_at_a_time(owner, orchestrator, agent, clock):
     assert len(owner.get(f"{AGENTS}/{assistant['id']}/runs").json()["runs"]) == 5  # 20 by default
 
 
+def test_loam_runs_prints_a_summary_as_it_is_not_as_escapes(owner, orchestrator, agent, settings, monkeypatch, capsys):
+    """scripts/runner-check.sh shows a run's summary from `loam runs`: "→", not "\\u2192"."""
+    from loam import cli
+    monkeypatch.setenv("LOAM_DB", settings.db_path)
+    assistant = agent()
+    run = start(orchestrator, assistant["id"])
+    finish(orchestrator, run["run_id"], status="failed", summary="connect it in Settings → Agents → Providers")
+    assert cli.main(["runs", str(assistant["id"])]) == 0
+    line = capsys.readouterr().out.splitlines()[0]
+    assert '"summary": "connect it in Settings → Agents → Providers"' in line and json.loads(line)["id"] == run["run_id"]
+
+
 # --- The orchestrator token ---------------------------------------------------------------------------------
 
 def test_the_orchestrator_token_is_shown_once_stored_as_a_hash_and_can_be_rotated_and_revoked(owner, orchestrator, conn, app):
