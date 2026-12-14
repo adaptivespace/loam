@@ -285,7 +285,8 @@ def runner(tmp_path):
                 proc.send_signal(signal.SIGTERM)
             out, err = proc.communicate(timeout=timeout)
         result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
-        return result, loam, json.loads(seen.read_text()) if seen.exists() else None
+        text = seen.read_text() if seen.exists() else ""  # empty: claude was stopped before it wrote its record
+        return result, loam, json.loads(text) if text else None
 
     yield run
     for loam in servers:
