@@ -1596,12 +1596,17 @@ def test_runner_check_runs_opencode_on_an_openrouter_key_on_its_own_network(box,
 @pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed")
 def test_runner_check_runs_claude_code_on_an_anthropic_key_on_claudes_network(box, live, claude, monkeypatch):
     """#81: --provider anthropic checks loam-runners, as Claude's subscription does (the same host), and runs its own
-    check agent, Claude Code on the Anthropic key on haiku: no CLAUDE_CODE_OAUTH_TOKEN needed, none handed over."""
+    check agent, Claude Code on the Anthropic key on haiku. Without a Claude token it needs none (the plain check does);
+    with one too, as an owner may have both, its run gets the key and never the token (the fake claude stops at both)."""
     assert_ok(box.run("orchestrator-token.sh"))
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     key = "sk-ant-api03-FAKE-test-only-" + "a" * 40
     monkeypatch.setenv("ANTHROPIC_API_KEY", key)  # as Settings → Agents → Providers, or .env, leaves it for loam
-    assert_failed(box.run("runner-check.sh"), "there's no CLAUDE_CODE_OAUTH_TOKEN in /loam/integrations")  # the subscription's check
+    assert_failed(box.run("runner-check.sh"), "there's no CLAUDE_CODE_OAUTH_TOKEN in /loam/integrations; run scripts/claude-token.sh"
+                  " first (or, on an Anthropic API key: scripts/runner-check.sh --provider anthropic)")  # the subscription's check
+    assert_ok(box.run("runner-check.sh", "--provider", "anthropic"))  # no token anywhere
+    assert_ok(box.run("claude-token.sh", input=CLAUDE_TOKEN + "\n"))  # then the subscription's token too
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", CLAUDE_TOKEN)  # where loam's SecretStore finds it (the subscription fixture)
     result = box.run("runner-check.sh", "--provider", "anthropic")
     assert_ok(result)
     assert "The runner network loam-runners is shut" in result.stdout

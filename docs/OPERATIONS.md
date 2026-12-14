@@ -417,7 +417,7 @@ scripts/runner-check.sh --runtime codex
 scripts/runner-check.sh --provider anthropic
 scripts/runner-check.sh --provider openrouter
 ```
-Leave out the second line if the runner has no Claude Code, and the ones for OpenCode or Codex if it has neither (H4): `runner-check.sh` stops at a runtime the runner doesn't have, naming the command that adds it. Leave out the Anthropic line without Claude Code or an Anthropic API key (H2), and the last without an OpenRouter key (H11).
+Leave out the second line if the runner has no Claude Code or you have no Claude subscription token (H2), and the ones for OpenCode or Codex if it has neither (H4): `runner-check.sh` stops at a runtime the runner doesn't have, naming the command that adds it. Claude Code on an Anthropic API key (H2) is the `--provider anthropic` line: leave it out without one. Leave out the last without an OpenRouter key (H11).
 
 ### H9. Your ChatGPT subscription, for OpenCode and Codex agents
 OpenCode and Codex agents use OpenAI models through your ChatGPT plan, with the one login loam holds: a Codex run gets the same short-lived access token as an OpenCode run, as the file Codex reads its login from, and no refresh token ([ADR 0051](adr/0051-codex-cli-as-a-runtime.md)). Its sign-in can't be pasted in once like Claude's: every refresh replaces the token, so loam keeps the login itself, encrypted in its own database, and refreshes it. Nothing is stored in `.env` or Infisical.

@@ -76,7 +76,7 @@ has_secret "$SECRET_ROOT/agents" "$ORCHESTRATOR_VAR" || fail "there's no $ORCHES
 if [ -z "$via" ] && [ "$runtime" != claude-code ]; then
   docker exec "$CONTAINER" loam openai-login --check >/dev/null || fail "loam holds no ChatGPT login; run scripts/openai-login.sh first"
 elif [ -z "$via" ]; then
-  has_secret "$SECRET_ROOT/integrations" "$CLAUDE_VAR" || fail "there's no $CLAUDE_VAR in $(where "$SECRET_ROOT/integrations"); run scripts/claude-token.sh first"
+  has_secret "$SECRET_ROOT/integrations" "$CLAUDE_VAR" || fail "there's no $CLAUDE_VAR in $(where "$SECRET_ROOT/integrations"); run scripts/claude-token.sh first (or, on an Anthropic API key: scripts/runner-check.sh --provider anthropic)"
 fi
 docker image inspect "$RUNNER_IMAGE" >/dev/null 2>&1 || fail "there's no $RUNNER_IMAGE image; run scripts/runner-setup.sh first"
 need_runtime "$runtime"
