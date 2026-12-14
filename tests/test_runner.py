@@ -285,7 +285,8 @@ def runner(tmp_path):
                 proc.send_signal(signal.SIGTERM)
             out, err = proc.communicate(timeout=timeout)
         result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
-        return result, loam, json.loads(seen.read_text()) if seen.exists() else None
+        text = seen.read_text() if seen.exists() else ""  # empty: claude was stopped before it wrote its record
+        return result, loam, json.loads(text) if text else None
 
     yield run
     for loam in servers:
@@ -361,9 +362,11 @@ def test_loam_refusing_a_chat_runs_progress_stops_the_agent(runner, refused):
     It still sends its end report: refused with the token (401), it says the run was stopped; a token that still works
     (409) closes the run with it."""
     started = time.monotonic()
-    result, loam, seen = runner("hang", lambda url: a_bundle(url, trigger="chat"), progress=refused)
+    result, loam, _ = runner("hang", lambda url: a_bundle(url, trigger="chat"), progress=refused)
     assert time.monotonic() - started < 15  # not the 30 s the agent would have taken
-    assert seen is not None and result.returncode == 1
+    # Not the agent's own record of its start: the first progress call goes out at once, and the stop can come
+    # before the agent writes it. The end report below says the refusal stopped it.
+    assert result.returncode == 1
     assert len(loam.progress) == 1
     [end] = loam.ends
     assert (end["status"], end["summary"]) == ("failed", "Stopped: the run ended in loam")
