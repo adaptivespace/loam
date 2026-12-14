@@ -79,6 +79,10 @@
 
   function act(p: Provider) {
     if (p.kind === 'claude') return void openClaude();
+    if (nextAction(p) === 'Check now') { // a Failing key set on the computer loam runs on: the result shows under Details
+      open[p.kind] = true;
+      return void check(p);
+    }
     flow = { kind: p.kind, replacing: p.state !== 'not_connected' };
   }
 
@@ -246,7 +250,7 @@
             </div>
             <div class="row">
               <button type="button" class="btn" disabled={checking === p.kind} onclick={() => check(p)}><Icon name="sync" size={15} />{checking === p.kind ? 'Checking…' : p.kind === 'claude' ? 'Check again' : 'Check now'}</button>
-              {#if !action && p.where !== 'elsewhere'}<button type="button" class="btn" onclick={() => act(p)}>{{ chatgpt: 'Sign in again', claude: 'Make a new token', anthropic: 'Replace the key', openrouter: 'Replace the key' }[p.kind]}</button>{/if}
+              {#if !action && p.state !== 'elsewhere'}<button type="button" class="btn" onclick={() => act(p)}>{{ chatgpt: 'Sign in again', claude: 'Make a new token', anthropic: 'Replace the key', openrouter: 'Replace the key' }[p.kind]}</button>{/if}
               {#if p.kind !== 'claude' && p.where === 'loam' && removing !== p.kind}<button type="button" class="btn quiet danger" aria-label="Remove {p.label}" onclick={() => askRemove(p)}><Icon name="trash" size={15} />Remove</button>{/if}
             </div>
             {#if checked[p.kind]}<p class="checked" class:ok={checked[p.kind].ok} role="status">{checked[p.kind].text}</p>{/if}

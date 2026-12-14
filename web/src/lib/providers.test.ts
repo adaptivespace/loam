@@ -66,12 +66,12 @@ describe('Providers', () => {
     expect(runsOnNotice(openrouter('unreadable'), 'scout')).toBe('loam can’t read the OpenRouter key, so scout can’t run until it’s saved again in');
   });
 
-  it('sends a refused key set on the computer loam runs on back there, with no Replace the key (#81)', () => {
+  it('gives a refused key set on the computer loam runs on Check now, not Replace the key, and says how it’s replaced there (#81)', () => {
     const there = { ...openrouter('failing'), where: 'elsewhere' as const, credit: null };
-    expect(nextAction(there)).toBeNull(); // its dialog could only answer 409 secret_elsewhere
-    expect(notice(there, '')).toBe('OpenRouter didn’t accept the key at the last check: no agent can run on it. Make a new key at openrouter.ai/keys and replace this one on the computer loam runs on, then press Check now.');
+    expect(nextAction(there)).toBe('Check now'); // Replace the key's dialog could only answer 409 secret_elsewhere
+    expect(notice(there, '')).toBe('OpenRouter didn’t accept the key at the last check: no agent can run on it. Make a new key at openrouter.ai/keys and replace this one on the computer loam runs on: in Infisical, then press Check now; in .env, then restart loam.');
     expect(runsOnNotice({ ...anthropic('failing'), where: 'elsewhere' }, 'assistant')).toBe(
-      'Anthropic didn’t accept the key at the last check, so assistant’s runs fail until you replace it on the computer loam runs on and press Check now in');
+      'Anthropic didn’t accept the key at the last check, so assistant’s runs fail until it’s replaced on the computer loam runs on (in .env, then restart loam); then press Check now in');
   });
 
   it('tells an agent’s page when what it runs on can’t run it now', () => {

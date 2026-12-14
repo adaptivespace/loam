@@ -15,7 +15,7 @@
   let { onDone, onSkip, onLogin }: { onDone: () => void; onSkip: () => void; onLogin: () => void } = $props();
 
   let here = $state<boolean | null>(null);
-  let connected = $state(false); // a provider of a runtime the runner has is there, as GET /walkthrough counts it
+  let connected = $state(false); // a provider of a runtime the runner has works, as its card says (GET /walkthrough counts a Failing one too)
   let agents = $state<Agent[] | null>(null);
   let chief = $state<number | null>(null);
   let said = $state({ status: '', agents: '' }); // what went wrong loading or saving each part, in words
