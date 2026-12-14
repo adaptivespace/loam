@@ -1247,7 +1247,7 @@ def test_every_list_of_runtimes_names_the_same_ones(box):
     """A runtime is in all of them or none: runner/Dockerfile's install step, scripts/lib.sh's RUNTIMES
     (alphabetical, as loam.agents.not_built sorts the command it names) and runtime_parts, install/install.sh's,
     loam's Runtime, its bundle templates, and the agent page's list; and the orchestrator has a network for each one's
-    provider host, runtime_parts' and key_parts' (OpenCode on OpenRouter), behind its proxy. The Dockerfile's
+    provider host, runtime_parts' and key_parts' (Claude Code on an Anthropic key, OpenCode on OpenRouter), behind its proxy. The Dockerfile's
     default is lib.sh's DEFAULT_RUNTIMES, some of them (Codex only when picked). And `make runtime-check` installs the
     packages the Dockerfile pins, and compose.yml hands loam LOAM_RUNNER_RUNTIMES."""
     import typing
@@ -1262,7 +1262,7 @@ def test_every_list_of_runtimes_names_the_same_ones(box):
     assert sorted(re.findall(r"\['([a-z-]+)', '[^']+'\]", re.search(r"export const RUNTIMES[^\n]*", web)[0])) == shell
     compose = yaml.safe_load((ROOT / "compose.yml").read_text())
     named = {n.get("name", key): key for key, n in compose["networks"].items()}
-    for runtime, parts in [*((r, f"runtime_parts {r}") for r in shell), ("opencode", "key_parts openrouter")]:
+    for runtime, parts in [*((r, f"runtime_parts {r}") for r in shell), ("claude-code", "key_parts anthropic"), ("opencode", "key_parts openrouter")]:
         network, egress, provider, binary = lib(box, f'{parts}; echo "$network $egress $provider $binary"').stdout.split()
         assert network == orchestrator.NETWORKS[provider] and INSTALLS[runtime][1] == f"{binary} --version", parts
         [proxy] = [s for s in compose["services"].values() if s.get("container_name") == egress]  # its proxy, on its network
@@ -1348,7 +1348,8 @@ def claude(box, tmp_path, live, refusing_proxy):
     # as the runner's egress proxy does.
     skill_word = (f'$(HTTPS_PROXY={refusing_proxy} python3 {{0}}/skills/loam-check/scripts/check.py "$(cat tasks/*/files/code-word.txt)")'
                   " $(sed -n 's/.*the word \\([a-z]*\\),.*/\\1/p' {0}/skills/loam-check/SKILL.md)")
-    (bin_dir / "claude").write_text("#!/bin/sh\n"
+    (bin_dir / "claude").write_text("#!/bin/sh\n"  # if it got Claude's token, or an Anthropic key and no token
+                                    'if [ -n "$ANTHROPIC_API_KEY" ]; then [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 3; else [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 3; fi\n'
                                     f'word="$(cat tasks/*/files/code-word.txt) $(node -e {shlex.quote(MCP_ME)}) {skill_word.format(".claude")}"\n'
                                     'echo \'{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": "loam-check"}}]}}\'\n'
                                     'echo "{\\"type\\": \\"result\\", \\"is_error\\": false, \\"result\\": \\"$word\\", \\"total_cost_usd\\": 0.0002}"\n')
@@ -1586,10 +1587,39 @@ def test_runner_check_runs_opencode_on_an_openrouter_key_on_its_own_network(box,
     assert_ok(box.run("runner-check.sh", "--provider", "openrouter", "--model", "anthropic/claude-haiku-4.5"))
     assert newest_run(box)["model"] == "anthropic/claude-haiku-4.5"
     assert_failed(box.run("runner-check.sh", "--runtime", "codex", "--provider", "openrouter"), "--provider openrouter runs opencode, not codex")
-    assert_failed(box.run("runner-check.sh", "--provider", "gemini"), "'gemini' is no provider with a runner network of its own")
+    assert_failed(box.run("runner-check.sh", "--provider", "gemini"), "'gemini' is no API key's provider; there's anthropic and openrouter")
     monkeypatch.setattr(providers, "egress", lambda definition: "chatgpt.com")  # loam routing it to ChatGPT's network: refused
     assert_failed(box.run("runner-check.sh", "--provider", "openrouter"), "loam routes run")
     assert not (box.tmp / "containers" / f"loam-run-{newest_run(box)['id']}.json").exists() and newest_run(box)["status"] == "failed"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed")
+def test_runner_check_runs_claude_code_on_an_anthropic_key_on_claudes_network(box, live, claude, monkeypatch):
+    """#81: --provider anthropic checks loam-runners, as Claude's subscription does (the same host), and runs its own
+    check agent, Claude Code on the Anthropic key on haiku: no CLAUDE_CODE_OAUTH_TOKEN needed, none handed over."""
+    assert_ok(box.run("orchestrator-token.sh"))
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    key = "sk-ant-api03-FAKE-test-only-" + "a" * 40
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)  # as Settings → Agents → Providers, or .env, leaves it for loam
+    assert_failed(box.run("runner-check.sh"), "there's no CLAUDE_CODE_OAUTH_TOKEN in /loam/integrations")  # the subscription's check
+    result = box.run("runner-check.sh", "--provider", "anthropic")
+    assert_ok(result)
+    assert "The runner network loam-runners is shut" in result.stdout
+    assert "api.anthropic.com through the egress proxy → 404 (allowed)" in result.stdout
+    assert "chatgpt.com through the egress proxy → refused" in result.stdout
+    assert "openrouter.ai through the egress proxy → refused" in result.stdout
+    assert "loam routes it to api.anthropic.com" in result.stdout
+    run = newest_run(box)
+    assert (run["name"], run["runtime"], run["model"], run["status"]) == ("runner-check-anthropic", "claude-code", "haiku", "ok")
+    with closing(db.connect(str(box.volume / "loam.db"))) as conn:
+        assert conn.execute("SELECT provider FROM agent WHERE id = ?", (run["agent_id"],)).fetchone()[0] == "anthropic"
+    assert json.loads(run["tools_json"]) == [{"name": "Skill(loam-check)", "calls": 1, "errors": 0}]
+    assert "check agent ended ok" in last_line(result) and "with your anthropic key, not your subscription" in last_line(result)
+    spec = json.loads((box.tmp / "containers" / f"loam-run-{run['id']}.json").read_text())
+    assert spec["HostConfig"]["NetworkMode"] == "loam-runners"
+    assert key not in result.stdout + result.stderr + box.docker_calls()
+    assert_failed(box.run("runner-check.sh", "--runtime", "opencode", "--provider", "anthropic"), "--provider anthropic runs claude-code, not opencode")
+    assert_failed(box.run("runner-check.sh", "--provider", "anthropic", "--model", "sonnet"), "--model is for --runtime opencode or codex")
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed")
