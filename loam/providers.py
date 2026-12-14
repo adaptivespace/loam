@@ -29,9 +29,10 @@ status and its models' ids are read, its body never answered or logged; two chec
 counts against the lockouts, so a browser left logged in can't test keys for free, but not a 400, Anthropic asking for
 a key scoped to one workspace), then the fresh 6-digit code, and one write that claims the code's step, saves and
 audits. Check now and the agent page's model list ask Anthropic the same with the key a run would get; a refusal there
-makes the card Failing until a check works or another key is saved, remembered in this process only. Remove takes the
-code too. Anthropic caps spending per workspace, not per key: the page says to keep loam's key in a workspace of its own
-and to set that workspace's monthly spend limit.
+makes the card Failing until a check works, another key is saved or loam restarts, remembered in this process only (a
+key set in Infisical or .env: until a check works or loam restarts). Remove takes the code too. Anthropic caps spending
+per workspace, not per key: the page says to keep loam's key in a workspace of its own and to set that workspace's
+monthly spend limit.
 
 **An OpenRouter key is pasted here too** (#75), as OPENROUTER_API_KEY, the same way. Its runs are OpenCode's, on a
 runner network and egress proxy of their own that reach openrouter.ai only (loam.orchestrator.NETWORKS by the
@@ -173,7 +174,8 @@ def _claude(conn: sqlite3.Connection, store: secrets.SecretStore, now: datetime,
 
 
 # An API key's kind whose provider refused it at the last check, with when loam's copy then was saved: Failing until a
-# check works, or another key is saved, however (here, Settings → Secrets).
+# check works, or another key is saved, however (here, Settings → Secrets). A key set on the computer loam runs on (None
+# here when loam keeps no copy) is Failing until a check works or loam restarts: loam can't see it change there.
 _refused: dict[str, str | None] = {}
 # OpenRouter's credit as the last check said (_credit_of), with when, and when loam's copy of the key then was saved (as
 # _refused): shown only while that copy is the one it was seen on, so a key saved since (Settings → Secrets too) shows
@@ -193,8 +195,11 @@ def _credit_now(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provide
 
 
 def _keyed(conn: sqlite3.Connection, store: secrets.SecretStore, p: Provider, built: frozenset[str] | None, down: set[str]) -> dict:
+    """The card of an API key: Failing once its service refused it at a check, until a check works or loam restarts.
+    loam's copy: until another is saved too, as _refused follows it. A key set on the computer loam runs on (#81): where
+    it is stays `elsewhere`; Infisical out of reach still reads `unavailable`."""
     if found := _elsewhere(store, p, built, down):
-        return found
+        return (found | {"state": "failing"}) if found["state"] == "elsewhere" and p.kind in _refused else found
     kept = _kept(conn, store, p.credential)
     if kept is None:
         return {"state": "not_connected"}
@@ -467,7 +472,8 @@ def _key_refused(p: Provider) -> str:
 
 
 def _key_dead(p: Provider) -> str:
-    return f"{BRAND[p.kind]} doesn’t accept the key loam has any more: replace it, or check it wasn’t deleted at {CONSOLE[p.kind]}."
+    """Wherever the key is kept: its card says where it's replaced, and how."""
+    return f"{BRAND[p.kind]} doesn’t accept the key any more: replace it, or check it wasn’t deleted at {CONSOLE[p.kind]}."
 
 
 class KeyIn(BaseModel):
@@ -549,7 +555,8 @@ def _tried(p: Provider, key: str, transport: httpx.BaseTransport | None) -> dict
 
 def _key_facts(p: Provider, request: Request, conn: sqlite3.Connection) -> dict:
     """`_tried` with the key a run would get (Infisical, the environment, then loam's store): the card is Failing while the
-    service refuses it (409 provider_refused), connected again once it doesn't or another key is saved."""
+    service refuses it (409 provider_refused), as it was again once it doesn't (Connected, or Set on the computer loam
+    runs on), another key is saved or loam restarts."""
     try:
         key = request.app.state.integrations.secrets.resolve(p.credential)
     except secrets.SecretError as exc:

@@ -79,6 +79,10 @@
 
   function act(p: Provider) {
     if (p.kind === 'claude') return void openClaude();
+    if (p.state === 'failing' && p.where === 'elsewhere') { // a key set on the computer loam runs on: Check now, its result under Details
+      open[p.kind] = true;
+      return void check(p);
+    }
     flow = { kind: p.kind, replacing: p.state !== 'not_connected' };
   }
 
@@ -190,7 +194,7 @@
             <p class="meta">{meta(p)}</p>
           </div>
           <div class="acts">
-            {#if action}<button type="button" class="btn primary" aria-label="{action}: {p.label}" onclick={() => act(p)}>{action}</button>{/if}
+            {#if action}<button type="button" class="btn primary" aria-label="{action}: {p.label}" disabled={checking === p.kind} onclick={() => act(p)}>{action}</button>{/if}
             {#if detailed(p)}
               <button type="button" class="btn quiet" aria-expanded={!!open[p.kind]} aria-controls="{uid}-{p.kind}-more" aria-label="{open[p.kind] ? 'Less' : 'Details'}: {p.label}" onclick={() => (open[p.kind] = !open[p.kind])}>
                 {open[p.kind] ? 'Less' : 'Details'}

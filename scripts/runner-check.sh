@@ -1,32 +1,33 @@
 #!/usr/bin/env bash
 # One agent run end to end, exactly as the orchestrator starts it (docs/OPERATIONS.md H7, H10). First it proves the runtime's runner network
 # is shut: a container on it gets nowhere but its provider through its egress proxy (api.anthropic.com for Claude Code
-# on loam-runners, chatgpt.com for OpenCode and Codex on loam-runners-openai, openrouter.ai for OpenCode on an
-# OpenRouter key on loam-runners-openrouter), not even another provider's host (runner/egress-*.hosts), can't
-# reach the internet directly, and can't resolve outside names (so nothing leaks through DNS lookups). Then a shell in
+# on loam-runners, on your subscription or an Anthropic key, chatgpt.com for OpenCode and Codex on
+# loam-runners-openai, openrouter.ai for OpenCode on an OpenRouter key on loam-runners-openrouter), not even another
+# provider's host (runner/egress-*.hosts), can't reach the internet directly, and can't resolve outside names (so nothing leaks through DNS lookups). Then a shell in
 # the runner image itself, with the orchestrator's container options, as an agent allowed Bash has one: it reaches loam and its
 # provider and nothing else, finds no credential in its environment or files, and has python3 for skills' scripts.
 # And every attachment in loam matches its sha256 (one that doesn't is never handed to an agent), and so does every
 # skill file. Then it creates or resets the runtime's harmless check agent (runner-check, runner-check-opencode,
-# runner-check-codex or runner-check-openrouter: only the Read and Shell tools; haiku, the first model your ChatGPT
-# account offers that the runtime can run, as scripts/openai-models.sh lists them, or OpenRouter's newest Claude Haiku)
+# runner-check-codex, runner-check-anthropic or runner-check-openrouter: only the Read and Shell tools; haiku, the first
+# model your ChatGPT account offers that the runtime can run, as scripts/openai-models.sh lists them, or OpenRouter's newest Claude Haiku)
 # with a test task: a goal assigned to it with a
 # small text file holding a fresh code word. It presses Run now, starts the run with the orchestrator token, and
 # creates and starts the runner container through the socket proxy with the orchestrator's own spec (loam.orchestrator),
 # on the network of the host loam routes the run to, which must be its provider's. It
 # waits for the run to end and checks it ended ok with the code word and the agent's id as its answer: the runner
-# handed over the task with its file, the agent read it with your subscription, and its runtime called loam's `me` tool
+# handed over the task with its file, the agent read it with your subscription or key, and its runtime called loam's `me` tool
 # over /mcp, the only place that id comes from. The check agent has one skill, loam's own loam-check (none of
 # yours is imported), imported or kept as it is: the answer must end with the word only that skill holds, and the
 # run's tools must show the runtime's skill tool used it (Codex has none: it reads SKILL.md with its shell, so the word
 # is its proof). Its script must have run, with Bash and python3: the
 # answer must hold the code word's hash it prints, and that the egress proxy refused its request to example.com.
-# The test task is deleted at the end. A run costs a few tokens of your plan, or of your OpenRouter key's credit. No
+# The test task is deleted at the end. A run costs a few tokens of your plan, or of your API key's credit. No
 # token is printed.
 #
-# Usage: scripts/runner-check.sh [--runtime claude-code|codex|opencode] [--provider openrouter] [--model MODEL]
+# Usage: scripts/runner-check.sh [--runtime claude-code|codex|opencode] [--provider anthropic|openrouter] [--model MODEL]
 #   --runtime   which runtime to check (default claude-code)
-#   --provider  openrouter: OpenCode on your OpenRouter key (Settings → Agents → Providers), on its own network
+#   --provider  an API key of yours (Settings → Agents → Providers) instead of a subscription. anthropic: Claude Code on
+#               your Anthropic API key, on Claude's network; openrouter: OpenCode on your OpenRouter key, on its own network
 #   --model     OpenCode and Codex only: the model the check agent runs on, instead of the first your account offers
 #               (on OpenRouter, one of its list's ids, instead of ~anthropic/claude-haiku-latest)
 set -euo pipefail
@@ -43,7 +44,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ -n "$via" ]; then # its own network, egress proxy and provider, and its runtime
+if [ -n "$via" ]; then # its network, egress proxy and provider, and its runtime
   asked=$runtime
   key_parts "$via"
   [ -z "$asked" ] || [ "$asked" = "$runtime" ] || fail "--provider $via runs $runtime, not $asked"
@@ -55,6 +56,7 @@ case $runtime:$via in # what only this check needs: who answers, how its skill c
   claude-code:) who=Claude used="Skill(loam-check)" ;;
   opencode:) who=OpenCode used="skill(loam-check)" ;;
   codex:) who=Codex used="" ;; # no skill tool (ADR 0051)
+  claude-code:anthropic) who=Claude used="Skill(loam-check)" ;;
   opencode:openrouter) who=OpenCode used="skill(loam-check)" model=${model:-"~anthropic/claude-haiku-latest"} ;;
 esac
 # Every other provider's host, from runner/egress-*.hosts: none may be reached from this network. That each provider's runs
@@ -74,7 +76,7 @@ has_secret "$SECRET_ROOT/agents" "$ORCHESTRATOR_VAR" || fail "there's no $ORCHES
 if [ -z "$via" ] && [ "$runtime" != claude-code ]; then
   docker exec "$CONTAINER" loam openai-login --check >/dev/null || fail "loam holds no ChatGPT login; run scripts/openai-login.sh first"
 elif [ -z "$via" ]; then
-  has_secret "$SECRET_ROOT/integrations" "$CLAUDE_VAR" || fail "there's no $CLAUDE_VAR in $(where "$SECRET_ROOT/integrations"); run scripts/claude-token.sh first"
+  has_secret "$SECRET_ROOT/integrations" "$CLAUDE_VAR" || fail "there's no $CLAUDE_VAR in $(where "$SECRET_ROOT/integrations"); run scripts/claude-token.sh first (or, on an Anthropic API key: scripts/runner-check.sh --provider anthropic)"
 fi
 docker image inspect "$RUNNER_IMAGE" >/dev/null 2>&1 || fail "there's no $RUNNER_IMAGE image; run scripts/runner-setup.sh first"
 need_runtime "$runtime"

@@ -1,8 +1,9 @@
 // Settings → Agents → Providers (loam.providers, ADR 0071): what agents run on, a card each, as GET /providers answers
 // it. Each card shows one state, and every state but Connected, Set on the computer loam runs on and Can’t be checked
-// now (Infisical out of reach: try again later) has exactly one next action. Claude's token goes in on the computer loam runs on (Anthropic's terms, ADR 0062): its card shows the
-// command, never a field. An API key is pasted on its card, checked by loam with its service first: Anthropic's (#74), or
-// OpenRouter's (#75), whose card says the key's credit as the last check said, and warns when the key has no limit.
+// now (Infisical out of reach: try again later) has exactly one next action. Claude's token goes in on the computer loam
+// runs on (Anthropic's terms, ADR 0062): its card shows the command, never a field. An API key is pasted on its card,
+// checked by loam with its service first: Anthropic's (#74), or OpenRouter's (#75), whose card says the key's credit as
+// the last check said, and warns when the key has no limit.
 
 export type ProviderState = 'connected' | 'expiring' | 'expired' | 'needs_sign_in' | 'failing' | 'unreadable' | 'elsewhere' | 'unavailable' | 'not_connected';
 export type UsedBy = { id: number; name: string; shell: boolean };
@@ -47,10 +48,14 @@ export const NO_LIMIT = 'This key has no credit limit, so agents can spend witho
 /** "Codex and OpenCode", the provider's runtimes by name. */
 export const runtimeNames = (p: Provider, word = 'and') => join([...p.runtimes].sort().map((r) => RUNTIME_NAMES[r] ?? r), word);
 
+/** How a key set on the computer loam runs on is replaced: Infisical is read at each check, .env only when loam starts. */
+const THERE = 'in Infisical, then press Check now; in .env, then restart loam';
+
 /** The card's one next action, for a state that has one: what the button says. */
 export function nextAction(p: Provider): string | null {
   if (p.state === 'not_connected') return p.kind === 'claude' ? 'Set it up' : 'Connect';
-  if (p.add === 'api_key') return p.state === 'failing' ? 'Replace the key' : p.state === 'unreadable' ? 'Save it again' : null;
+  if (p.add === 'api_key' && p.state === 'failing') return p.where === 'elsewhere' ? 'Check now' : 'Replace the key'; // set on that computer: replaced there (#81)
+  if (p.add === 'api_key') return p.state === 'unreadable' ? 'Save it again' : null;
   if (p.state === 'needs_sign_in' || (p.state === 'unreadable' && p.kind === 'chatgpt')) return 'Sign in again';
   if (p.state === 'expiring' || p.state === 'expired' || p.state === 'unreadable') return 'Make a new token';
   return null;
@@ -79,7 +84,7 @@ export function notice(p: Provider, expires: string): string | null {
   if (p.state === 'unavailable') return p.message;
   if (p.state === 'expired') return `Your Claude token likely expired around ${expires}: make a new one. ${who ? `${who} can’t run` : 'No agent can run on it'} until then.`;
   if (p.state === 'expiring') return `Your Claude token expires around ${expires}. Make a new one before then${who ? `, or ${who} ${p.used_by.length === 1 ? 'stops' : 'stop'} running` : ''}.`;
-  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check: ${who ? `${who} can’t run` : 'no agent can run on it'}. Make a new key at ${KEYS[p.kind].console} and replace this one.`;
+  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check: ${who ? `${who} can’t run` : 'no agent can run on it'}. Make a new key at ${KEYS[p.kind].console} and ${p.where === 'elsewhere' ? `replace this one on the computer loam runs on: ${THERE}` : 'replace this one'}.`;
   if (p.state === 'unreadable') {
     const what = p.kind === 'chatgpt' ? ['the login', 'sign in again'] : p.add === 'api_key' ? ['the key', 'save it again'] : ['the token', 'make a new one'];
     return `loam can’t read ${what[0]}: its own key changed since it was saved. ${who ? `${who} can’t run` : 'No agent can run on it'} until you ${what[1]}.`;
@@ -106,7 +111,7 @@ export function runsOnNotice(p: Provider | undefined, who: string): string | nul
   }
   if (p.state === 'needs_sign_in') return `OpenAI ended loam’s ChatGPT login, so ${who} can’t run until you sign in again in`;
   if (p.state === 'expired') return `Your Claude token likely expired, so ${who} can’t run until you make a new one in`;
-  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check, so ${who}’s runs fail until you replace it in`;
+  if (p.state === 'failing') return `${KEYS[p.kind].brand} didn’t accept the key at the last check, so ${who}’s runs fail ${p.where === 'elsewhere' ? 'until it’s replaced on the computer loam runs on: its card says how, in' : 'until you replace it in'}`;
   if (p.state === 'unreadable') return `loam can’t read ${what}, so ${who} can’t run until it’s saved again in`;
   return null;
 }

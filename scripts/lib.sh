@@ -789,13 +789,14 @@ runtime_parts() { # runtime_parts <runtime>: sets network, egress (its proxy's c
   esac
 }
 
-key_parts() { # key_parts <provider>: as runtime_parts, for an API key's provider whose runs have a network and proxy of
-  # their own, apart from their runtime's subscription's (ADR 0071), and sets runtime to the runtime it runs. One so far:
-  # OpenCode on OpenRouter (loam.orchestrator.NETWORKS keys them all by the host)
+key_parts() { # key_parts <provider>: as runtime_parts, for an API key's provider (ADR 0071), and sets runtime to the
+  # runtime it runs: Claude Code on an Anthropic key, on Claude's own network and proxy (the same host), or OpenCode on
+  # OpenRouter, on a network and proxy of its own (loam.orchestrator.NETWORKS keys them all by the host)
   # shellcheck disable=SC2034 # set for the scripts that call it
   case $1 in
+    anthropic) runtime=claude-code network=loam-runners egress=loam-egress provider=api.anthropic.com binary=claude ;;
     openrouter) runtime=opencode network=loam-runners-openrouter egress=loam-egress-openrouter provider=openrouter.ai binary=opencode ;;
-    *) fail "'$1' is no provider with a runner network of its own; there's openrouter" ;;
+    *) fail "'$1' is no API key's provider; there's anthropic and openrouter" ;;
   esac
 }
 
