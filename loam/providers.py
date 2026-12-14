@@ -29,7 +29,8 @@ status and its models' ids are read, its body never answered or logged; two chec
 counts against the lockouts, so a browser left logged in can't test keys for free, but not a 400, Anthropic asking for
 a key scoped to one workspace), then the fresh 6-digit code, and one write that claims the code's step, saves and
 audits. Check now and the agent page's model list ask Anthropic the same with the key a run would get; a refusal there
-makes the card Failing until a check works or another key is saved, remembered in this process only. Remove takes the
+makes the card Failing until a check works or another key is saved (a key set in Infisical or .env: until a check
+works), remembered in this process only. Remove takes the
 code too. Anthropic caps spending per workspace, not per key: the page says to keep loam's key in a workspace of its own
 and to set that workspace's monthly spend limit.
 
