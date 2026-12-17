@@ -80,7 +80,8 @@ def holds(conn: sqlite3.Connection) -> bool:
 
 def _take(repo: vault.Repo, source: Path, *refs: str) -> None:
     """These refs from a bundle or a repository beside this one, every object checked. `file` is the transport a path takes,
-    off for everything else (vault.SAFE)."""
+    off for everything else (vault.SAFE). staff-engineer: fsckObjects is a second guard: the checkout after it already
+    refuses a path such as `..` or `.git`, and it costs one read of what's fetched."""
     repo.git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules", "--", str(source),
              *refs, config=("protocol.file.allow=always", "fetch.fsckObjects=true"), timeout=vault.CLONE_TIMEOUT)
 
@@ -153,16 +154,15 @@ def finish(conn: sqlite3.Connection) -> None:
     """What a restore left for loam's start, before anything else uses the base: the notes as the backup has them. The table
     is cleared once they're on disk, and the file shrinks back; each step can be done again."""
     base = _base(conn, _file(conn))
-    if not _table(conn):
+    if not holds(conn):  # also an empty table, which a failed VACUUM left
         if base and (cursor := vault.Cursor.load(base.cursor)):
-            with suppress(core.IntegrationError):  # what's wrong with it, its next sync says, and does this again
+            with suppress(core.IntegrationError):  # what's wrong with it, its next sync says, and does this again (Vault._kept)
                 repo = _repo(base.folder)
                 repo.whole()
                 if repo.back(cursor.head):
                     _sync_next(conn, base)
                     log.warning("Notes: back at the version this database is of; the one before is kept in %s", repo.place)
-        return
-    if holds(conn):
+    else:
         commit = None
         if base is None:  # no backup of loam's
             log.warning("Notes: the backup restored holds notes, but no notes base kept in loam; they're left out")
@@ -171,7 +171,8 @@ def finish(conn: sqlite3.Connection) -> None:
                 commit = _unpack(conn, base.folder)
             except (core.IntegrationError, Damaged, OSError) as exc:
                 raise RuntimeError(f"The notes in the backup restored couldn't be put back ({exc}), so loam doesn't start. None of"
-                                   " yours were removed. Once there's room on the disk, start it again; or restore another backup"
+                                   " yours were removed. Once its cause is gone (no room on the disk, or no access), start it again;"
+                                   " or restore another backup"
                                    " (docs/OPERATIONS.md §F)") from exc
         with db.write(conn):
             conn.execute(f"DELETE FROM {TABLE}")
@@ -182,6 +183,8 @@ def finish(conn: sqlite3.Connection) -> None:
                              (replace(cursor, head=commit, rules=0).dump(), base.source_id))
             if commit:
                 _sync_next(conn, base)
+    if not _table(conn):
+        return
     try:  # the table goes last: while it's there, empty, the next start still gives its room back
         conn.execute("VACUUM")
         conn.execute(f"DROP TABLE {TABLE}")
@@ -207,24 +210,42 @@ def _unpack(conn: sqlite3.Connection, folder: Path) -> str:
         bundle = _written(conn, scratch)
         fresh, commit = _fresh(bundle, scratch)  # before the base is touched: a bundle that doesn't unpack never reaches it
         repo = _repo(folder)
-        try:
-            vault.Vault._kept(repo)
-            # every object again, beside what's there: a fetch would take one that's missing or damaged here for had
-            repo.git("bundle", "unbundle", str(bundle), timeout=vault.CLONE_TIMEOUT)
-            repo.turn(commit)
-        except core.RetryableError:
-            raise
-        except core.IntegrationError:  # missing, damaged, or a git vault's clone: the new one takes its place
+        if why := _unsound(repo, bundle, commit):  # the new one takes its place
             fresh.git("reset", "-q", "--hard", commit)
             if folder.exists():
                 aside = folder.with_name(f"{folder.name}-before-restore-{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
                 folder.rename(aside)
-                log.warning("Notes: what was in %s didn't read as a notes base of loam's, and is kept as %s", repo.place, aside)
+                log.warning("Notes: %s (%s); it's kept as %s", repo.place, why, aside)
             fresh.dir.rename(folder)
         os.sync()  # the renames and the mark too, which git doesn't sync, before the database lets go of the bundle
         return commit
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _unsound(repo: vault.Repo, bundle: Path, commit: str) -> str | None:
+    """The base at `commit`, its version before kept (`Repo.turn`); or why it can't be, when it positively isn't a whole base
+    of loam's: missing, not one of loam's, its branch or a note damaged (`whole`, `settle`), or an object of its version
+    unreadable. Any other failure (no room, no access) raises: the start stops, with nothing moved."""
+    try:
+        repo.whole()
+        repo.settle()
+    except core.RetryableError:
+        raise
+    except core.ConfigError as exc:
+        return str(exc)
+    try:
+        # every object again, beside what's there: a fetch would take one that's missing or damaged here for had
+        repo.git("bundle", "unbundle", str(bundle), timeout=vault.CLONE_TIMEOUT)
+        repo.turn(commit)
+    except core.RetryableError:
+        raise
+    except core.IntegrationError:
+        # staff-engineer: fsck that can't run at all reads as damaged; then the folder is moved aside whole, nothing lost
+        if repo.ok("fsck", "--no-dangling", "--no-progress", "HEAD"):
+            raise  # a whole base: the disk or git failed, not it
+        return "an object of its version is missing or damaged"
+    return None
 
 
 # --- the restore drill --------------------------------------------------------------------------------------------------

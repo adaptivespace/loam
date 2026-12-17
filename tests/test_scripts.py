@@ -624,6 +624,20 @@ def test_a_restore_takes_the_notes_kept_in_loam_back_and_undo_brings_the_newer_o
     assert vault_git(folder, "rev-parse", "HEAD") == newer and (folder / "Today.md").read_text() == "Two.\n" and not (folder / "Gone.md").exists()
 
 
+def test_a_restore_names_the_notes_folder_it_moved_aside(starting, settings):
+    box, folder = starting, kept_in_loam(settings.db_path, {"Today.md": "One.\n"})
+    assert_ok(box.run("backup.sh"))
+    shutil.rmtree(folder / ".git")  # not a notes base any more
+    result = box.run("restore.sh", str(daily(box)), "--yes")
+    assert_ok(result)
+    [aside] = folder.parent.glob(f"{folder.name}-before-restore-*")
+    assert f"it's kept whole as {aside}" in result.stdout and (aside / "Today.md").read_text() == "One.\n"
+    aside.rename(aside.with_name(f"{folder.name}-before-restore-20260101T000000Z"))  # an earlier restore's
+    assert "kept whole" not in box.run("restore.sh", str(daily(box)), "--yes").stdout
+    assert_ok(box.run("restore.sh", "--cleanup", "--yes"))
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
 def test_a_backup_that_cant_hold_the_notes_fails_and_keeps_the_days_copy(box, settings):
     folder = kept_in_loam(settings.db_path, {"Today.md": "One.\n"})
     assert_ok(box.run("backup.sh"))

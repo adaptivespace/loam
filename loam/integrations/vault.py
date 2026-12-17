@@ -699,7 +699,12 @@ class Repo:
         for pattern, why, error in _WHY:
             if network and (m := pattern.search(stderr)):
                 return error(f"{self.host}: git {command}: {why.format(*m.groups())}")
-        return RetryableError(f"{self.host}: git {command} failed") if network else IntegrationError(f"the vault's clone: git {command} failed")
+        if network:
+            return RetryableError(f"{self.host}: git {command} failed")
+        if self.local:  # git's own last words: "No space left on device" is what someone can act on
+            said = stderr.strip().splitlines()[-1][:200] if stderr.strip() else ""
+            return IntegrationError(f"{self.place}: git {command} failed" + (f" ({said})" if said else ""))
+        return IntegrationError(f"the vault's clone: git {command} failed")
 
     def out(self, *args: str) -> str:
         return self.git(*args).stdout.decode("utf-8", "surrogateescape").strip()
@@ -1117,7 +1122,7 @@ class Repo:
         args = [a for w in words for a in ("-e", w)]
         res = self.git("grep", "-z", "-I", "-i", "-F", "-l", "--all-match", *args, at, check=False)
         if res.returncode not in (0, 1):
-            raise IntegrationError("the vault's clone: git grep failed")
+            raise IntegrationError(f"{self.place if self.local else "the vault's clone"}: git grep failed")
         return {p.removeprefix(f"{at}:") for p in res.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
 
 

@@ -202,6 +202,20 @@ def test_a_backup_without_the_notes_fails_and_replaces_nothing(settings, conn, b
         assert target.read_bytes() == before and [p.name for p in tmp_path.glob(".loam-backup-*")] == []
 
 
+def test_a_damaged_pack_that_git_bundle_copies_fails_the_backup(settings, conn, base, tmp_path):
+    """git bundle create copies a pack's bytes as they are: only unpacking the bundle, as a restore will, finds the damage."""
+    folder = folder_of(settings, base)
+    git(folder, "repack", "-q", "-a", "-d")
+    [pack] = (folder / ".git" / "objects" / "pack").glob("*.pack")
+    data = bytearray(pack.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    pack.chmod(0o644)
+    pack.write_bytes(bytes(data))
+    with pytest.raises(RuntimeError, match="the notes kept in loam can't be backed up"):
+        backups.backup(conn, str(tmp_path / "copy.db"))
+    assert not (tmp_path / "copy.db").exists()
+
+
 def test_the_nightly_backup_says_so_and_prunes_nothing(app, owner, settings, conn, base, tmp_path):
     import dataclasses
     from datetime import UTC, datetime
@@ -440,16 +454,79 @@ def test_an_offline_restore_then_an_undo(app, owner, settings, conn, base, tmp_p
         assert_synced(app, owner, c, base, folder)
         at_undo = head(folder)
         cli.restore(c, str(saved))  # --undo
-    if synced:
+    if synced:  # the sync takes it there (Vault._kept), not a needs attention
         sync(app, base)
+        assert head(folder) == newer and detail(owner, base)["health"] == "ok"
+    else:  # the start does, also when an earlier one's VACUUM failed and left the table, empty
+        with closing(sqlite3.connect(settings.db_path)) as c:
+            c.execute("CREATE TABLE notes_bundle (id INTEGER PRIMARY KEY, data BLOB NOT NULL)")
     start(settings)
     assert head(folder) == newer and kept(folder) == {newer, at_undo}
+    with closing(sqlite3.connect(settings.db_path)) as c:
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name = 'notes_bundle'").fetchone()
     with closing(db.connect(settings.db_path)) as c:
         writes_first(owner, c, base, folder)
         assert_synced(app, owner, c, base, folder)
     last = head(folder)
     start(settings)  # and a start later changes nothing
     assert head(folder) == last
+
+
+@pytest.mark.parametrize("failing", ["unbundle", "update-ref", "a pack folder loam can't write to"])
+def test_a_failure_of_the_disk_or_git_stops_the_start_and_moves_nothing(app, owner, settings, conn, base, tmp_path, monkeypatch, failing):
+    """Not a damaged base: the start stops with the folder as it was, and once the cause is gone it finishes, the newer
+    version kept."""
+    folder = folder_of(settings, base)
+    then_at = head(folder)
+    copy = backups.backup(conn, str(tmp_path / "copy.db"))
+    change(app, conn, base)
+    newer, newer_at = tree(folder), head(folder)
+    cli.restore(conn, str(copy))
+    pack = folder / ".git" / "objects" / "pack"
+    if failing in ("unbundle", "update-ref"):
+        real = vault.Repo.git
+
+        def full(self, *args, **kwargs):
+            if failing in args:
+                raise core.IntegrationError(f"{self.place}: git {args[0]} failed (No space left on device)")
+            return real(self, *args, **kwargs)
+        monkeypatch.setattr(vault.Repo, "git", full)
+    else:
+        pack.chmod(0o555)
+    with pytest.raises(RuntimeError, match="so loam doesn't start. None of yours were removed"):
+        start(settings)
+    assert (tree(folder), head(folder), kept(folder)) == (newer, newer_at, set()) and [p.name for p in folder.parent.iterdir()] == [folder.name]
+    monkeypatch.undo()
+    pack.chmod(0o755)
+    start(settings)
+    assert head(folder) == then_at and kept(folder) == {newer_at} and [p.name for p in folder.parent.iterdir()] == [folder.name]
+    assert_synced(app, owner, conn, base, folder)
+    writes_first(owner, conn, base, folder)
+
+
+def test_an_undo_after_keep_brings_back_the_version_the_restore_replaced(app, owner, settings, conn, base, tmp_path):
+    """Keep's versions and a restore's share refs/loam/kept/, each named by its commit: neither takes the other's place."""
+    folder = folder_of(settings, base)
+    copy = backups.backup(conn, str(tmp_path / "copy.db"))
+    change(app, conn, base)
+    newer, newer_at = tree(folder), head(folder)
+    saved = cli.restore(conn, str(copy))
+    start(settings)
+    writes_first(owner, conn, base, folder)
+    written = head(folder)
+    aside = git(folder, "commit-tree", f"{written}^{{tree}}", "-p", f"{written}^", "-m", "Elsewhere").strip()
+    git(folder, "update-ref", "refs/heads/main", aside)  # gone back, and not the written one's past: Keep's to settle
+    sync(app, base)
+    assert detail(owner, base)["keep"] is True
+    assert owner.post(f"/ui/api/integrations/{base}/keep").status_code == 200
+    kept_now = head(folder)
+    assert {newer_at, written} <= kept(folder)
+    cli.restore(conn, str(saved))  # --undo
+    start(settings)
+    assert (tree(folder), head(folder)) == (newer, newer_at) and {newer_at, written, kept_now} <= kept(folder)
+    assert_synced(app, owner, conn, base, folder)
+    writes_first(owner, conn, base, folder)
+    assert detail(owner, base)["keep"] is False
 
 
 def test_a_copy_of_the_folder_from_before_a_restore_put_back_by_hand_is_listed_as_it_is(app, owner, settings, conn, base, tmp_path):
