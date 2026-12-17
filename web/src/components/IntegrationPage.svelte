@@ -392,6 +392,22 @@
     }
   }
 
+  /** Notes kept in loam whose folder isn't as loam saved it (ADR 0072): every file in it kept as it is, as a new version. */
+  async function keep() {
+    if (!item) return;
+    busy = 'keep';
+    try {
+      await api.post(`/integrations/${item.id}/keep`);
+      toast('Kept as they are; syncing them now');
+      await load();
+      await integrations.load();
+    } catch (err) {
+      fail(err);
+    } finally {
+      busy = '';
+    }
+  }
+
   async function acknowledge() {
     if (!item) return;
     await integrations.acknowledge(item.id).catch(fail);
@@ -489,6 +505,10 @@
       <button class="btn" onclick={() => setEnabled(!item!.enabled)} disabled={busy === 'enable'}>{item.enabled ? 'Disable' : 'Enable'}</button>
     </SettingsHead>
     {#if item.last_error}<p class="notice danger" role="alert">{item.last_error}{#if item.attention} <button class="link" onclick={acknowledge}>Acknowledge</button>{/if}</p>{/if}
+    {#if item.keep}<div class="notice warn keep" role="region" aria-label="Keep the notes">
+      <p>The folder these notes are in isn’t as loam last saved it, so loam stopped rather than lose a note. <strong>Keep the notes as they are now</strong> saves every file in the folder as it is, as a new version: nothing is deleted, and the versions before stay in the history. Or restore a backup instead.</p>
+      <button class="btn" onclick={keep} disabled={busy === 'keep'}>Keep the notes as they are now</button>
+    </div>{/if}
     {#if item.conflicts && item.kind === 'vault'}<p class="notice warn" role="alert">{item.conflicts === 1 ? 'A conflict needs' : `${item.conflicts} conflicts need`} a look; the log below names the notes. A sync's conflict: a merge left both versions in the note between conflict markers, on GitHub too; resolve it in Obsidian and the next sync sees it. A write's conflict: the note had changed on GitHub, so loam's change wasn't applied. <button class="link" onclick={acknowledge}>Acknowledge</button></p>
     {:else if item.conflicts}<p class="notice warn" role="alert">{item.conflicts} edit{item.conflicts === 1 ? '' : 's'} weren’t applied because the event changed in your calendar first; your values are in the log below. <button class="link" onclick={acknowledge}>Acknowledge</button></p>
     {:else if item.attention && !item.last_error}<p class="notice warn" role="alert">Something needs your attention in the log below. <button class="link" onclick={acknowledge}>Acknowledge</button></p>{/if}
@@ -796,6 +816,8 @@
   .status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--ink-3); }
   .page > .notice { margin-top: calc(-1 * var(--s3)); }
   .page > .notice + .notice { margin-top: calc(-1 * var(--s5)); }
+  .keep { display: grid; gap: var(--s2); justify-items: start; }
+  .keep p { margin: 0; }
   .steps { margin: 0; padding: 0 0 0 var(--s4); display: flex; gap: var(--s5); font-size: var(--fs-sm); color: var(--ink-3); }
   .steps .done { color: var(--ink-3); text-decoration: line-through; }
   .steps .now { color: var(--accent); font-weight: 600; }

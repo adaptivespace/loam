@@ -22,6 +22,7 @@ const CALDAV = { user: 'e2e', password: 'e2e-app-password' };
 
 export type loam = {
   url: string; // http://localhost:<port>: localhost is a secure context, so __Host- cookies work over http
+  dir: string; // its data folder: the database, and a vault's folder under vaults/<id>
   feed: string; // the published calendar's server: /feed.ics, and PUT /clock (the pinClock fixture)
   caldav: { url: string; calendar: string; auth: Record<string, string> }; // for the specs to change events as a phone would
   // for the re-login tests: its authenticator's secret, its recovery codes; `code()` for a change that asks for one (totp.ts)
@@ -146,7 +147,7 @@ export async function startLoam(browser: Browser, name: string): Promise<loam> {
     } finally {
       await context.close();
     }
-    return { url, feed: feed.url, caldav: caldav.address, owner: { ...OWNER, secret, codes, code: authenticator(secret) }, storageState, stop };
+    return { url, dir, feed: feed.url, caldav: caldav.address, owner: { ...OWNER, secret, codes, code: authenticator(secret) }, storageState, stop };
   } catch (e) {
     await stop();
     throw e;

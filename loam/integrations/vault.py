@@ -619,6 +619,15 @@ class Rejected(Exception):
     """The remote refused a push as not a fast-forward."""
 
 
+# What a base kept in loam that `_kept` refuses offers you (Settings → Sources), and how loam.integrations.api knows it does.
+KEEP = "Keep the notes as they are now"
+
+
+class Keepable(ConfigError):
+    """A base kept in loam that only you get out of (`Vault.keep`, or a backup put back): its branch went back over notes
+    loam saved, or a note's copy in git and its file are both damaged."""
+
+
 class Damaged(IntegrationError):
     """A file of a base kept in loam whose text git can't read: loam.notes says so, rather than "syncing"."""
 
@@ -798,8 +807,8 @@ class Repo:
             self._remade(damaged, sha)
         left = self.unreadable(list(set(damaged.values()))) if damaged else set()
         if lost := sorted(p for p, s in damaged.items() if s in left):
-            raise ConfigError(f"git's copy of {_some(lost)}, in {self.place}, is damaged, and its file hasn't that text: loam changed"
-                              " nothing. Put the file back from a backup, then Sync now")
+            raise Keepable(f"git's copy of {_some(lost)}, in {self.place}, is damaged, and its file hasn't that text: loam changed"
+                           f" nothing. {KEEP} in Settings → Sources, or restore a backup")
         if damaged:
             mended = _some(sorted(damaged))
             log.warning("A base kept in loam: git's copy of %s was damaged; made again from its file", mended)  # a write's warning isn't kept
@@ -938,7 +947,7 @@ class Repo:
         bad = set(shas) - sizes.keys()
         for batch in self._batches(list(sizes), sizes):
             if self.git("cat-file", "--batch", stdin="".join(f"{s}\n" for s in batch).encode(), check=False).returncode:
-                bad |= {s for s in batch if not self.ok("cat-file", "blob", s)}
+                bad |= {s for s in batch if not self.ok("cat-file", "-p", s)}
         return bad
 
     def damaged(self, also: dict[str, str] | None = None) -> dict[str, str]:
@@ -1230,21 +1239,56 @@ class Vault:
     def _kept(repo: Repo, cur: Cursor | None = None) -> None:
         """A base kept in loam, settled, or a ConfigError (it needs attention) with its files left as they are: there's
         nowhere to clone it from. A timeout is a moment's, so it's tried again. Its branch behind the commit the index is
-        of (`cur`, the source's cursor) went back, and settling would take the notes saved since: refused, when it still
-        has that commit, or files the branch hasn't. An older copy put back whole (that commit unknown, nothing else in
-        the folder) is listed as it is (`pull`)."""
+        of (`cur`, the source's cursor) went back: moved on to that commit again when it's that commit's past and all
+        between reads (nothing is dropped, nothing guessed), with a warning; else, when settling would take the notes saved
+        since (that commit is still there, or files the branch hasn't), it's Keepable. An older copy put back whole (that
+        commit unknown, nothing else in the folder) is listed as it is (`pull`)."""
         try:
             repo.whole()
             for lock in ("index.lock", "HEAD.lock", f"refs/heads/{repo.branch()}.lock"):  # a dead write's; a clone is made again instead
                 (repo.dir / ".git" / lock).unlink(missing_ok=True)
-            if cur is not None and not repo.ancestor(cur.head, "HEAD") and (repo.has(cur.head) or repo.differing()):
-                raise ConfigError(f"{repo.place}, where these notes are kept, is at an older version than loam saved last ({cur.head[:7]}),"
-                                  " so the notes saved since would go. loam changed nothing: put the folder back as it was, then Sync now")
+            if cur is not None and not repo.ancestor(cur.head, "HEAD"):
+                was = repo.head()
+                between = repo.git("rev-list", "--objects", "--no-object-names", cur.head, "--not", was, check=False)
+                if repo.ancestor(was, cur.head) and between.returncode == 0 and not repo.unreadable(between.stdout.decode().split()):
+                    repo.git("update-ref", f"refs/heads/{repo.branch()}", cur.head, was)
+                    said = f"the branch of {repo.place} had gone back to {was[:7]}; loam moved it on to {cur.head[:7]}, where it was, losing nothing"
+                    log.warning("A base kept in loam: %s", said)
+                    repo.ctx.warn(said)
+                elif repo.has(cur.head) or repo.differing():
+                    raise Keepable(f"{repo.place}, where these notes are kept, is at an older version than loam saved last ({cur.head[:7]}),"
+                                   f" so settling it would take the notes saved since. loam changed nothing. {KEEP} in Settings → Sources,"
+                                   " or restore a backup")
             repo.settle()
         except (ConfigError, RetryableError):
             raise
         except (IntegrationError, OSError):
             raise ConfigError(f"loam can't settle {repo.place}, where these notes are kept. It removed none of them") from None
+
+    def keep(self, ctx: Ctx, cursor: str | None) -> str:
+        """You keep a base that `_kept` refuses (Keepable) as its folder is now: every file in it committed as it is, a
+        note whose copy in git is damaged with its file's text, on top of the branch as it is. Nothing in the folder is
+        deleted, the branch's commits stay its history, and those it went back from stay under refs/loam/kept/. Returns
+        the source's cursor: at that commit, a listing of every note due (rules 0), so the index follows the folder.
+        Refused for a base that needs nothing kept."""
+        repo, cur = Repo(ctx), Cursor.load(cursor)
+        try:
+            self._kept(repo, cur)
+        except Keepable:
+            pass
+        else:
+            raise Refused("these notes need nothing kept: they sync as they are")
+        if cur is not None and repo.has(cur.head):
+            repo.git("update-ref", f"refs/loam/kept/{cur.head}", cur.head)
+        for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD"):  # a commit, not a merge's
+            (repo.dir / ".git" / marker).unlink(missing_ok=True)
+        damaged = repo.damaged({p: s for p, s in repo.differing().items() if s})
+        if damaged:  # out of the index, so git takes each from its file again
+            repo.git("rm", "-q", "--cached", "--ignore-unmatch", "--", *damaged)
+        repo.git("add", "-A")
+        if not repo.ok("diff", "--cached", "--quiet"):
+            repo.git("commit", "-q", "-m", KEEP, author="loam (me)")
+        return Cursor(repo.head(), repo.branch(), list(ctx.config.hidden()), [], 0).dump()
 
     def _integrate(self, ctx: Ctx, repo: Repo, branch: str) -> list[str]:
         """Bring the clone up to the remote, and the remote up to what loam committed and couldn't push. loam's own

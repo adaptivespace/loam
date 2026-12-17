@@ -27,6 +27,7 @@ export type Integration = {
   next_run_at: string | null; attention: boolean; conflicts: number; item_count: number; created_at: string; modified_at: string;
   sources?: Source[];
   backfill?: { sent: number; total: number } | null; // Honcho's: your past words the backfill sends, null before it ran
+  keep?: boolean; // notes kept in loam that only you get out of (ADR 0072): its page offers to keep them as they are now
 };
 export type WayIn = 'pull' | 'push' | 'import';
 export type SignIn = 'secret' | 'held_login' | 'push_token';
