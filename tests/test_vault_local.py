@@ -4,8 +4,10 @@ whatever reaches for a network; then what's its own: it's made once, never again
 index follows its commits through a crash."""
 
 import json
+import os
 import shutil
 import stat
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -30,7 +32,7 @@ from test_vault import (  # noqa: F401
     test_a_write_through_a_symlinked_folder_is_refused, test_an_append_only_note_over_the_index_limit_still_only_grows,
     test_an_obsidian_edit_add_and_delete_arrive_as_a_delta, test_append_only_hidden_and_outside_paths_are_refused,
     test_writing_what_a_note_already_says_changes_nothing, write)
-from loam import db
+from loam import agents, db, notes
 from loam.http import ApiError
 from loam.integrations import core, store, vault
 
@@ -99,6 +101,8 @@ def remote(owner, settings, offline):
         (kept.mac / path).write_text(text)
     git(kept.mac, "add", "-A")  # its notes are its first commit's, as in a repository connected with notes in it
     git(kept.mac, "commit", "-q", "--amend", "--reset-author", "-m", "Personal as it is")
+    with closing(db.connect(settings.db_path)) as c, db.write(c):  # its first sync's commit is gone, rewritten: listed anew
+        c.execute("UPDATE integration_source SET cursor = NULL")
     return kept
 
 
@@ -401,3 +405,179 @@ def test_a_git_vaults_cursor_still_moves_only_with_a_pull(app, owner, monkeypatc
     was = cursor(conn, iid).head
     write(app, conn, iid, core.WriteOp("update", RESULTING, etag(conn, RESULTING), {"body": "Pushed.\n"}))
     assert cursor(conn, iid).head == was and other.read(RESULTING) == "Pushed.\n"
+
+
+# --- git's copy of a note damaged: made again from its file, or nothing is touched ----------------------------------------------
+
+
+def blob_file(folder: Path, path: str) -> Path:
+    sha = git(folder, "rev-parse", f"HEAD:{path}").strip()
+    found = folder / ".git" / "objects" / sha[:2] / sha[2:]
+    found.chmod(0o644)
+    return found
+
+
+def lost(found):
+    found.unlink()
+
+
+def emptied(found):  # a power cut's: the file is there, with nothing in it
+    found.write_bytes(b"")
+
+
+def corrupt(found):  # its header still reads, its text doesn't
+    data = bytearray(found.read_bytes())
+    data[-3] ^= 0xFF
+    found.write_bytes(bytes(data))
+
+
+@pytest.mark.parametrize("damage", [lost, emptied, corrupt])
+def test_a_damaged_note_whose_file_has_its_text_is_made_again_and_never_removed(app, owner, settings, conn, remote, base, damage):
+    """A folder copied back (new times on every file): git takes each file for changed and, without loam, would remove the
+    note it can't write again."""
+    folder = folder_of(settings, base)
+    damage(blob_file(folder, RESULTING))
+    later = (folder / RESULTING).stat().st_mtime + 60
+    os.utime(folder / RESULTING, (later, later))
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "warning" and remote.read(RESULTING) == NOTES[RESULTING]  # you're told: the disk may be failing
+    assert RESULTING in d["log"][0]["message"] and "made it again" in d["log"][0]["message"], d["log"][0]
+    assert git(folder, "cat-file", "blob", f"HEAD:{RESULTING}") == NOTES[RESULTING] and git(folder, "status", "--porcelain") == ""
+
+
+def test_a_corrupt_image_with_new_times_on_its_file_keeps_its_file(app, owner, settings, conn, remote, base):
+    """Only a note is read whole at each sync; any other file git would write is read whole first, so this one is found."""
+    folder, image = folder_of(settings, base), "Attachments/chart.png"
+    corrupt(blob_file(folder, image))
+    later = (folder / image).stat().st_mtime + 60
+    os.utime(folder / image, (later, later))
+    sync(app, base)
+    assert remote.read(image) == NOTES[image] and image in detail(owner, base)["log"][0]["message"]
+
+
+@pytest.mark.parametrize("damage", [lost, emptied, corrupt])
+def test_a_damaged_note_whose_file_changed_too_needs_attention_and_nothing_is_touched(app, owner, settings, conn, remote, base, damage):
+    folder = folder_of(settings, base)
+    damage(blob_file(folder, RESULTING))
+    (folder / RESULTING).write_text("Half of it.\n")
+    before, listed = files(folder.parent), sorted(items(conn))
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "needs_attention" and RESULTING in d["last_error"] and "changed nothing" in d["last_error"], d["last_error"]
+    assert files(folder.parent) == before and sorted(items(conn)) == listed
+    opened = owner.get(f"{UI}/vaults/{base}/notes/{RESULTING}")
+    assert opened.status_code == 503 and opened.json()["error"]["code"] == "damaged", opened.text
+
+
+@pytest.mark.parametrize("damage", [lost, emptied, corrupt])
+def test_one_damaged_note_is_named_and_blocks_no_other(app, owner, settings, conn, remote, base, damage):
+    """Its file as it was (git's times on it unchanged): git takes it for whole."""
+    folder = folder_of(settings, base)
+    damage(blob_file(folder, RESULTING))
+    checks = owner.post(f"{INT}/{base}/test").json()["checks"]
+    assert not all(c["ok"] for c in checks) and any(RESULTING in c["message"] for c in checks), checks
+    opened = owner.get(f"{UI}/vaults/{base}/notes/{RESULTING}")
+    assert opened.status_code == 503 and opened.json()["error"]["code"] == "damaged" and "damaged" in opened.json()["error"]["message"], opened.text
+    other = "People/Ana Novak.md"
+    renamed = owner.patch(f"{UI}/vaults/{base}/notes/{other}", json={"rename": "People/Ana.md"})
+    assert renamed.status_code == 200, renamed.text
+    assert "[[People/Ana|Ana]]" in owner.get(f"{UI}/vaults/{base}/notes/{RESULTING}").json()["body"]  # made again, its link rewritten
+    assert owner.post(f"{INT}/{base}/test").json()["ok"]
+    assert cursor(conn, base).head == head(folder) and "People/Ana.md" in items(conn)
+
+
+# --- its branch gone back ------------------------------------------------------------------------------------------------------
+
+
+def test_a_branch_that_went_back_needs_attention_and_no_note_goes(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    git(folder, "gc", "-q")  # the branch packed: losing its own file leaves it where it was then
+    for n in range(5):
+        write(app, conn, base, core.WriteOp("create", fields={"path": f"Saved {n}.md", "body": f"Saved {n}.\n"}))
+    (folder / ".git" / "refs" / "heads" / "main").unlink()
+    before, listed = files(folder.parent), sorted(items(conn))
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "needs_attention" and "older" in d["last_error"], d["last_error"]
+    with pytest.raises(ApiError) as failed:
+        write(app, conn, base, core.WriteOp("create", fields={"path": "New.md", "body": "x"}))
+    assert failed.value.status == 502 and "older" in failed.value.message
+    assert files(folder.parent) == before and sorted(items(conn)) == listed and "Saved 4.md" in listed
+
+
+def test_a_branch_that_went_back_with_its_later_commits_lost_and_their_files_there_needs_attention(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    was = head(folder)
+    for n in range(2):
+        write(app, conn, base, core.WriteOp("create", fields={"path": f"Saved {n}.md", "body": f"Saved {n}.\n"}))
+    git(folder, "update-ref", "refs/heads/main", was)  # the branch back, and the commits after it gone
+    git(folder, "reflog", "expire", "--expire=now", "--all")
+    git(folder, "gc", "-q", "--prune=now")
+    assert subprocess.run([REAL_GIT, "cat-file", "-e", cursor(conn, base).head], cwd=folder, capture_output=True).returncode != 0
+    before = files(folder.parent)
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "needs_attention" and "older" in d["last_error"], d["last_error"]
+    assert files(folder.parent) == before and (folder / "Saved 1.md").read_text() == "Saved 1.\n"
+
+
+def test_an_older_copy_put_back_whole_is_listed_as_it_is(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    shutil.copytree(folder, folder.parent / "older", symlinks=True)
+    write(app, conn, base, core.WriteOp("create", fields={"path": "Newer.md", "body": "Newer.\n"}))
+    shutil.rmtree(folder)
+    (folder.parent / "older").rename(folder)
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "warning" and "older copy" in d["log"][0]["message"] and "Newer.md" not in items(conn) and RESULTING in items(conn)
+    write(app, conn, base, core.WriteOp("create", fields={"path": "After.md", "body": "After.\n"}))
+    assert cursor(conn, base).head == head(folder)
+
+
+# --- a save that waited behind a sync -----------------------------------------------------------------------------------------
+
+
+def test_a_save_that_waited_for_the_sync_that_unhid_its_folder_is_indexed(app, owner, settings, conn, remote, base):
+    def hide(paths):
+        row = store.get_integration(conn, base)
+        with db.write(conn):
+            conn.execute("UPDATE integration SET config_json = ? WHERE id = ?", (json.dumps(json.loads(row["config_json"]) | {"hidden_paths": paths}), base))
+        sync(app, base)
+
+    hide([*HIDDEN, "People/"])
+    acc = notes.access_for(conn, agents.OWNER_ID, base, "write")  # the save's, read before it waits for the vault's lock
+    hide(HIDDEN)
+    notes.land_locked(app.state.integrations, conn, acc, core.WriteOp("create", fields={"path": "People/New.md", "body": "New.\n"}), agents.OWNER_ID)
+    assert "People/New.md" in items(conn)
+    sync(app, base)
+    assert "People/New.md" in items(conn)
+
+
+# --- what keeps it to itself -----------------------------------------------------------------------------------------------------
+
+
+def test_a_damaged_one_inside_another_repository_never_reaches_that_one(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    outer = folder.parent  # a checkout loam's data is in: its git must never take the base's folder for its own
+    git(outer, "init", "-q", "-b", "main")
+    (outer / "tracked.txt").write_text("Kept.\n")
+    git(outer, "add", "tracked.txt")
+    git(outer, "commit", "-q", "-m", "outer")
+    (outer / "tracked.txt").write_text("Changed, not committed.\n")
+    bad_head(folder)
+    with db.write(conn):  # no cursor to compare its branch with either
+        conn.execute("UPDATE integration_source SET cursor = NULL")
+    before = files(folder)
+    sync(app, base)
+    assert detail(owner, base)["health"] == "needs_attention"
+    assert (outer / "tracked.txt").read_text() == "Changed, not committed.\n" and files(folder) == before
+
+
+def test_a_write_while_a_listing_of_every_note_is_due_leaves_it_due(app, owner, settings, conn, remote, base):
+    with db.write(conn):
+        conn.execute("UPDATE integration_source SET cursor = ?", (json.dumps(json.loads(store.list_sources(conn, base)[0]["cursor"]) | {"rules": 0}),))
+    write(app, conn, base, core.WriteOp("create", fields={"path": "New.md", "body": "New.\n"}))
+    assert cursor(conn, base).rules == 0
+    sync(app, base)
+    assert cursor(conn, base).rules == vault.RULES and cursor(conn, base).head == head(folder_of(settings, base))
