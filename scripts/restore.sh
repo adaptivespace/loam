@@ -99,7 +99,7 @@ if [ "$mode" = cleanup ]; then
   [ -z "$copies" ] || printf 'These copies of earlier data will be deleted:\n%s\n' "$copies"
   if [ -n "$folders" ]; then
     echo "These notes folders will be deleted. Each is the notes folder as it was when a restore replaced it, and may hold notes newer than the backup restored. To look inside one first, answer no and copy it out of loam with the command after it:"
-    while IFS= read -r f; do printf '%s   (docker cp %s:%s .)\n' "$f" "$CONTAINER" "$f"; done <<<"$folders"
+    while IFS= read -r f; do printf '%s   (docker cp %q .)\n' "$f" "$CONTAINER:$f"; done <<<"$folders" # %q: pasted, a name runs nothing
   fi
   [ -z "$unused" ] || printf 'These attachment files, which no data refers to any more, will be deleted from /data/attachments:\n%s\n' "$unused"
   confirm "Delete them?"

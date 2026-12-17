@@ -636,10 +636,14 @@ def test_a_restore_names_the_notes_folder_it_moved_aside(starting, settings):
     assert "kept whole" not in box.run("restore.sh", str(daily(box)), "--yes").stdout
     odd = folder.parent / f"{folder.name}-before-restore-20260102T000000Z\nmade by hand"  # a newline in its name
     odd.mkdir()
+    hostile = folder.parent / f"{folder.name}-before-restore-a b;$(touch X)"
+    hostile.mkdir()
     cleanup = box.run("restore.sh", "--cleanup", "--yes")
     assert_ok(cleanup)
     assert "may hold notes newer than the backup restored" in cleanup.stdout and f"(docker cp loam:{earlier} .)" in cleanup.stdout
-    assert "Deleted 2 notes folders set aside by a restore." in cleanup.stdout
+    quoted = subprocess.run(["bash", "-c", 'printf %q "$1"', "-", f"loam:{hostile}"], capture_output=True, text=True, check=True).stdout
+    assert f"(docker cp {quoted} .)" in cleanup.stdout and "\\$\\(touch\\ X\\)" in quoted  # pasted, it runs nothing
+    assert "Deleted 3 notes folders set aside by a restore." in cleanup.stdout
     assert [p.name for p in folder.parent.iterdir()] == [folder.name]
 
 
