@@ -993,8 +993,7 @@ class Vault:
     secret_fields = ("token",)
     # What loam does with its notes, changed without a code; where it pushes them with the token (url, branch: gh-pages
     # would publish the vault) needs one (ADR 0061), and so does its level, either way (store.level_changed, ADR 0066)
-    # `local` never changes (`reconfigured`), and names no destination either.
-    everyday_config = ("local", "hidden_paths", "append_only_paths", "level", "owner_emails", "obsidian_vault", "lint_paths", "index_paths",
+    everyday_config = ("hidden_paths", "append_only_paths", "level", "owner_emails", "obsidian_vault", "lint_paths", "index_paths",
                        "generated_index_paths", "index_section", "index_row", "summary_paths")
     workdir = "vaults"  # its clone is under /data/vaults/<integration id> (core.workdir)
     interval_s = 300  # synced every 5 minutes, so a note changed in your editor reaches loam soon

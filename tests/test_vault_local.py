@@ -25,7 +25,7 @@ from test_notes import (  # noqa: F401  (run here on a base kept in loam: `remot
     test_the_index_filters_by_folder_words_type_tag_and_since,
     test_the_palette_finds_notes_by_title_path_and_first_lines_in_the_vaults_one_may_read, test_your_hidden_notes_never_become_items)
 from test_vault import (  # noqa: F401
-    RESULTING, connect, data, etag, items, test_a_file_is_added_only_for_you_only_as_bytes_and_never_over_one_there,
+    RESULTING, connect, etag, items, test_a_file_is_added_only_for_you_only_as_bytes_and_never_over_one_there,
     test_a_write_is_one_commit_on_the_remote_by_loam_and_only_with_the_blob_it_replaces,
     test_a_write_through_a_symlinked_folder_is_refused, test_an_append_only_note_over_the_index_limit_still_only_grows,
     test_an_obsidian_edit_add_and_delete_arrive_as_a_delta, test_append_only_hidden_and_outside_paths_are_refused,
@@ -322,6 +322,21 @@ def test_each_write_records_its_commit_and_the_next_pull_changes_nothing(app, ow
         conn.execute("UPDATE integration_source SET cursor = ?", (json.dumps(json.loads(at) | {"rules": 0}),))
     sync(app, base)
     assert {k: (r["etag"], r["data_json"]) for k, r in items(conn).items()} == was and store.list_sources(conn, base)[0]["cursor"] == at
+
+
+def test_the_editors_writes_record_their_commits_too(owner, settings, conn, offline):
+    """As the page writes (loam.notes.land_locked): a note made, changed, renamed and deleted, and an image."""
+    iid = add(owner).json()["id"]
+    folder, notes = folder_of(settings, iid), f"{UI}/vaults/{iid}/notes"
+    made = put(owner, iid, "A.md", "One.\n")
+    for act in (lambda: put(owner, iid, "A.md", "Two.\n", made.json()["etag"]),
+                lambda: owner.patch(f"{notes}/A.md", json={"rename": "B.md"}),
+                lambda: owner.post(f"{UI}/vaults/{iid}/files", files={"file": ("x.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 8, "image/png")}),
+                lambda: owner.delete(f"{notes}/B.md")):
+        assert cursor(conn, iid).head == head(folder)
+        before = head(folder)
+        assert act().status_code in (200, 201, 204) and head(folder) != before
+    assert cursor(conn, iid).head == head(folder)
 
 
 def test_a_crash_between_the_commit_and_the_database_is_repaired_by_the_next_pull(app, monkeypatch, settings, conn, remote, base):

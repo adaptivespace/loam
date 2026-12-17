@@ -125,6 +125,11 @@ def get_integrations(conn: Conn, request: Request) -> dict:
     return {"integrations": items, "attention": sum(1 for i in items if i["attention"])}
 
 
+def _kept_in_loam(row: sqlite3.Row) -> bool:
+    """The notes base kept in loam (ADR 0072): a vault with no git host, its folder the only copy of its notes."""
+    return row["kind"] == vault.Vault.name and bool(store._loads(row["config_json"], {}).get("local"))
+
+
 @owner_router.post("/integrations", status_code=201)
 def post_integration(conn: Conn, request: Request, session: auth.Session, body: IntegrationCreate) -> dict:
     if core.is_channel(core.KINDS.get(body.kind)):
@@ -138,7 +143,7 @@ def post_integration(conn: Conn, request: Request, session: auth.Session, body: 
     def create() -> sqlite3.Row:
         row = store.create_integration(conn, kind=body.kind, name=body.name, permission=body.permission, default_tags=body.default_tags,
                                        config=body.config, secret_refs=body.secret_refs, interval_s=interval)
-        if not store._loads(row["config_json"], {}).get("local"):
+        if not _kept_in_loam(row):
             return row
         # notes kept in loam (ADR 0072): no login to test and nothing to discover, so it's switched on at once
         store.upsert_sources(conn, row["id"], vault.Vault().discover(engine.make_ctx(_env(request), row, [])))
@@ -377,7 +382,7 @@ def delete_integration(conn: Conn, request: Request, session: auth.Session, inte
     kind = store.kind_of(integration)
     if core.is_local(kind):
         raise Invalid(f"The {integration['kind']} can't be deleted: it holds the only copy of your documents and highlights")
-    local = bool(store._loads(integration["config_json"], {}).get("local"))
+    local = _kept_in_loam(integration)
     if local and (body is None or body.name.strip() != integration["name"]):
         raise Invalid("These notes are kept only in loam: type the base's name to delete them")
     folder = core.workdir(_env(request).settings.db_path, kind, integration_id)
