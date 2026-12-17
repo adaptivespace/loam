@@ -82,6 +82,13 @@ def change(app, conn, iid) -> None:
     write(app, conn, iid, core.WriteOp("create", fields={"path": "Since.md", "body": "Since.\n"}))
 
 
+def writes_first(owner, conn, iid, folder) -> None:
+    """A write before any sync is taken, and moves the cursor with it."""
+    name = f"First {head(folder)[:7]}.md"
+    assert put(owner, iid, name, "Before any sync.\n").status_code == 201
+    assert cursor(conn, iid).head == head(folder) and name in on_disk(folder)
+
+
 def assert_synced(app, owner, conn, iid, folder) -> None:
     """The next pull finds nothing to change, and the index is the repository's."""
     sync(app, iid)
@@ -121,17 +128,14 @@ def test_a_restore_takes_the_notes_back_and_the_undo_brings_the_newer_ones(app, 
     start(settings)
     assert (tree(folder), head(folder)) == (then, then_at) and kept(folder) == {newer_at}
     assert on_disk(folder)["Today.md"] == b"Two.\n" and "Since.md" not in on_disk(folder)
-    assert put(owner, base, "First thing.md", "Before any sync.\n").status_code == 201
-    git(folder, "reset", "-q", "--hard", then_at)
-    with db.write(conn):
-        conn.execute("DELETE FROM item WHERE remote_key = 'First thing.md'")
-        conn.execute("UPDATE integration_source SET cursor = replace(cursor, ?, ?)", (cursor(conn, base).head, then_at))
+    writes_first(owner, conn, base, folder)
     assert_synced(app, owner, conn, base, folder)
     write(app, conn, base, core.WriteOp("create", fields={"path": "Between.md", "body": "x\n"}))
     between = head(folder)
     cli.restore(conn, str(saved))  # --undo
     start(settings)
     assert (tree(folder), head(folder)) == (newer, newer_at) and kept(folder) == {newer_at, between}
+    writes_first(owner, conn, base, folder)
     assert_synced(app, owner, conn, base, folder)
 
 
@@ -430,16 +434,20 @@ def test_an_offline_restore_then_an_undo(app, owner, settings, conn, base, tmp_p
     start(settings)
     assert head(folder) == then and kept(folder) == {newer}
     with closing(db.connect(settings.db_path)) as c:
+        writes_first(owner, c, base, folder)
         assert_synced(app, owner, c, base, folder)
+        at_undo = head(folder)
         cli.restore(c, str(saved))  # --undo
     if synced:
         sync(app, base)
     start(settings)
-    assert head(folder) == newer and kept(folder) == {newer, then}
+    assert head(folder) == newer and kept(folder) == {newer, at_undo}
     with closing(db.connect(settings.db_path)) as c:
+        writes_first(owner, c, base, folder)
         assert_synced(app, owner, c, base, folder)
+    last = head(folder)
     start(settings)  # and a start later changes nothing
-    assert head(folder) == newer
+    assert head(folder) == last
 
 
 def test_a_start_after_a_restore_never_takes_a_sync_in_between_for_an_undo(app, owner, settings, conn, base, tmp_path):
