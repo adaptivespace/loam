@@ -65,8 +65,9 @@ def _file(conn: sqlite3.Connection) -> Path:
 
 
 def _repo(folder: Path) -> vault.Repo:
-    """Git on a base, under the vaults' own rules (a local one's: no secret, no network)."""
-    return vault.Repo(SimpleNamespace(config=vault.VaultConfig(local=True), workdir=folder))
+    """Git on a base, under the vaults' own rules (a local one's: no secret, no network); what it warns of is logged."""
+    return vault.Repo(SimpleNamespace(config=vault.VaultConfig(local=True), workdir=folder,
+                                      warn=lambda text: log.warning("The notes kept in loam: %s", text)))  # a source's warning
 
 
 def _table(conn: sqlite3.Connection) -> bool:

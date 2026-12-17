@@ -656,7 +656,7 @@
           {#each item.sources as s (s.id)}
             {#if s.status?.head}
               <dl class="vault">
-                <dt>{local ? 'Latest version' : 'Branch'}</dt><dd>{#if !local}{s.status.branch} · {/if}<span class="mono">{s.status.head.slice(0, 7)}</span> · {item.item_count} note{item.item_count === 1 ? '' : 's'}</dd>
+                <dt>{local ? 'Latest version' : 'Branch'}</dt><dd>{#if !local}{`${s.status.branch} · `}{/if}<span class="mono">{s.status.head.slice(0, 7)}</span> · {item.item_count} note{item.item_count === 1 ? '' : 's'}</dd>
                 <dt>Hidden from agents</dt><dd>{vaultOf(item).hidden_paths.join(' · ') || 'nothing besides .obsidian, .git and the agent folders'}</dd>
                 <dt>Append-only</dt><dd>{vaultOf(item).append_only_paths.join(' · ') || 'none'}</dd>
                 <dt>Lints agents’ notes in</dt><dd>{vaultOf(item).lint_paths.join(' · ') || 'nothing'}</dd>

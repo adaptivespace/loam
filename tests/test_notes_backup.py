@@ -231,9 +231,10 @@ def test_a_base_not_made_yet_and_a_git_vault_are_no_part_of_it(app, owner, setti
 # --- what's there already -------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("damage", ["a missing blob", "a corrupt blob", "a missing older blob", "an empty branch", "no .git", "a git vault's clone"])
+@pytest.mark.parametrize("damage", ["a missing blob", "a corrupt blob", "a missing older blob", "a missing blob, its file changed", "an empty branch", "no .git", "a git vault's clone"])
 def test_a_damaged_base_is_moved_aside_whole_and_the_backups_takes_its_place(app, owner, settings, conn, base, tmp_path, damage):
-    """A restore is the way out of a damaged base: it isn't stopped by one, and deletes none of it."""
+    """A restore is the way out of a damaged base: it isn't stopped by one, and deletes none of it. git's copy of a note
+    whose file has its text is made again from it (ADR 0072), and the base stays where it is."""
     folder = folder_of(settings, base)
     then = tree(folder)
     copy = backups.backup(conn, str(tmp_path / "copy.db"))
@@ -241,8 +242,10 @@ def test_a_damaged_base_is_moved_aside_whole_and_the_backups_takes_its_place(app
     name = "Since.md" if damage != "a missing older blob" else "Attachments/a.png"  # only the version being left has Since.md
     blob = git(folder, "rev-parse", f"HEAD:{name}").strip()
     lost = folder / ".git" / "objects" / blob[:2] / blob[2:]
-    if damage in ("a missing blob", "a missing older blob"):
+    if damage in ("a missing blob", "a missing older blob", "a missing blob, its file changed"):
         lost.unlink()
+        if damage.endswith("changed"):
+            (folder / name).write_text("Edited where git can't see it.\n")
     elif damage == "a corrupt blob":
         lost.chmod(0o644)
         lost.write_bytes(b"x" * 20)
@@ -253,16 +256,15 @@ def test_a_damaged_base_is_moved_aside_whole_and_the_backups_takes_its_place(app
     else:
         (folder / ".git" / vault.ONLY_COPY).unlink()
     before = files(folder)
-    sync(app, base)  # which may say it needs attention, and stop its syncs
     cli.restore(conn, str(copy))
-    with db.write(conn):
+    with db.write(conn):  # as a sync may have recorded it, which stops its syncs
         conn.execute("UPDATE integration SET health = 'needs_attention', last_error = 'damaged'")
     start(settings)
     assert detail(owner, base)["health"] == "ok"
     assert tree(folder) == then and on_disk(folder)["Attachments/a.png"] == PNG
     git(folder, "fsck", "--full")  # raises on any object missing or damaged
     aside = [p for p in folder.parent.iterdir() if p != folder]
-    if damage == "a missing older blob":  # the backup has it: the repository is whole again, the newer version kept in it
+    if damage in ("a missing blob", "a corrupt blob", "a missing older blob"):  # made again from its file, or the backup has it
         assert aside == [] and git(folder, "show", f"{kept(folder).pop()}:Since.md") == "Since.\n"
         return
     assert len(aside) == 1 and aside[0].name.startswith(f"{base}-before-restore-")
@@ -448,6 +450,24 @@ def test_an_offline_restore_then_an_undo(app, owner, settings, conn, base, tmp_p
     last = head(folder)
     start(settings)  # and a start later changes nothing
     assert head(folder) == last
+
+
+def test_a_copy_of_the_folder_from_before_a_restore_put_back_by_hand_is_listed_as_it_is(app, owner, settings, conn, base, tmp_path):
+    """Not the way back (that's --undo), and no version goes: what's in it is indexed, with a warning (ADR 0072)."""
+    folder = folder_of(settings, base)
+    copy = backups.backup(conn, str(tmp_path / "copy.db"))
+    change(app, conn, base)
+    shutil.copytree(folder, tmp_path / "by hand", symlinks=True)
+    cli.restore(conn, str(copy))
+    start(settings)
+    write(app, conn, base, core.WriteOp("create", fields={"path": "After.md", "body": "After.\n"}))
+    shutil.rmtree(folder)
+    (tmp_path / "by hand").rename(folder)
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "warning" and "older copy" in d["log"][0]["message"], d
+    assert "Since.md" in items(conn) and "After.md" not in items(conn) and cursor(conn, base).head == head(folder)
+    writes_first(owner, conn, base, folder)
 
 
 def test_a_start_after_a_restore_never_takes_a_sync_in_between_for_an_undo(app, owner, settings, conn, base, tmp_path):

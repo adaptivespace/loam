@@ -288,6 +288,8 @@ def reading():
     """A read from the clone while a sync re-clones it or moves it on can fail: that's a moment's `503`, not a crash."""
     try:
         yield
+    except vault.Damaged as exc:  # a base kept in loam's, until a sync makes it again: not a moment's
+        raise ApiError(503, "damaged", str(exc)) from None
     except core.IntegrationError:
         log.exception("Vault read failed")  # logged: a bug must not pass for a sync
         raise ApiError(503, "vault_busy", "The vault is syncing; try again in a moment") from None
@@ -564,6 +566,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
     writer = engine.writer_for(env, conn, acc.id, acc.source["id"])
     if writer is None:
         raise ApiError(403, "read_only", "loam only reads this vault (Settings → Sources)")
+    acc = replace(acc, config=writer.ctx.config)  # as the vault is now: a sync it waited for may have changed its hidden paths
     try:
         written = writer(op)
     except core.Conflict as exc:
