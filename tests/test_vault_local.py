@@ -8,11 +8,14 @@ import os
 import shutil
 import stat
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from conftest import BASE
 from fake_vault import APPEND_ONLY, HIDDEN, NOTES, REAL_GIT, VaultRemote, git
 from test_integrations import INT, detail, drive, sync
 from test_notes import (  # noqa: F401  (run here on a base kept in loam: `remote` and `base` below are this file's)
@@ -34,7 +37,7 @@ from test_vault import (  # noqa: F401
     test_writing_what_a_note_already_says_changes_nothing, write)
 from loam import agents, db, notes
 from loam.http import ApiError
-from loam.integrations import core, store, vault
+from loam.integrations import core, engine, store, vault
 
 UI = "/ui/api"
 NAME = "Notes"
@@ -122,6 +125,10 @@ def head(folder: Path) -> str:
 
 def files(folder: Path) -> dict[str, bytes]:
     return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def worktree(folder: Path) -> dict[str, bytes]:
+    return {k: v for k, v in files(folder).items() if not k.startswith(".git/")}
 
 
 def put(owner, iid, path, body, etag=None):
@@ -472,7 +479,7 @@ def test_a_corrupt_image_with_new_times_on_its_file_keeps_its_file(app, owner, s
 
 
 @pytest.mark.parametrize("damage", [lost, emptied, corrupt])
-def test_a_damaged_note_whose_file_changed_too_needs_attention_and_nothing_is_touched(app, owner, settings, conn, remote, base, damage):
+def test_a_damaged_note_whose_file_changed_too_needs_attention_and_nothing_is_touched_until_you_keep_it(app, owner, settings, conn, remote, base, damage):
     folder = folder_of(settings, base)
     damage(blob_file(folder, RESULTING))
     (folder / RESULTING).write_text("Half of it.\n")
@@ -483,6 +490,8 @@ def test_a_damaged_note_whose_file_changed_too_needs_attention_and_nothing_is_to
     assert files(folder.parent) == before and sorted(items(conn)) == listed
     opened = owner.get(f"{UI}/vaults/{base}/notes/{RESULTING}")
     assert opened.status_code == 503 and opened.json()["error"]["code"] == "damaged", opened.text
+    kept(owner, app, conn, base, folder, worktree(folder))
+    assert owner.get(f"{UI}/vaults/{base}/notes/{RESULTING}").json()["body"] == "Half of it.\n"
 
 
 @pytest.mark.parametrize("damage", [lost, emptied, corrupt])
@@ -505,23 +514,99 @@ def test_one_damaged_note_is_named_and_blocks_no_other(app, owner, settings, con
 # --- its branch gone back ------------------------------------------------------------------------------------------------------
 
 
-def test_a_branch_that_went_back_needs_attention_and_no_note_goes(app, owner, settings, conn, remote, base):
-    folder = folder_of(settings, base)
-    git(folder, "gc", "-q")  # the branch packed: losing its own file leaves it where it was then
+def saved_then_branch_lost(app, conn, folder, base) -> dict[str, bytes]:
+    """The branch packed, five notes saved, then the branch's own file lost: it falls back to the packed one, from before them."""
+    git(folder, "gc", "-q")
     for n in range(5):
         write(app, conn, base, core.WriteOp("create", fields={"path": f"Saved {n}.md", "body": f"Saved {n}.\n"}))
     (folder / ".git" / "refs" / "heads" / "main").unlink()
+    return worktree(folder)
+
+
+def kept(owner, app, conn, base, folder, before: dict[str, bytes]) -> None:  # `before`: its worktree
+    """Kept as it is from the page's offer: every file stays, and it syncs and takes writes again."""
+    assert detail(owner, base)["keep"] is True
+    done = owner.post(f"{INT}/{base}/keep")
+    assert done.status_code == 200, done.text
+    drive(app, app.state.scheduler.wait_idle())
+    d = detail(owner, base)
+    assert d["health"] == "ok" and d["keep"] is False, d["last_error"]
+    assert worktree(folder) == before
+    assert git(folder, "status", "--porcelain") == "" and cursor(conn, base).head == head(folder)
+    write(app, conn, base, core.WriteOp("create", fields={"path": "After.md", "body": "After.\n"}))
+    assert "After.md" in items(conn) and cursor(conn, base).head == head(folder)
+
+
+def test_a_branch_that_went_back_over_saved_notes_is_moved_on_again_when_nothing_is_lost(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    before = saved_then_branch_lost(app, conn, folder, base)
+    at = cursor(conn, base).head
+    sync(app, base)
+    d = detail(owner, base)
+    assert d["health"] == "warning" and "moved it on" in d["log"][0]["message"] and not d["keep"], d["log"][0]
+    assert head(folder) == at and worktree(folder) == before
+    assert {f"Saved {n}.md" for n in range(5)} <= set(items(conn))
+    write(app, conn, base, core.WriteOp("create", fields={"path": "After.md", "body": "After.\n"}))
+    assert git(folder, "rev-parse", "HEAD~1").strip() == at
+
+
+def test_a_branch_that_went_back_and_went_on_elsewhere_needs_attention_until_you_keep_it(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    saved_then_branch_lost(app, conn, folder, base)
+    (folder / "Elsewhere.md").write_text("Made on the old branch.\n")  # someone's commit there: the saved ones aren't its past now
+    remote.commit("elsewhere")
     before, listed = files(folder.parent), sorted(items(conn))
     sync(app, base)
     d = detail(owner, base)
-    assert d["health"] == "needs_attention" and "older" in d["last_error"], d["last_error"]
+    assert d["health"] == "needs_attention" and "older" in d["last_error"] and "Keep the notes as they are now" in d["last_error"], d["last_error"]
     with pytest.raises(ApiError) as failed:
         write(app, conn, base, core.WriteOp("create", fields={"path": "New.md", "body": "x"}))
     assert failed.value.status == 502 and "older" in failed.value.message
     assert files(folder.parent) == before and sorted(items(conn)) == listed and "Saved 4.md" in listed
+    was = cursor(conn, base).head
+    kept(owner, app, conn, base, folder, worktree(folder))
+    assert {f"Saved {n}.md" for n in range(5)} | {"Elsewhere.md"} <= set(items(conn))
+    assert git(folder, "rev-parse", f"refs/loam/kept/{was}").strip() == was  # what it went back from stays in its history
 
 
-def test_a_branch_that_went_back_with_its_later_commits_lost_and_their_files_there_needs_attention(app, owner, settings, conn, remote, base):
+def test_a_branch_that_went_back_with_a_saved_note_damaged_needs_attention_until_you_keep_it(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    saved_then_branch_lost(app, conn, folder, base)
+    sha = subprocess.run([REAL_GIT, "rev-parse", f"{cursor(conn, base).head}:Saved 2.md"], cwd=folder, capture_output=True, text=True).stdout.strip()
+    (folder / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    (folder / "Saved 2.md").write_text("Saved 2, and more.\n")
+    before = worktree(folder)
+    sync(app, base)
+    assert detail(owner, base)["health"] == "needs_attention"
+    kept(owner, app, conn, base, folder, before)
+    assert remote.read("Saved 2.md") == "Saved 2, and more.\n"
+
+
+def test_keeping_a_note_whose_copy_in_git_is_gone_and_file_unchanged_commits_its_text(app, owner, settings, conn, remote, base):
+    """Its file as it was: git takes the index's entry for it as it is, and would commit the copy that's gone."""
+    folder = folder_of(settings, base)
+    saved_then_branch_lost(app, conn, folder, base)
+    sha = subprocess.run([REAL_GIT, "rev-parse", f"{cursor(conn, base).head}:Saved 2.md"], cwd=folder, capture_output=True, text=True).stdout.strip()
+    (folder / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    sync(app, base)
+    assert detail(owner, base)["health"] == "needs_attention"
+    vault.Vault().keep(engine.make_ctx(app.state.integrations, store.get_integration(conn, base), []), store.list_sources(conn, base)[0]["cursor"])
+    assert git(folder, "cat-file", "blob", "HEAD:Saved 2.md") == "Saved 2.\n"  # before any sync could make it again
+
+
+def test_three_keeps_at_once_keep_once(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    saved_then_branch_lost(app, conn, folder, base)
+    (folder / "Elsewhere.md").write_text("Made on the old branch.\n")
+    remote.commit("elsewhere")
+    sync(app, base)
+    with ThreadPoolExecutor(3) as pool:
+        answers = sorted(pool.map(lambda _: owner.post(f"{INT}/{base}/keep").status_code, range(3)))
+    drive(app, app.state.scheduler.wait_idle())
+    assert answers == [200, 422, 422] and detail(owner, base)["health"] == "ok"
+
+
+def test_a_branch_that_went_back_with_its_later_commits_lost_and_their_files_there_needs_attention_until_you_keep_it(app, owner, settings, conn, remote, base):
     folder = folder_of(settings, base)
     was = head(folder)
     for n in range(2):
@@ -535,6 +620,8 @@ def test_a_branch_that_went_back_with_its_later_commits_lost_and_their_files_the
     d = detail(owner, base)
     assert d["health"] == "needs_attention" and "older" in d["last_error"], d["last_error"]
     assert files(folder.parent) == before and (folder / "Saved 1.md").read_text() == "Saved 1.\n"
+    kept(owner, app, conn, base, folder, worktree(folder))
+    assert {"Saved 0.md", "Saved 1.md"} <= set(items(conn))
 
 
 def test_an_older_copy_put_back_whole_is_listed_as_it_is(app, owner, settings, conn, remote, base):
@@ -548,6 +635,24 @@ def test_an_older_copy_put_back_whole_is_listed_as_it_is(app, owner, settings, c
     assert d["health"] == "warning" and "older copy" in d["log"][0]["message"] and "Newer.md" not in items(conn) and RESULTING in items(conn)
     write(app, conn, base, core.WriteOp("create", fields={"path": "After.md", "body": "After.\n"}))
     assert cursor(conn, base).head == head(folder)
+
+
+def test_keeping_is_offered_only_to_a_base_that_needs_it_and_only_to_you(app, owner, monkeypatch, settings, conn, mint, remote, base):
+    folder = folder_of(settings, base)
+    assert detail(owner, base)["keep"] is False
+    refused = owner.post(f"{INT}/{base}/keep")
+    assert refused.status_code == 422 and "need nothing kept" in refused.text
+    damage = blob_file(folder, RESULTING)
+    lost(damage)
+    (folder / RESULTING).write_text("Half of it.\n")
+    sync(app, base)
+    before = files(folder)
+    agent = TestClient(app, base_url=BASE, headers={"Authorization": f"Bearer {mint()['token']}"})
+    for path in (f"{INT}/{base}/keep", f"/api/v1/integrations/{base}/keep"):
+        assert agent.post(path).status_code in (401, 403, 404), path
+    assert files(folder) == before and detail(owner, base)["keep"] is True
+    other = connect(owner, VaultRemote(monkeypatch), name="Work")
+    assert detail(owner, other)["keep"] is False and owner.post(f"{INT}/{other}/keep").status_code == 422
 
 
 # --- a save that waited behind a sync -----------------------------------------------------------------------------------------

@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { enterCode, expect, test } from './fixtures';
 import { writeHeaders } from './helpers';
 
@@ -81,5 +84,46 @@ for (const phone of [false, true]) test(`add notes kept in loam, write one, and 
   await expect(remove).toBeDisabled();
   await page.getByLabel('Type the name to delete it').fill('Notes');
   await remove.click();
+  await expect(page.getByRole('heading', { name: 'Sources' })).toBeVisible();
+});
+
+// Notes kept in loam whose folder isn't as loam saved it, a note's copy in git damaged and its file changed (ADR 0072):
+// loam stops and says why, and the page offers to keep the notes as they are now, which keeps every file and syncs again.
+for (const phone of [false, true]) test(`keep notes kept in loam as they are now${phone ? ' at 360 px' : ''}`, async ({ page, loam }) => {
+  if (phone) await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/#/settings/sources/new');
+  await page.getByLabel('Kind', { exact: true }).selectOption({ label: 'Notes kept in loam' });
+  await page.getByRole('button', { name: 'Create' }).click();
+  await expect(page.getByText(/last synced/)).toBeVisible({ timeout: 15_000 });
+  const id = Number(page.url().split('/').pop());
+  const keep = page.getByRole('button', { name: 'Keep the notes as they are now' });
+  await expect(keep).toHaveCount(0);
+  expect((await page.request.put(`/ui/api/vaults/${id}/notes/First.md`, { data: { body: 'Saved.\n' }, headers: await writeHeaders(page) })).status()).toBe(201);
+
+  const folder = join(loam.dir, 'vaults', String(id));
+  const sha = execFileSync('git', ['rev-parse', 'HEAD:First.md'], { cwd: folder, encoding: 'utf8' }).trim();
+  unlinkSync(join(folder, '.git', 'objects', sha.slice(0, 2), sha.slice(2)));
+  writeFileSync(join(folder, 'First.md'), 'Changed here.\n');
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await expect(async () => {
+    await page.reload();
+    await expect(keep).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.getByRole('alert').filter({ hasText: 'First.md' })).toBeVisible();
+  if (phone) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+
+  await keep.click();
+  await expect(keep).toHaveCount(0);
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByRole('alert')).toHaveCount(0, { timeout: 1_000 });
+    await expect(page.getByText(/last synced/)).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  expect(readFileSync(join(folder, 'First.md'), 'utf8')).toBe('Changed here.\n');
+  expect((await (await page.request.get(`/ui/api/vaults/${id}/notes/First.md`)).json()).body).toBe('Changed here.\n');
+
+  await page.getByRole('button', { name: 'Delete source' }).click();
+  await page.getByLabel('Type the name to delete it').fill('Notes');
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Sources' })).toBeVisible();
 });
