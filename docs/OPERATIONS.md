@@ -779,6 +779,8 @@ It ran once, on 2026-11-30, and dropped the pre-loaded memory pack (ADR 0064); i
 
 ## M. Vaults
 
+**Without a git repository:** loam keeps notes itself ([ADR 0072](adr/0072-a-notes-base-kept-in-loam.md)). Settings → Sources → **Add**, kind **Notes kept in loam**, then **Create**: no address, token or code, and none of the steps below. There's one, and no agent reads it until it gets a grant. It's in loam's data volume, `/data/vaults/<its id>`, and that's the only copy: `scripts/backup.sh` doesn't hold it yet (#89). If loam says its folder is missing or damaged, it has changed nothing there: put the folder back, then press **Sync now**. Never delete or replace that folder yourself.
+
 **When:** for notes you keep in a git repository on GitHub, an Obsidian vault say. Optional. loam keeps a clone of each (two here, Personal and Work, each with a token of its own; connect as many as you have) under `/data/vaults`, pulls what you push every 5 minutes and pushes what changes in loam as commits by `loam (…)`. Each vault's token stays in `/loam/integrations`, where no agent can read it; no agent can reach a vault until it gets a grant. Nothing changes in the repositories' own workflows: anything else that pushes to them (a CI job, another sync) keeps doing so, and loam pulls what it pushes.
 
 ### M1. Store each vault's token

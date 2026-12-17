@@ -224,6 +224,8 @@ def create_integration(conn: sqlite3.Connection, *, kind: str, name: str, permis
     with db.write(conn):
         if callable(check := getattr(k, "check_config", None)):  # what only the database can tell (a hook's agent)
             check(conn, checked)
+        if callable(check := getattr(k, "check_new", None)):  # and of a new one only (one notes base kept in loam)
+            check(conn, checked)
         row_id = conn.execute(
             "INSERT INTO integration (kind, name, permission, default_tags_json, config_json, secret_refs_json, interval_s,"
             " created_at, modified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -624,6 +626,14 @@ def store_item(conn: sqlite3.Connection, source: sqlite3.Row, kind: type, item: 
             conn.execute("DELETE FROM item_goal_link WHERE source_id = ? AND remote_key = ?", (source["id"], remote_key))
         else:
             _upsert(conn, source, kind, [item], {}, now_iso())
+
+
+def store_cursor(conn: sqlite3.Connection, source_id: int, written: core.Written) -> None:
+    """After a write that moved its source's cursor (core.Written.cursor): called in the database write that stores its items,
+    so a crash leaves both or neither."""
+    if written.cursor is not None:
+        with db.write(conn):
+            conn.execute("UPDATE integration_source SET cursor = ? WHERE id = ?", (written.cursor, source_id))
 
 
 def yours(conn: sqlite3.Connection, source_id: int, keys: list[str]) -> list[dict]:

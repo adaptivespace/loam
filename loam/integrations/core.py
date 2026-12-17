@@ -182,6 +182,7 @@ class Written:
     existed: bool = False  # nothing was written: a create found the event there already (a retry, or someone else's UID), a note already read so
     removed: tuple[str, ...] = ()  # other items the write took away at the remote (an archived document's text)
     also: tuple["Item", ...] = ()  # other items the write changed at the remote (the notes a vault's rename relinked)
+    cursor: str | None = None  # where the source's cursor is now, stored with the items (a base kept in loam); None: where it was
 
 
 # --- the HTTP client adapters get --------------------------------------------------------------------------------

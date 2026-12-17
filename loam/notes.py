@@ -296,6 +296,8 @@ def reading():
 def _repo(request: Request, acc: Access) -> vault.Repo:
     repo = vault.Repo(engine.make_ctx(request.app.state.integrations, acc.vault, []))
     if not repo.cloned:
+        if acc.config.local and acc.source["cursor"]:  # it was there
+            raise ApiError(503, "not_synced", "loam can't find these notes' folder; Settings → Sources says more")
         raise ApiError(503, "not_synced", "This vault hasn't synced yet")
     return repo
 
@@ -592,6 +594,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
         for item in written.also:
             if not hidden(acc, item.remote_key):
                 store.store_item(conn, acc.source, kind, item, item.remote_key)
+        store.store_cursor(conn, acc.source["id"], written)
         if action and not acc.owner:
             conn.execute("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha) VALUES (?, ?, ?, ?, ?, ?, ?)",
                          (store.now_iso(), principal, run_id, acc.id, written.remote_key, action, head))

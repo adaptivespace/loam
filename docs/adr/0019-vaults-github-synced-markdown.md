@@ -332,5 +332,14 @@
 - **to achieve**: Add to knowledge is offered only when it will be filed, and Set it up makes everything at once; tests/test_knowledge_setup.py.
 - **accepting that**: a task you wrote yourself counts only if it has those words, so an existing setup with its own tasks reads as missing them and the setup adds its own beside them; loam can't tell whether a run then does what its task says; a meeting filed into another vault by its tags isn't asked a grant here (its run's `404` says so).
 
-Status: proposed; notes for agents added; the Knowledge page added; editing added; links across vaults added; the ingest added; a Reader document as a source added; the receipt and the changelog added; back to the source added; the vault lint added; a lint pass in the changelog and the briefing added; notes in pages and writes as receipts added; `edit_note`, and no `write_note` from one page added; the index generated from frontmatter added; a source whose target vault has no lint paths held added; a restricted run writes only to private vaults added; Add to knowledge set up in one call added. ADR 0066 replaces `sensitivity` (`private`, `normal`) with a vault's level (`private`, `restricted`, `standard`), changed either way with a fresh code; its run levels supersede the amendment.
+### Amendment (2026-12-17): a vault may have no remote (ADR 0072)
+
+- **context**: #88. loam keeps a notes base of its own, whose repository under `/data/vaults/<id>` is the only copy.
+- **facing**: this ADR's answer to any doubt about a clone is to clone again, which would delete it.
+- **we decided for**: the same kind with `config.local`: no `url`, `branch` or token, no fetch or push. Above, "cloned again", "dropped when it can't be pushed", "reproducible from GitHub" and "deleting the vault deletes its folder" are a git vault's only. ADR 0072 has what this base does instead, and why a write moves its cursor.
+- **and neglected**: a second kind for the same notes.
+- **to achieve**: one set of rules for notes, wherever they're kept; git vaults as they were.
+- **accepting that**: code that removes a vault's folder has to ask first whether it's the only copy (`vault.only_copy`).
+
+Status: proposed; notes for agents added; the Knowledge page added; editing added; links across vaults added; the ingest added; a Reader document as a source added; the receipt and the changelog added; back to the source added; the vault lint added; a lint pass in the changelog and the briefing added; notes in pages and writes as receipts added; `edit_note`, and no `write_note` from one page added; the index generated from frontmatter added; a source whose target vault has no lint paths held added; a restricted run writes only to private vaults added; Add to knowledge set up in one call added; a vault with no remote added (ADR 0072). ADR 0066 replaces `sensitivity` (`private`, `normal`) with a vault's level (`private`, `restricted`, `standard`), changed either way with a fresh code; its run levels supersede the amendment.
 

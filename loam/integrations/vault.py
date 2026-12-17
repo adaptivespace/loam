@@ -18,6 +18,10 @@ notes on the branch. Agents never touch git or GitHub (ADR 0004): loam does, her
   authored `loam (<who>)`, pushed at once. A push the remote refuses as not a fast-forward drops the commit, brings the
   clone up to the remote and writes again if the note didn't change there (else a Conflict with its version). A write
   that can't be pushed is dropped, so what the caller is told is what GitHub has.
+- **A base kept in loam** (`local`, ADR 0072): the same, with no remote and so no token: a repository loam makes itself,
+  at most one. It's the notes' only copy, so it's never cloned, emptied, replaced or made again: what loam can't read needs
+  attention and stays as it is (`_kept`), and no vault that gets its folder clones over it (ONLY_COPY). A write's commit is
+  the whole write, on disk before it's answered (DURABLE), and the source's cursor moves to it with the index (`_recorded`).
 - **The token** (a fine-grained PAT for this one repository) reaches only git's environment, through a credential
   helper for the vault's host that reads it from there: never a URL, an argument, `.git/config` or a log. Git runs
   without system or global configuration, without hooks, over https only, with an empty home of its own.
@@ -30,20 +34,22 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unicodedata
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from loam.errors import Invalid
 from loam.integrations.core import (
     AuthError, ConfigError, Conflict, Ctx, IntegrationError, Item, PullResult, ReadOnly, Refused, RetryableError, SourceInfo,
     SourceState, Unreachable, Window, WriteOp, Written, host_of,
@@ -86,6 +92,10 @@ HELPER = '!f() { test "$1" = get && printf "username=x-access-token\\npassword=%
 SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false",
         "-c", "core.quotePath=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "submodule.recurse=false",
         "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30", "-c", "merge.conflictStyle=merge")
+# For a base kept in loam, whose repository is its only copy: a write's objects, its branch and the index are on disk when
+# git returns. Git's own default (2.36 on) syncs packs only, none of what a commit makes: a power cut could lose it.
+DURABLE = ("-c", "core.fsync=added")
+ONLY_COPY = "loam-only-copy"  # a file in such a repository's .git: loam never clones over a folder that has it, whatever the config says
 # A wikilink or embed: `!`, the target, its heading or block (`#…`, `^…`) and its alias, as lib/knowledge.ts reads them.
 WIKILINK = re.compile(r"(!?)\[\[([^\[\]|#^\n]+)([#^][^\[\]|\n]*)?(?:\|([^\[\]\n]*))?\]\]")
 # Where a link to an Obsidian URI starts: a Markdown link's address, `](…)` or `](<…>)` (spaces and one line end
@@ -180,13 +190,19 @@ def helper(url: str) -> tuple[str, ...]:
     return ("-c", f"credential.{parts.scheme}://{parts.netloc}.helper={HELPER}")  # netloc: no user info (refused), a port kept
 
 
+def only_copy(folder: Path) -> bool:
+    """Whether this folder is a base kept in loam (`Repo.init`): its notes have no other copy."""
+    return (folder / ".git" / ONLY_COPY).exists()
+
+
 class VaultConfig(BaseModel):
-    """Where the repository is, which branch (empty: the remote's default), the paths no agent is ever served, those a
+    """Where the repository is (or `local`: nowhere but in loam), which branch (empty: the remote's default), the paths no agent is ever served, those a
     write may only add to the end of, and its level (loam.levels, ADR 0066), which only a fresh code changes."""
 
     model_config = ConfigDict(extra="forbid")
 
-    url: str
+    local: bool = False  # kept in loam, with no remote (ADR 0072): no url or branch; never changed once made (Vault.reconfigured)
+    url: Annotated[str, Field(validate_default=True)] = ""  # after `local`, which its check reads: needed without it
     branch: str = ""
     hidden_paths: list[str] = []
     append_only_paths: list[str] = []
@@ -211,8 +227,12 @@ class VaultConfig(BaseModel):
 
     @field_validator("url")
     @classmethod
-    def _url(cls, value: str) -> str:
+    def _url(cls, value: str, info: ValidationInfo) -> str:
         value = value.strip()
+        if info.data.get("local"):
+            if value:
+                raise ValueError("notes kept in loam have no address")
+            return value
         parts = urlsplit(value)  # staff-engineer: urlsplit drops a tab or line end silently, so those are refused here first
         # no space, control, format (a zero-width space, a right-to-left override) or unassigned character: none spoofs the address
         if any(c.isspace() or unicodedata.category(c)[0] == "C" for c in value) or not HOST.match(parts.netloc) \
@@ -223,8 +243,10 @@ class VaultConfig(BaseModel):
 
     @field_validator("branch")
     @classmethod
-    def _branch(cls, value: str) -> str:
+    def _branch(cls, value: str, info: ValidationInfo) -> str:
         value = value.strip()
+        if value and info.data.get("local"):
+            raise ValueError("notes kept in loam have no branch to choose")
         if value and not BRANCH.match(value):
             raise ValueError("a branch name: letters, digits, . _ / and -")
         return value
@@ -609,7 +631,8 @@ class Repo:
         the remote (ls-remote) need none."""
         self.ctx, self.dir = ctx, folder or ctx.workdir
         self.url: str = ctx.config.url
-        self.host = host_of(self.url)
+        self.local: bool = ctx.config.local
+        self.host = "loam" if self.local else host_of(self.url)
 
     # running git
 
@@ -618,6 +641,8 @@ class Repo:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": _git_home(), "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_LITERAL_PATHSPECS": "1",
                "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": author, "GIT_COMMITTER_EMAIL": AUTHOR_EMAIL}
+        if self.local and self.dir:  # a damaged one isn't a repository: never the one its data is inside of (a checkout's)
+            env["GIT_CEILING_DIRECTORIES"] = str(self.dir.parent)
         if network:
             token = self.ctx.secrets.get("token")
             # the credential helper prints it as a line of git's credential protocol: a line end in it would add another
@@ -629,7 +654,7 @@ class Repo:
     def git(self, *args: str, cwd: Path | None = None, network: bool = False, check: bool = True, author: str = "loam",
             stdin: bytes | None = None, timeout: float = GIT_TIMEOUT, email: str = AUTHOR_EMAIL) -> subprocess.CompletedProcess:
         try:
-            res = subprocess.run([GIT, *SAFE, *helper(self.url), *args], cwd=cwd or self.dir or tempfile.gettempdir(),
+            res = subprocess.run([GIT, *SAFE, *(DURABLE if self.local else helper(self.url)), *args], cwd=cwd or self.dir or tempfile.gettempdir(),
                                  env=self._env(network, author, email), input=stdin, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise (Unreachable if network else RetryableError)(f"{self.host}: git {args[0]} timed out after {timeout:.0f} s") from None
@@ -667,7 +692,8 @@ class Repo:
 
     def clone(self) -> None:
         """A fresh clone, made aside and moved in whole: a clone cut short never looks like one. What an earlier clone
-        cut short left aside goes first."""
+        cut short left aside goes first. Never over a base kept in loam (`spare`)."""
+        self.spare()
         self.dir.parent.mkdir(parents=True, exist_ok=True)
         for leftover in self.dir.parent.glob(f".{self.dir.name}.*"):
             shutil.rmtree(leftover, ignore_errors=True)
@@ -680,6 +706,42 @@ class Repo:
             aside.rename(self.dir)
         finally:
             shutil.rmtree(aside, ignore_errors=True)
+
+    def spare(self) -> None:
+        """Refuses a vault whose folder holds a base kept in loam: a restored database from before the base was made doesn't
+        know it, so the next vault made gets its id, and its folder."""
+        if only_copy(self.dir):
+            raise ConfigError(f"{self.place} holds notes kept only in loam, from before a restore, so this vault can't use it;"
+                              " nothing in it was changed. Delete this vault and add it again: it gets a folder of its own")
+
+    # a base kept in loam: the notes' only copy
+
+    @property
+    def place(self) -> str:
+        return f"the folder {self.dir.parent.name}/{self.dir.name} in loam's data"
+
+    def init(self) -> None:
+        """The repository of a base kept in loam, with a first commit (there's no HEAD without one), made aside and moved in
+        whole, as a clone is, but never over anything: a rename onto a folder with something in it fails."""
+        aside = self.dir.parent / f".{self.dir.name}.{uuid.uuid4().hex}"
+        try:
+            self.dir.parent.mkdir(parents=True, exist_ok=True)
+            self.git("init", "-q", "-b", "main", "--", str(aside), cwd=self.dir.parent)
+            (aside / ".git" / ONLY_COPY).touch()
+            self.git("commit", "-q", "--allow-empty", "-m", "Start", cwd=aside)
+            aside.rename(self.dir)
+        except OSError as exc:
+            raise ConfigError(f"loam couldn't make {self.place} ({exc.strerror})") from None
+        finally:
+            shutil.rmtree(aside, ignore_errors=True)
+
+    def whole(self) -> None:
+        """Refuses a base kept in loam that isn't there, or whose branch git can't read, changing nothing. Asked before
+        `settle`: its `reset --hard` succeeds, and empties the working tree, when the branch's commit is gone."""
+        if not self.dir.exists():
+            raise ConfigError(f"{self.place}, where these notes are kept, is missing. loam made no new one: put it back, then Sync now")
+        if not (only_copy(self.dir) and self.ok("symbolic-ref", "-q", "HEAD") and self.ok("rev-parse", "-q", "--verify", "HEAD^{commit}")):
+            raise ConfigError(f"{self.place}, where these notes are kept, is damaged. loam changed and removed nothing in it")
 
     def settle(self) -> None:
         """Whatever a run that died left behind (a rebase, merge or cherry-pick under way, a lock, a detached HEAD,
@@ -931,11 +993,31 @@ class Vault:
     secret_fields = ("token",)
     # What loam does with its notes, changed without a code; where it pushes them with the token (url, branch: gh-pages
     # would publish the vault) needs one (ADR 0061), and so does its level, either way (store.level_changed, ADR 0066)
-    everyday_config = ("hidden_paths", "append_only_paths", "level", "owner_emails", "obsidian_vault", "lint_paths", "index_paths",
+    # `local` never changes (`reconfigured`), and names no destination either.
+    everyday_config = ("local", "hidden_paths", "append_only_paths", "level", "owner_emails", "obsidian_vault", "lint_paths", "index_paths",
                        "generated_index_paths", "index_section", "index_row", "summary_paths")
     workdir = "vaults"  # its clone is under /data/vaults/<integration id> (core.workdir)
     interval_s = 300  # synced every 5 minutes, so a note changed in your editor reaches loam soon
     run_timeout = RUN_TIMEOUT  # a first clone takes longer than the scheduler's usual 120 s
+
+    @classmethod
+    def secrets_for(cls, config: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """(required, optional): no token for a base kept in loam."""
+        return ((), ()) if config.get("local") else (cls.secret_fields, ())
+
+    @staticmethod
+    def check_new(conn: sqlite3.Connection, config: dict) -> None:
+        """Inside the write that makes one (store): one base kept in loam at most."""
+        if config["local"] and (row := conn.execute("SELECT name FROM integration WHERE kind = 'vault'"
+                                                    " AND json_extract(config_json, '$.local')").fetchone()):
+            raise Invalid(f"loam keeps one notes base of its own, and you have it already: {row['name']}")
+
+    @staticmethod
+    def reconfigured(conn: sqlite3.Connection, integration_id: int, before: dict, after: dict) -> None:
+        """Inside the write that changes its config: a vault stays what it was made as. A base kept in loam switched to git
+        would have its notes' only copy cloned over."""
+        if bool(before.get("local")) != bool(after.get("local")):
+            raise Invalid("config.local: notes kept in loam and a git repository's can't be switched into each other; add another source")
 
     @staticmethod
     def is_note(path: str, hidden: tuple[str, ...]) -> bool:
@@ -956,7 +1038,9 @@ class Vault:
         return m.group(1)
 
     def discover(self, ctx: Ctx) -> list[SourceInfo]:
-        """One source, the notes on the branch, once the token reaches the repository."""
+        """One source, the notes on the branch, once the token reaches the repository (a base kept in loam: at once)."""
+        if ctx.config.local:
+            return [SourceInfo(SOURCE_ID, "kept in loam", writable_hint=True)]
         branch = self._remote_branch(ctx)
         name = PurePosixPath(urlsplit(ctx.config.url).path).as_posix().strip("/").removesuffix(".git")
         return [SourceInfo(SOURCE_ID, f"{name} ({branch})", writable_hint=True)]
@@ -985,8 +1069,14 @@ class Vault:
 
     def check(self, ctx: Ctx) -> list[tuple[bool, str]]:
         """Test: a shallow fetch into a temporary folder, structure only ("reachable, branch main, 412 notes"), and a push
-        that only asks whether it would be accepted, so a token that can't write is found now."""
+        that only asks whether it would be accepted, so a token that can't write is found now. For a base kept in loam,
+        whether its repository is there and reads."""
         try:
+            if ctx.config.local:
+                repo = Repo(ctx)
+                repo.whole()
+                notes = sum(1 for p in repo.tree() if self.is_note(p, ctx.config.hidden()))
+                return [(True, f"kept in loam, {notes} note{'s' if notes != 1 else ''}")]
             branch = self._remote_branch(ctx)
             with tempfile.TemporaryDirectory(prefix="loam-vault-check-") as tmp:
                 repo = Repo(ctx, Path(tmp))
@@ -1013,7 +1103,12 @@ class Vault:
     # --- the clone --------------------------------------------------------------------------------------------------
 
     def _ready(self, ctx: Ctx, repo: Repo) -> bool:
-        """The clone, settled and of this address and branch; cloned again otherwise. Returns whether it was cloned now."""
+        """The clone, settled and of this address and branch; cloned again otherwise. Returns whether it was cloned now.
+        A base kept in loam is only ever settled (`_kept`)."""
+        if ctx.config.local:
+            self._kept(repo)
+            return False
+        repo.spare()
         why = None
         if not repo.cloned:
             why = ""
@@ -1036,6 +1131,19 @@ class Vault:
             ctx.warn(f"{why}: cloned it again" + (f"; {lost} change(s) loam hadn't pushed yet are lost" if lost else ""))
         repo.clone()
         return True
+
+    @staticmethod
+    def _kept(repo: Repo) -> None:
+        """A base kept in loam, settled, or a ConfigError (it needs attention) with its files left as they are: there's
+        nowhere to clone it from. A timeout is a moment's, so it's tried again."""
+        try:
+            repo.whole()
+            (repo.dir / ".git" / "refs" / "heads" / f"{repo.branch()}.lock").unlink(missing_ok=True)  # a dead write's; a clone is made again instead
+            repo.settle()
+        except (ConfigError, RetryableError):
+            raise
+        except (IntegrationError, OSError):
+            raise ConfigError(f"loam can't settle {repo.place}, where these notes are kept. It removed none of them") from None
 
     def _integrate(self, ctx: Ctx, repo: Repo, branch: str) -> list[str]:
         """Bring the clone up to the remote, and the remote up to what loam committed and couldn't push. loam's own
@@ -1069,9 +1177,11 @@ class Vault:
         cur = Cursor.load(source.cursor)
         repo = Repo(ctx)
         hidden = ctx.config.hidden()
+        if ctx.config.local and source.cursor is None and not repo.dir.exists():  # never synced: a new base, with nothing to lose
+            repo.init()
         fresh = self._ready(ctx, repo)
         branch = repo.branch()
-        conflicted = [] if fresh else self._integrate(ctx, repo, branch)
+        conflicted = [] if fresh or ctx.config.local else self._integrate(ctx, repo, branch)
         head = repo.head()
         full = cur is None or cur.branch != branch or cur.hidden != list(hidden) or cur.rules != RULES or not repo.has(cur.head)
         deleted: list[str] = []
@@ -1125,8 +1235,10 @@ class Vault:
         `owner` (you: your hidden paths may be written, never git's or Obsidian's), and who it's for the commit, `author`
         ("me", an agent's name, "Granola"), `author_email` (loam@localhost unless given) and `run_id`. `data` (bytes) instead of `body` creates a file a note embeds, yours alone
         (an image pasted into a note): it's never an item. The ETag is the blob sha. What's answered is what GitHub
-        has: a write that can't be pushed is dropped."""
+        has: a write that can't be pushed is dropped. A base kept in loam has no push: the commit is the write."""
         repo = Repo(ctx)
+        if ctx.config.local and source.cursor is None:  # only a pull makes the repository, and the cursor is how it knows it did
+            raise RetryableError("these notes are still being set up; try again in a moment")
         self._ready(ctx, repo)
         hidden = HIDDEN_ALWAYS if op.fields.get("owner") else ctx.config.hidden()
         try:
@@ -1194,7 +1306,8 @@ class Vault:
             return self._unchanged(ctx, repo, path, current)
         branch = repo.branch()
         try:
-            repo.push(branch)
+            if not ctx.config.local:
+                repo.push(branch)
         except Rejected:  # the remote moved: catch up, and write again if this note didn't change there
             repo.git("reset", "-q", "--hard", "HEAD~1")
             self._integrate(ctx, repo, branch)
@@ -1213,15 +1326,31 @@ class Vault:
             repo.git("reset", "-q", "--hard", "HEAD~1")
             raise
         if op.action == "delete":
-            return Written(path, None, None)
+            return Written(path, None, None, cursor=self._recorded(ctx, source, repo, changes))
         if data is not None:  # a file, not a note: nothing to index
-            return Written(path, repo.tree([path]).get(path), None)
+            return Written(path, repo.tree([path]).get(path), None, cursor=self._recorded(ctx, source, repo, changes))
         landed = repo.tree(list(changes) if len(changes) <= PATHSPECS_MAX else None)
         items = {p: note(p, landed[p], content, ctx.now, len(content)) for p, content in changes.items()
                  if content is not None and p in landed and not concealed(p, ctx.config.hidden())}
         key = renamed or path
         item = None if concealed(key, ctx.config.hidden()) else items.pop(key, None) or self._stored(repo, key, landed[key])  # a hidden note: never an item
-        return Written(key, landed.get(key), item, removed=(path,) if renamed else (), also=tuple(items.values()))
+        marked = [i.remote_key for i in (item, *items.values()) if i is not None and i.data["conflict"]]
+        return Written(key, landed.get(key), item, removed=(path,) if renamed else (), also=tuple(items.values()),
+                       cursor=self._recorded(ctx, source, repo, changes, marked))
+
+    @staticmethod
+    def _recorded(ctx: Ctx, source: SourceState, repo: Repo, changed: Iterable[str], marked: Iterable[str] = ()) -> str | None:
+        """The cursor a write to a base kept in loam leaves, as a pull of its commit would: stored with what it changed, so
+        the database always says which commit it's of. None (it stays) unless it was at the commit before. Behind that,
+        loam died between a commit and its database write, and only a pull from where the cursor is finds what's missing;
+        the same when a pull is due to list every note. None for a git vault: only a pull moves its cursor."""
+        if not ctx.config.local:
+            return None
+        cur = Cursor.load(source.cursor)
+        if cur is None or cur.hidden != list(ctx.config.hidden()) or cur.rules != RULES or cur.head != repo.out("rev-parse", "HEAD~1"):
+            return None
+        conflicts = sorted(set(cur.conflicts) - set(changed) | set(marked))
+        return Cursor(repo.head(), cur.branch, cur.hidden, conflicts, RULES).dump()
 
     def _unchanged(self, ctx: Ctx, repo: Repo, path: str, current: str | None) -> Written:
         """The answer to a write that changed nothing (`existed`: no commit was made, so nothing to store)."""

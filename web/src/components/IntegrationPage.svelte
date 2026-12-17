@@ -15,7 +15,7 @@
   import { events } from '../lib/events.svelte';
   import { board } from '../lib/board.svelte';
   import { ago, nextRun, stamp } from '../lib/format';
-  import { dreamSaid, dreamsSaid, HEALTH_LABELS, hooked, integrations, KIND_LABELS, nextDreamSaid, pulled, shelved, type Dreams, type Integration, type KindInfo,
+  import { dreamSaid, dreamsSaid, HEALTH_LABELS, hooked, integrations, KEPT_LABEL, keptInLoam, KIND_LABELS, nextDreamSaid, pulled, shelved, type Dreams, type Integration, type KindInfo,
     type LogRow, type SecretCheck, type Source } from '../lib/integrations.svelte';
   import { LogPage } from '../lib/logpage.svelte';
   import { tagStore } from '../lib/tagstore.svelte';
@@ -42,6 +42,7 @@
   let busy = $state('');
   let check = $state<SecretCheck | null>(null);
   let confirming = $state(false);
+  let typed = $state(''); // the notes base's name, typed to delete it: it's the only copy of its notes
   let expanded = $state<number | null>(null);
   const log = new LogPage<LogRow>(async (query) => (await api.get<{ log: LogRow[] }>(`/integrations/${item!.id}/log?${query}`)).log);
   let logFailed = $state(false); // its last load failed: said where its rows would be, while there are none
@@ -62,6 +63,7 @@
   let dreamAt = $state(''); // Honcho: when the nightly dream is asked for, HH:MM; '' never
   let dreams = $state<Dreams | null>(null); // and its latest outcomes, as saved: null while memory or its dream is off
   // A vault: the repository, its branch, the paths no agent is served and those a write may only add to, one per line.
+  let local = $state(false); // or no repository: a base kept in loam (ADR 0072), chosen as a kind of its own on Add
   let repo = $state('');
   let branch = $state('');
   let hidden = $state('');
@@ -125,7 +127,7 @@
     [f, (p.items?.enum ?? []).filter((v) => (lists[f] ?? []).includes(v))]));
   const pickedOf = (i: Integration) => inOrder(i.kind, Object.fromEntries(manyOf(i.kind).map(([f, p]) => [f, (i.config[f] as string[] | undefined) ?? p.default ?? []])));
   const chosenOf = (i: Integration) => Object.fromEntries([...choicesOf(i.kind), ...textsOf(i.kind)].map(([f, p]) => [f, String(i.config[f] ?? p.default ?? '')]));
-  const refsOf = (i: Integration) => Object.fromEntries((kinds.find((k) => k.kind === i.kind)?.secret_fields ?? Object.keys(i.secret_refs)).map((f) => [f, i.secret_refs[f] ?? '']));
+  const refsOf = (i: Integration) => keptInLoam(i) ? {} : Object.fromEntries((kinds.find((k) => k.kind === i.kind)?.secret_fields ?? Object.keys(i.secret_refs)).map((f) => [f, i.secret_refs[f] ?? '']));
   const dirty = $derived(!!item && (name !== item.name || permission !== item.permission || tags !== item.default_tags.map((t) => `#${t}`).join(' ')
     || interval !== Math.round(item.interval_s / 60) || JSON.stringify(refsOf(item)) !== JSON.stringify(refs) || server !== (item.config.url ?? '')
     || honchoUrl !== (item.config.base_url ?? '') || (item.kind === 'honcho' && (sendWords !== sendWordsOf(item) || guidance !== guidanceOf(item) || dreamAt !== dreamAtOf(item))) || (item.kind === 'vault' && JSON.stringify(vaultConfig()) !== JSON.stringify(vaultOf(item)))
@@ -147,13 +149,13 @@
   const parseTags = () => tags.split(/[\s,]+/).filter(Boolean).map(cleanTag).filter((t): t is string => !!t);
   function lines(text: string) { return text.split('\n').map((l) => l.trim()).filter(Boolean); }
   function vaultConfig() {
-    return { url: repo.trim(), branch: branch.trim(), hidden_paths: lines(hidden), append_only_paths: lines(appendOnly), level,
+    return { local, url: repo.trim(), branch: branch.trim(), hidden_paths: lines(hidden), append_only_paths: lines(appendOnly), level,
       owner_emails: lines(ownerEmails), obsidian_vault: obsidianName.trim(), lint_paths: lines(linted),
       index_paths: lines(indexed), generated_index_paths: lines(generated), index_section: section.trim(), index_row: row.trim(),
       summary_paths: lines(summarized) };
   }
   function vaultOf(i: Integration) {
-    return { url: (i.config.url as string) ?? '', branch: (i.config.branch as string) ?? '', hidden_paths: (i.config.hidden_paths as string[]) ?? [],
+    return { local: keptInLoam(i), url: (i.config.url as string) ?? '', branch: (i.config.branch as string) ?? '', hidden_paths: (i.config.hidden_paths as string[]) ?? [],
       append_only_paths: (i.config.append_only_paths as string[]) ?? [], level: (i.config.level as SourceLevel) ?? 'restricted',
       owner_emails: (i.config.owner_emails as string[]) ?? [], obsidian_vault: (i.config.obsidian_vault as string) ?? '', lint_paths: (i.config.lint_paths as string[]) ?? [],
       index_paths: (i.config.index_paths as string[]) ?? [], generated_index_paths: (i.config.generated_index_paths as string[]) ?? [],
@@ -188,6 +190,7 @@
     handTo = hookOf(i.config);
     if (i.kind === 'vault') {
       const v = vaultOf(i);
+      local = v.local;
       [repo, branch, hidden, appendOnly, level, ownerEmails, obsidianName, linted, indexed] = [v.url, v.branch, v.hidden_paths.join('\n'), v.append_only_paths.join('\n'),
         v.level, v.owner_emails.join('\n'), v.obsidian_vault, v.lint_paths.join('\n'), v.index_paths.join('\n')];
       [generated, section, row, summarized] = [v.generated_index_paths.join('\n'), v.index_section, v.index_row, v.summary_paths.join('\n')];
@@ -243,6 +246,13 @@
   $effect(() => {
     if (isNew && kindInfo) refs = Object.fromEntries(kindInfo.secret_fields.map((f) => [f, refs[f] ?? '']));
   });
+  /** Add's kinds: each as it is, and notes kept in loam, a vault without a repository (`local`), asked only its name. */
+  function pick(value: string) {
+    local = value === 'local';
+    kind = local ? 'vault' : value;
+    if (local) [repo, branch, tags] = ['', '', ''];
+    if (local ? !name.trim() : name === 'Notes') name = local ? 'Notes' : '';
+  }
   $effect(() => { // a new one's text fields and choices, as its kind has them (empty, or their defaults), each time the kind changes
     if (isNew && kindInfo) chosen = Object.fromEntries([...textsOf(kindInfo.kind), ...choicesOf(kindInfo.kind)].map(([f, p]) => [f, String(p.default ?? '')]));
   });
@@ -254,7 +264,7 @@
   });
 
   function body(fresh?: Record<string, unknown>) {
-    return { name: name.trim(), permission, default_tags: parseTags(), secret_refs: refs, interval_s: Math.max(1, interval) * 60,
+    return { name: name.trim(), permission, default_tags: parseTags(), secret_refs: local ? {} : refs, interval_s: Math.max(1, interval) * 60,
       // staff-engineer: a choice changed goes with the config as it is; no kind has both choices and a hand-written config below.
       // The config is the page's, so a kind whose config a script also sets refetches first, as Granola's save does.
       ...(item && (JSON.stringify(chosen) !== JSON.stringify(chosenOf(item)) || JSON.stringify(inOrder(item.kind, picked)) !== JSON.stringify(pickedOf(item)))
@@ -392,7 +402,7 @@
   async function remove() {
     if (!item) return;
     try {
-      await integrations.remove(item.id);
+      await integrations.remove(item.id, keptInLoam(item) ? typed.trim() : undefined);
       toast(`Deleted ${item.name}`);
       await integrations.load();
       void events.refresh();
@@ -412,8 +422,8 @@
     <SettingsHead title="Add an integration" parent={{ href: '#/settings/sources', label: 'Sources' }} lead="A calendar, or a vault of notes, that loam reads, or reads and writes; nothing syncs until you test it, discover it and enable it." />
     <form class="form" onsubmit={create}>
       <label class="field"><span>Kind</span>
-        <select class="input" bind:value={kind} aria-label="Kind">
-          {#each kinds as k (k.kind)}<option value={k.kind}>{KIND_LABELS[k.kind] ?? k.kind}</option>{/each}
+        <select class="input" value={local ? 'local' : kind} onchange={(e) => pick(e.currentTarget.value)} aria-label="Kind">
+          {#each kinds as k (k.kind)}{#if k.kind === 'vault'}<option value="local">{KEPT_LABEL}</option>{/if}<option value={k.kind}>{KIND_LABELS[k.kind] ?? k.kind}</option>{/each}
         </select>
       </label>
       {#if kind === 'ics'}<p class="hint muted">A published calendar link (Outlook, Google, iCloud). Read-only by nature.</p>{/if}
@@ -427,7 +437,9 @@
         <label class="field"><span>Server</span><input class="input mono" bind:value={honchoUrl} placeholder="http://honcho-api:8000" required aria-label="Honcho server" autocomplete="off" spellcheck="false" />
           <span class="hint muted">https, or http inside this machine or its network (http://honcho-api:8000).</span></label>
       {/if}
-      {#if kind === 'vault'}
+      {#if local}
+        <p class="hint muted">Markdown notes that live in loam, with links between them, images, search and history. There’s nothing to connect. They start Restricted: an agent reads them only once you let it.</p>
+      {:else if kind === 'vault'}
         <p class="hint muted">A git repository of Markdown notes, like an Obsidian vault on GitHub. loam keeps a clone, pulls what you push from Obsidian and pushes what changes in loam as commits by “loam (…)”. Agents only reach it through loam, once you grant it. <code>scripts/vault-token.sh</code> stores its token (a fine-grained token for this one repository, Contents read and write); <code>scripts/vault-add.sh</code> adds Personal or your work notes in one go.</p>
         {@render vaultFields()}
       {/if}
@@ -442,20 +454,20 @@
       {#each choicesOf(kind) as [f, p] (f)}{@render choiceField(f, p)}{/each}
       {#if handing}<HookAgent bind:value={handTo} />{/if}
       <label class="field"><span>Name</span><input class="input" bind:value={name} placeholder={kind === 'honcho' ? 'Memory' : kind === 'vault' ? 'Personal' : isGitHub ? 'Personal on GitHub' : hook ? 'Home Assistant' : 'Work (Outlook)'} maxlength="60" required aria-label="Name" /></label>
-      <fieldset class="field"><legend>Permission</legend>
+      {#if !local}<fieldset class="field"><legend>Permission</legend>
         <label class="radio"><input type="radio" bind:group={permission} value="read" /> Read</label>
         {#if canWrite}<label class="radio"><input type="radio" bind:group={permission} value="read_write" /> Read and write</label>{/if}
-      </fieldset>
+      </fieldset>{/if}
       {#if calendar}<label class="field"><span>Default tags</span><input class="input" bind:value={tags} placeholder={pinnedNames || '#work'} aria-label="Default tags" /><span class="hint muted">Applied to everything it brings in, so the filter covers events too.</span></label>{/if}
-      {#if isVault}<label class="field"><span>Tag</span><input class="input" bind:value={tags} placeholder="#personal" required aria-label="Tag" /><span class="hint muted">The planner’s tag that is this vault’s scope: #personal for Personal, #work for your work notes.</span></label>{/if}
+      {#if isVault && !local}<label class="field"><span>Tag</span><input class="input" bind:value={tags} placeholder="#personal" required aria-label="Tag" /><span class="hint muted">The planner’s tag that is this vault’s scope: #personal for Personal, #work for your work notes.</span></label>{/if}
       {#if isGitHub}<label class="field"><span>Tag</span><input class="input" bind:value={tags} placeholder="#personal" required aria-label="Tag" /><span class="hint muted">The planner’s tag for this account: #personal for your own, #work for a work account.</span></label>{/if}
-      {#each kindInfo?.secret_fields ?? [] as f (f)}
+      {#each local ? [] : kindInfo?.secret_fields ?? [] as f (f)}
         <label class="field"><span>Secret reference for {f}</span>
           <input class="input mono" bind:value={refs[f]} placeholder={kind === 'honcho' ? 'HONCHO_API_KEY' : kind === 'vault' ? 'VAULT_PERSONAL_TOKEN' : isGitHub ? 'GITHUB_OCTO_OWNER_TOKEN' : 'OUTLOOK_ICS_URL'} aria-label="Secret reference for {f}" required autocomplete="off" spellcheck="false" />
           <span class="hint muted">The secret's name in Infisical or .env. Never the value.</span>
         </label>
       {/each}
-      {#if kind === 'granola'}{@render nightly()}{:else if pulls}
+      {#if kind === 'granola'}{@render nightly()}{:else if pulls && !local}
         <label class="field"><span>Sync every</span><span class="row"><input class="input num" type="number" min="1" max="1440" bind:value={interval} aria-label="Sync interval in minutes" /> minutes</span></label>
       {/if}
       {#if gate.asked}<CodeField bind:code={gate.code} said={gate.asked} tries={gate.tries} />{/if}
@@ -559,7 +571,7 @@
           {#if pulls}<button class="btn" onclick={test} disabled={!!busy || dirty}>{busy === 'test' ? 'Testing…' : 'Test'}</button>{/if}
           <button class="btn primary" onclick={save} disabled={!dirty || !!busy}>Save</button>
           {#if dirty && pulls}<span class="muted hint">Save before testing.</span>{/if}
-          {#if check && !dirty}<span class="muted hint">via {check.store === 'infisical' ? 'Infisical' : 'the environment'}</span>{/if}
+          {#if check && !dirty && Object.keys(refs).length}<span class="muted hint">via {check.store === 'infisical' ? 'Infisical' : 'the environment'}</span>{/if}
         </div>
         {#if check?.checks?.length && !dirty}
           <ul class="checks" role="status">{#each check.checks as c, i (i)}<li class="check" class:ok={c.ok}>{c.ok ? '✓' : '✗'} {c.message}</li>{/each}</ul>
@@ -644,7 +656,7 @@
           {#each item.sources as s (s.id)}
             {#if s.status?.head}
               <dl class="vault">
-                <dt>Branch</dt><dd>{s.status.branch} · <span class="mono">{s.status.head.slice(0, 7)}</span> · {item.item_count} note{item.item_count === 1 ? '' : 's'}</dd>
+                <dt>{local ? 'Latest version' : 'Branch'}</dt><dd>{#if !local}{s.status.branch} · {/if}<span class="mono">{s.status.head.slice(0, 7)}</span> · {item.item_count} note{item.item_count === 1 ? '' : 's'}</dd>
                 <dt>Hidden from agents</dt><dd>{vaultOf(item).hidden_paths.join(' · ') || 'nothing besides .obsidian, .git and the agent folders'}</dd>
                 <dt>Append-only</dt><dd>{vaultOf(item).append_only_paths.join(' · ') || 'none'}</dd>
                 <dt>Lints agents’ notes in</dt><dd>{vaultOf(item).lint_paths.join(' · ') || 'nothing'}</dd>
@@ -695,14 +707,16 @@
       {#if confirming}
         <span>{calendar ? `Delete ${item.name}, its calendars, events and links? Goals you made from events stay.`
           : item.kind === 'honcho' ? `Delete ${item.name}? Agents can't remember or recall until you add it again; their memories stay in Honcho.`
+          : keptInLoam(item) ? `Delete ${item.name} and ${item.item_count === 1 ? 'its 1 note' : `all ${item.item_count} of its notes`}${vaultOf(item).hidden_paths.length ? ', those in its hidden folders' : ''}, with their images and history? loam has the only copy, so they’re gone for good.`
           : item.kind === 'vault' ? `Delete ${item.name} and loam's clone of it? Nothing is deleted on GitHub or in Obsidian.`
           : item.kind === 'granola' ? `Delete ${item.name} and every meeting loam kept of it? Granola shows only the last 30 days, so older meetings are gone for good. To sign in again, run scripts/granola-login.sh instead: that never needs a delete.`
           : hook ? `Delete ${item.name} and its tokens? Nothing can call it any more; what it brought stays in your Inbox, your Reader or your goals.`
           : pushed ? `Delete ${item.name} and its push tokens? Nothing can push to it any more; what it brought stays in your library.`
           : shelved(item) ? `Delete ${item.name} and loam’s sign-in? Nothing syncs any more; what it brought stays in your library.`
           : `Delete ${item.name} and loam's copy of it? Nothing is deleted where it came from.`}</span>
-        <button class="btn quiet" onclick={() => (confirming = false)}>Cancel</button>
-        <button class="btn danger" onclick={remove}>Delete</button>
+        {#if keptInLoam(item)}<label class="field"><span>Type {item.name} to delete it</span><input class="input" bind:value={typed} aria-label="Type the name to delete it" autocomplete="off" spellcheck="false" /></label>{/if}
+        <button class="btn quiet" onclick={() => { confirming = false; typed = ''; }}>Cancel</button>
+        <button class="btn danger" onclick={remove} disabled={keptInLoam(item) && typed.trim() !== item.name}>Delete</button>
       {:else}
         <button class="btn quiet danger" onclick={() => (confirming = true)}><Icon name="trash" size={15} />Delete source</button>
       {/if}
@@ -743,9 +757,9 @@
 {/snippet}
 
 {#snippet vaultFields()}
-  <label class="field"><span>Repository</span><input class="input mono" bind:value={repo} placeholder="https://github.com/you/notes.git" required aria-label="Repository" autocomplete="off" spellcheck="false" />
+  {#if !local}<label class="field"><span>Repository</span><input class="input mono" bind:value={repo} placeholder="https://github.com/you/notes.git" required aria-label="Repository" autocomplete="off" spellcheck="false" />
     <span class="hint muted">Its https address, as GitHub shows it under Code → HTTPS. No token in it: that's the secret below.</span></label>
-  <label class="field"><span>Branch</span><input class="input mono" bind:value={branch} placeholder="the repository's default" aria-label="Branch" autocomplete="off" spellcheck="false" /></label>
+  <label class="field"><span>Branch</span><input class="input mono" bind:value={branch} placeholder="the repository's default" aria-label="Branch" autocomplete="off" spellcheck="false" /></label>{/if}
   <label class="field"><span>Hidden from agents</span><textarea class="input mono" rows="3" bind:value={hidden} placeholder={'Personal/\nIn Progress/'} aria-label="Hidden paths"></textarea>
     <span class="hint muted">One folder or note per line. No agent is ever served them; .obsidian, .git and the agents’ own folders are always hidden.</span></label>
   <label class="field"><span>Append-only</span><textarea class="input mono" rows="2" bind:value={appendOnly} placeholder="Knowledge/log.md" aria-label="Append-only paths"></textarea>
@@ -762,8 +776,8 @@
     <span class="hint muted">One line per note: {'{link}'} (a link to it), {'{title}'}, {'{path}'}, {'{name}'}, {'{folder}'} or any frontmatter field, such as {'{summary}'} or {'{type}'}.</span></label>
   <label class="field"><span>Ask for a summary in</span><textarea class="input mono" rows="2" bind:value={summarized} placeholder="Knowledge/" aria-label="Summary paths"></textarea>
     <span class="hint muted">One folder per line, inside one the vault lints: a note there without a one-line summary: in its frontmatter is told so, and the weekly lint asks for one. Empty: nowhere.</span></label>
-  <label class="field"><span>Your commit addresses</span><textarea class="input mono" rows="2" bind:value={ownerEmails} placeholder="you@example.org" aria-label="Your commit addresses"></textarea>
-    <span class="hint muted">The email addresses your own commits carry (Obsidian’s git). A note you changed last then shows as yours to agents; anyone else’s, as someone else’s.</span></label>
+  {#if !local}<label class="field"><span>Your commit addresses</span><textarea class="input mono" rows="2" bind:value={ownerEmails} placeholder="you@example.org" aria-label="Your commit addresses"></textarea>
+    <span class="hint muted">The email addresses your own commits carry (Obsidian’s git). A note you changed last then shows as yours to agents; anyone else’s, as someone else’s.</span></label>{/if}
   <label class="field"><span>Name in Obsidian</span><input class="input" bind:value={obsidianName} placeholder="Personal" maxlength="200" aria-label="Name in Obsidian" autocomplete="off" spellcheck="false" />
     <span class="hint muted">The vault’s folder name, as Obsidian’s vault switcher shows it. Your other vault’s notes link here by it (obsidian://open?vault=…), and typing [[name: in one of them completes this vault’s notes. Empty: no links across vaults.</span></label>
   <fieldset class="field"><legend>Level</legend>

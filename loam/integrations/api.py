@@ -74,6 +74,10 @@ class IntegrationPatch(_Body):
     code: auth.Code = ""  # a fresh 6-digit code, when it changes where the integration sends its secrets (ADR 0061)
 
 
+class IntegrationRemove(_Body):
+    name: str = ""  # the notes base kept in loam: its name, typed, as deleting it deletes the only copy of its notes
+
+
 class SourcePatch(_Body):
     visible: bool | None = None
     tags_override: list[str] | None = None  # null: back to the integration's default tags
@@ -130,10 +134,18 @@ def post_integration(conn: Conn, request: Request, session: auth.Session, body: 
     if getattr(core.KINDS.get(body.kind), "page", None):
         raise Invalid(f"Set the {body.kind} in {core.KINDS[body.kind].page}")
     interval = body.interval_s or getattr(core.KINDS.get(body.kind), "interval_s", store.DEFAULT_INTERVAL)
-    row = secrets_api.gated_create(conn, request, session, body.code, body.kind, body.config, body.secret_refs, lambda: store.create_integration(
-        conn, kind=body.kind, name=body.name, permission=body.permission, default_tags=body.default_tags, config=body.config,
-        secret_refs=body.secret_refs, interval_s=interval))
-    return store.integration_json(conn, row, sources=True)
+
+    def create() -> sqlite3.Row:
+        row = store.create_integration(conn, kind=body.kind, name=body.name, permission=body.permission, default_tags=body.default_tags,
+                                       config=body.config, secret_refs=body.secret_refs, interval_s=interval)
+        if not store._loads(row["config_json"], {}).get("local"):
+            return row
+        # notes kept in loam (ADR 0072): no login to test and nothing to discover, so it's switched on at once
+        store.upsert_sources(conn, row["id"], vault.Vault().discover(engine.make_ctx(_env(request), row, [])))
+        return store.update_integration(conn, row["id"], {"enabled": True})
+
+    row = secrets_api.gated_create(conn, request, session, body.code, body.kind, body.config, body.secret_refs, create)
+    return _first_sync(conn, request, row) if row["enabled"] else store.integration_json(conn, row, sources=True)
 
 
 class Connect(_Body):
@@ -353,15 +365,21 @@ def patch_integration(conn: Conn, request: Request, session: auth.Session, integ
 
 
 @owner_router.delete("/integrations/{integration_id}", status_code=204)
-def delete_integration(conn: Conn, request: Request, session: auth.Session, integration_id: int) -> Response:
+def delete_integration(conn: Conn, request: Request, session: auth.Session, integration_id: int,
+                       body: IntegrationRemove | None = None) -> Response:
     """Under the run lock, so a sync can't put back a clone it was making. A kind's files (a vault's clone, and any
     clone a run cut short left beside it) go with it. A login loam holds for it (Granola's) is signed out, best effort,
     and forgotten. The secrets loam named for it when Settings → Setup connected it go too, in the same write, audited
-    (ADR 0062). Never the Reader's library: it holds the only copy of its documents and highlights."""
+    (ADR 0062). Never the Reader's library: it holds the only copy of its documents and highlights. The notes base kept in
+    loam (ADR 0072) is the only copy of its notes, so deleting it takes its `name` too, as typed; and its folder stays when
+    another vault has it since a restore (vault.Repo.spare)."""
     integration = store.get_integration(conn, integration_id)
     kind = store.kind_of(integration)
     if core.is_local(kind):
         raise Invalid(f"The {integration['kind']} can't be deleted: it holds the only copy of your documents and highlights")
+    local = bool(store._loads(integration["config_json"], {}).get("local"))
+    if local and (body is None or body.name.strip() != integration["name"]):
+        raise Invalid("These notes are kept only in loam: type the base's name to delete them")
     folder = core.workdir(_env(request).settings.db_path, kind, integration_id)
     with _scheduler(request).holding(integration_id, place="source"):
         if getattr(kind, "held_login", False):
@@ -375,7 +393,7 @@ def delete_integration(conn: Conn, request: Request, session: auth.Session, inte
             store.delete_integration(conn, integration_id)
             forgotten = secrets_api.forget_connected(conn, integration, ip, session["id_hash"][:16])
         log_changes(forgotten, ip)
-        if folder:
+        if folder and (local or not vault.only_copy(folder)):
             shutil.rmtree(folder, ignore_errors=True)
             for leftover in folder.parent.glob(f".{folder.name}.*"):
                 shutil.rmtree(leftover, ignore_errors=True)
