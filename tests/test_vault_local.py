@@ -417,7 +417,12 @@ def test_a_write_waits_for_the_first_sync_and_a_write_is_on_disk_when_its_answer
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(vault, "GIT", str(wrapper))
     write(app, conn, base, core.WriteOp("create", fields={"path": "Synced.md", "body": "On disk.\n"}))
-    flushed = [int(e["value"]) for e in map(json.loads, trace.read_text().splitlines()) if e.get("key") == "fsync/hardware-flush"]
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    started = [e["argv"] for e in events if e.get("event") == "start" and "/" not in e["sid"]]  # loam's (a child of one has its config)
+    assert started and all("core.fsync=added" in argv for argv in started), started  # each of its commands, on any git
+    # git's count: a data event per command up to 2.41, a counter from 2.42 (the image's Debian 13 has 2.47)
+    flushed = [int(e["value"]) for e in events if e.get("key") == "fsync/hardware-flush"]
+    flushed += [e["count"] for e in events if e.get("event") == "counter" and (e.get("category"), e.get("name")) == ("fsync", "hardware-flush")]
     assert sum(flushed) >= 4, flushed  # the note, its tree, the commit and the branch: git's default syncs none of them
 
 
