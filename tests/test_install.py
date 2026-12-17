@@ -40,8 +40,9 @@ from cryptography.x509.oid import NameOID
 
 from loam import agent_setup, attachments, auth, backups, db, goals, releases
 from loam.agents import OWNER_ID as ME
-from loam.app import create_app
+from loam.app import create_app, start_database
 from loam.config import Settings
+from fake_vault import kept_in_loam
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))  # as running a script there does
@@ -1573,6 +1574,23 @@ def test_restore_puts_back_a_backup_loam_took_with_the_attachments_beside_it(hos
     unchecked = host.run(host.loam / "update.sh", "--restore", str(backup), "--yes")
     assert_failed(unchecked, f"loam runs on the database from {backup}, but its attachments couldn't be checked (loam"
                              " attachments-check in loam, exit 1)")
+
+
+def test_restore_on_a_spare_install_brings_the_notes_kept_in_loam(host):
+    """The backup of another loam, put back on a new one by its update.sh: loam's next start has the notes."""
+    (host.tmp / "other").mkdir()
+    with closing(db.connect(str(host.tmp / "other" / "loam.db"))) as conn:
+        db.migrate(conn)
+    kept_in_loam(str(host.tmp / "other" / "loam.db"), {"Today.md": "One.\n"})
+    backup = host.tmp / "loam-2026-12-01-020000Z-scheduled.db"
+    with closing(db.connect(str(host.tmp / "other" / "loam.db"))) as conn:
+        backups.backup(conn, str(backup))
+    assert_ok(host.install())
+    assert_ok(host.run(host.loam / "update.sh", "--restore", str(backup), "--yes"))
+    with closing(db.connect(str(host.volume / "loam.db"))) as conn:
+        start_database(conn, None)
+    [folder] = (host.volume / "vaults").iterdir()
+    assert (folder / "Today.md").read_text() == "One.\n"
 
 
 def test_restore_reads_no_file_of_yours_into_loam_whatever_ids_loam_lists(host):

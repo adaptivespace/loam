@@ -7,6 +7,8 @@
 # the data it replaces is kept as /data/loam-before-restore-<time>.db, so --undo can put it back; only a file that
 # doesn't open as a database or fails its quick_check, or a WAL without its database, is kept as
 # /data/loam-damaged-<time>.db* instead, which --undo doesn't put back.
+# The notes kept in loam go back too: loam puts them in place as it starts. The version they were at stays in loam, and
+# --undo brings it back. A backup with no notes in it (scripts/deploy.sh's) leaves them as they are.
 # Attachments: every file the restored data refers to that's missing or damaged in loam is put back from the
 # attachments folder beside the backup, checked against its sha256. Files it doesn't refer to are left in place
 # until --cleanup.

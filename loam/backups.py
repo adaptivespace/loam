@@ -14,6 +14,7 @@ itself on a schedule (ADR 0005's amendment), with the same `backup` for the data
   `loam-<UTC time>Z-scheduled.db`; then each attachment the copy refers to that the folder doesn't have yet, into
   `attachments/<id>`, checked against its sha256 as it's copied; then every attachment in loam checked, as
   scripts/backup.sh does. The same layout as scripts/backup.sh's, so scripts/restore.sh and update.sh --restore read both.
+  The notes kept in loam are in the database's copy (loam.notes_backup); git vaults aren't in it (ADR 0019).
 - **Kept:** the newest `keep` (14 by default) of its own copies, by `NAME` alone, after a copy is in place. Nothing else
   in the folder is ever deleted: scripts/backup.sh's `loam-<date>.db`, update.sh's `…-before-<version>.db`, anything of
   yours, and attachments (copies of deleted ones stay, as scripts/backup.sh's do).
@@ -40,7 +41,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from loam import attachments, db
+from loam import attachments, db, notes_backup
 from loam.config import Settings
 from loam.http import get_db
 from loam.integrations import store
@@ -73,7 +74,11 @@ def backup(conn: sqlite3.Connection, path: str, *, check: bool = True) -> Path:
     reading and writing. The copy is written beside `path` and renamed into place only once `PRAGMA
     integrity_check` passes, so a failed run never replaces the last good backup with a broken one. It's written in a
     folder of loam's own made beside `path` (PRIVATE, 0700), so nothing anyone else put beside it is read into it. It
-    uses a rollback journal, not WAL: one self-contained file, nothing beside it to forget when copying it off the box."""
+    uses a rollback journal, not WAL: one self-contained file, nothing beside it to forget when copying it off the box.
+
+    The notes kept in loam go in it too (loam.notes_backup): one they can't go into fails, so it's never taken for whole, nor
+    an older whole one pruned for it. `check` off (the data a restore replaces, damaged or not): it's kept without them then,
+    said, and their repository keeps that version itself."""
     target = Path(path).resolve()
     if target == database_file(conn):
         raise ValueError("That is the live database; back up to another path")
@@ -84,6 +89,12 @@ def backup(conn: sqlite3.Connection, path: str, *, check: bool = True) -> Path:
         with closing(sqlite3.connect(copy)) as dest:
             conn.backup(dest)
             dest.execute("PRAGMA journal_mode=DELETE")
+            try:
+                notes_backup.pack(dest, database_file(conn), private)
+            except Exception as exc:
+                if check:
+                    raise
+                log.warning("The data being replaced is kept without its notes (%s); they stay in loam's data", exc)
             result = dest.execute("PRAGMA integrity_check").fetchone()[0] if check else "ok"
         if result != "ok":
             raise RuntimeError(f"The copy failed its integrity check: {result}")
@@ -271,16 +282,25 @@ class BackupIn(BaseModel):
     keep: Annotated[int, Field(ge=1, le=365)]
 
 
+def _size(into: Path | None, name: str | None) -> int | None:
+    """A copy's bytes, None when it isn't there any more."""
+    try:
+        return (into / name).lstat().st_size if into and name else None
+    except OSError:
+        return None
+
+
 def backup_json(conn: sqlite3.Connection, settings: Settings) -> dict:
     """Where loam backs up (`folder`: LOAM_BACKUP_DIR, None when its environment doesn't say; `mounted`: false with no
-    folder), when (`at`, in `timezone`) and how many it keeps, the last one (`last`: when it ran, the copy it made, what
-    went wrong; None before the first), and its copies there now, newest first (`backups`)."""
+    folder), when (`at`, in `timezone`) and how many it keeps, the last one (`last`: when it ran, the copy it made and its
+    `size` in bytes, what went wrong; None before the first), and its copies there now, newest first (`backups`)."""
     row, into = _row(conn), folder(settings)
     kept = sorted((p.name for p in into.iterdir() if NAME.fullmatch(p.name) and p.is_file() and not p.is_symlink()), key=when,
                   reverse=True) if into else []
     return {"folder": settings.backup_host, "mounted": into is not None, "at": row["at"], "keep": row["keep"],
             "timezone": settings.timezone, "backups": kept,
-            "last": None if row["ran_at"] is None else {"at": row["ran_at"], "file": row["file"], "error": row["error"]}}
+            "last": None if row["ran_at"] is None else {"at": row["ran_at"], "file": row["file"], "size": _size(into, row["file"]),
+                                                           "error": row["error"]}}
 
 
 @owner_router.get("/backups")

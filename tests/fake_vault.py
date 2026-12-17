@@ -7,9 +7,12 @@ the token in git's environment, never the token itself."""
 import shutil
 import subprocess
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
-from loam.integrations import vault
+from loam import db
+from loam.config import Settings
+from loam.integrations import core, engine, store, vault
 
 URL = "https://github.test/owner/personal.git"
 TOKEN = "github_pat_11TESTTOKEN0123456789_abcdefSECRETvalue42"
@@ -220,3 +223,23 @@ def large_notes() -> dict[str, str]:
     notes[HUGE] = "---\ntitle: Export\n---\n" + "An exported line, far too long a note to read whole. 🗄️\n" * 52_000
     notes[SOURCE] = "# Reading notes\nNotes from a long read that names many notes: " + ", ".join(large_title(i) for i in range(300)) + ".\n"
     return notes
+
+
+def kept_in_loam(db_path: str, notes: dict[str, str]) -> Path:
+    """A notes base kept in loam (ADR 0072) in this database and beside it, with these notes in one commit, synced; its folder.
+    For the scripts' tests, which have no app."""
+    env = engine.Env(Settings(db_path=db_path, scheduler=False), None)
+    with closing(db.connect(db_path)) as conn:
+        row = store.create_integration(conn, kind="vault", name="Notes", permission="read_write", default_tags=[],
+                                       config={"local": True}, secret_refs={})
+        ctx = engine.make_ctx(env, row, [])
+        [source] = store.upsert_sources(conn, row["id"], vault.Vault().discover(ctx))
+        vault.Repo(ctx).init()
+        for path, text in notes.items():
+            (ctx.workdir / path).write_text(text)
+        git(ctx.workdir, "add", "-A")
+        git(ctx.workdir, "commit", "-q", "-m", "Notes")
+        pulled = vault.Vault().pull(ctx, core.SourceState(source["remote_id"]), engine.window(env.now()))
+        store.apply_pull(conn, source, vault.Vault, pulled)
+        store.update_integration(conn, row["id"], {"enabled": True})
+    return ctx.workdir

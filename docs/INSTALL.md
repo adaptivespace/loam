@@ -208,7 +208,7 @@ Another proxy (Caddy, nginx) works the same way: its network as loam's `default`
 
 ## Backups and restore
 
-Everything loam knows is in its database and its attachments, inside loam's Docker volume. Back them up to a folder on this computer:
+Everything loam knows is in its database, its attachments and the notes it keeps itself, inside loam's Docker volume (a git vault's notes are on its git host). Back them up to a folder on this computer:
 ```bash
 scripts/backup.sh
 ```

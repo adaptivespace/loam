@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, passage, private_rules, providers, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
+from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, notes_backup, passage, private_rules, providers, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
 from loam.config import Settings
 from loam.http import ApiError, install_error_handlers
 from loam.integrations import api as integrations_api, engine, push, scheduler, store as integration_store
@@ -39,9 +39,9 @@ def accept_rollback(db_path: str) -> list[str]:
 
 def start_database(conn: sqlite3.Connection, public_url: str | None) -> int:
     """What loam does to its database at every start, before it serves: the migrations, then what settles, purges and
-    refreshes. Only database work: an attachment's file it purges is beside the database. scripts/deploy.sh runs it on a
-    copy of the database before a restart, so whatever a start adds here is checked there too. Returns the latest
-    migration.
+    refreshes. Only the database and what's beside it: an attachment it purges, the notes a restore brought.
+    scripts/deploy.sh runs it on a copy of the database before a restart, so whatever a start adds here is checked there
+    too. Returns the latest migration.
 
     A database a newer loam migrated stops it first, untouched: its code would misread a schema it doesn't know.
     Unless scripts/rollback.sh accepted exactly those migrations (accept_rollback): a deliberate rollback keeps its data.
@@ -65,6 +65,7 @@ def start_database(conn: sqlite3.Connection, public_url: str | None) -> int:
     else:
         marker.unlink(missing_ok=True)  # a loam that knows them all: the opt-in is spent
     latest = db.migrate(conn)
+    notes_backup.finish(conn)  # a restore's notes, unpacked beside this database, before anything reads or syncs them
     instance.settle(conn, public_url)
     goals.purge_deleted(conn)  # the scheduler repeats this once a day while the process runs
     attachments.purge(conn)

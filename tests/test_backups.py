@@ -80,7 +80,7 @@ def test_a_backup_is_the_database_checked_and_the_attachments_it_refers_to(conn,
 
     assert backups_item(owner) == "done"
     shown = owner.get("/ui/api/backups").json()
-    assert shown["backups"] == [name] and shown["last"] == {"at": "2026-12-01T12:00:00.000Z", "file": name, "error": None}
+    assert shown["backups"] == [name] and shown["last"] == {"at": "2026-12-01T12:00:00.000Z", "file": name, "size": (settings.backup_dir / name).stat().st_size, "error": None}
     assert not backups.due(conn, settings, NIGHT + timedelta(hours=12))  # 01:00 in Berlin: tonight's 03:00 isn't here yet
     assert backups.due(conn, settings, NIGHT + timedelta(hours=14))  # 03:00 in Berlin
 

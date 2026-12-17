@@ -22,6 +22,7 @@ notes on the branch. Agents never touch git or GitHub (ADR 0004): loam does, her
   at most one. It's the notes' only copy, so it's never cloned, emptied, replaced or made again: what loam can't read needs
   attention and stays as it is (`_kept`), and no vault that gets its folder clones over it (ONLY_COPY). A write's commit is
   the whole write, on disk before it's answered (DURABLE), and the source's cursor moves to it with the index (`_recorded`).
+  It's in loam's backup (loam.notes_backup), and a restore takes it back, keeping the version before (`Repo.turn`, `back`).
 - **The token** (a fine-grained PAT for this one repository) reaches only git's environment, through a credential
   helper for the vault's host that reads it from there: never a URL, an argument, `.git/config` or a log. Git runs
   without system or global configuration, without hooks, over https only, with an empty home of its own.
@@ -95,6 +96,7 @@ SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "cor
 # For a base kept in loam, whose repository is its only copy: a write's objects, its branch and the index are on disk when
 # git returns. Git's own default (2.36 on) syncs packs only, none of what a commit makes: a power cut could lose it.
 DURABLE = ("-c", "core.fsync=added")
+KEPT = "refs/loam/kept/"  # in such a repository: each version a restore took it back from, named for its commit (Repo.turn)
 ONLY_COPY = "loam-only-copy"  # a file in such a repository's .git: loam never clones over a folder that has it, whatever the config says
 # A wikilink or embed: `!`, the target, its heading or block (`#…`, `^…`) and its alias, as lib/knowledge.ts reads them.
 WIKILINK = re.compile(r"(!?)\[\[([^\[\]|#^\n]+)([#^][^\[\]|\n]*)?(?:\|([^\[\]\n]*))?\]\]")
@@ -652,9 +654,11 @@ class Repo:
         return env
 
     def git(self, *args: str, cwd: Path | None = None, network: bool = False, check: bool = True, author: str = "loam",
-            stdin: bytes | None = None, timeout: float = GIT_TIMEOUT, email: str = AUTHOR_EMAIL) -> subprocess.CompletedProcess:
+            stdin: bytes | None = None, timeout: float = GIT_TIMEOUT, email: str = AUTHOR_EMAIL,
+            config: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
         try:
-            res = subprocess.run([GIT, *SAFE, *(DURABLE if self.local else helper(self.url)), *args], cwd=cwd or self.dir or tempfile.gettempdir(),
+            res = subprocess.run([GIT, *SAFE, *(DURABLE if self.local else helper(self.url)),
+                                  *(x for c in config for x in ("-c", c)), *args], cwd=cwd or self.dir or tempfile.gettempdir(),
                                  env=self._env(network, author, email), input=stdin, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise (Unreachable if network else RetryableError)(f"{self.host}: git {args[0]} timed out after {timeout:.0f} s") from None
@@ -742,6 +746,30 @@ class Repo:
             raise ConfigError(f"{self.place}, where these notes are kept, is missing. loam made no new one: put it back, then Sync now")
         if not (only_copy(self.dir) and self.ok("symbolic-ref", "-q", "HEAD") and self.ok("rev-parse", "-q", "--verify", "HEAD^{commit}")):
             raise ConfigError(f"{self.place}, where these notes are kept, is damaged. loam changed and removed nothing in it")
+
+    def turn(self, commit: str) -> None:
+        """A restore's: the base at `commit`, which it has, and the version it was at kept under KEPT first, so neither goes
+        whatever stops this. Run again, it ends the same. Both are read whole first: a version kept with an object of it
+        missing is none, and a checkout would replace a good file in the folder with nothing to bring it back from. Called with
+        nothing else using the repository."""
+        self.git("fsck", "--no-dangling", "--no-progress", self.head(), commit, timeout=CLONE_TIMEOUT)
+        for lock in (self.dir / ".git" / "refs").rglob("*.lock"):  # a run's that died in here
+            lock.unlink(missing_ok=True)
+        if (head := self.head()) != commit:
+            self.git("update-ref", f"{KEPT}{head}", head)
+        self.git("reset", "-q", "--hard", commit)
+
+    def back(self, commit: str) -> bool:
+        """After a restore of a database whose backup had no notes in it (the one an offline restore kept, ADR 0056): its
+        `commit` isn't in the base's history when a restore took the base back from it, and then the base goes to the
+        kept version that has it, the nearest of several. Returns whether it did."""
+        if not re.fullmatch(r"[0-9a-f]{40}", commit) or not self.has(commit) or self.ancestor(commit, "HEAD"):
+            return False
+        kept = self.out("for-each-ref", f"--contains={commit}", "--format=%(objectname)", KEPT).split()
+        if not kept:
+            return False
+        self.turn(min(kept, key=lambda k: int(self.out("rev-list", "--count", f"{commit}..{k}"))))
+        return True
 
     def settle(self) -> None:
         """Whatever a run that died left behind (a rebase, merge or cherry-pick under way, a lock, a detached HEAD,
@@ -1179,6 +1207,8 @@ class Vault:
         if ctx.config.local and source.cursor is None and not repo.dir.exists():  # never synced: a new base, with nothing to lose
             repo.init()
         fresh = self._ready(ctx, repo)
+        if ctx.config.local and cur:  # a sync between an undo and loam's restart, which does the same (loam.notes_backup.finish)
+            repo.back(cur.head)
         branch = repo.branch()
         conflicted = [] if fresh or ctx.config.local else self._integrate(ctx, repo, branch)
         head = repo.head()

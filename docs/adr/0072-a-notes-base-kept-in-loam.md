@@ -27,9 +27,36 @@
   - **Linking it to a git host later:** nobody needs it yet; adding a git vault beside it works.
 - **To achieve:** notes from the first minute; every path that can delete or replace a vault's folder stops before this one; tests/test_vault_local.py, which also runs the vaults' own tests of writes, renames, conflicts, history and search on it, with a git that fails on any command that reaches for a network.
 - **Accepting that:**
-  - **Until its backup comes (#89), these notes are in no backup,** so the two are released together.
   - **A damaged repository waits for you:** loam says where it is, and does nothing more.
   - **One pathological start:** a source made after such a restore may find a git vault's old clone in its folder. It needs attention rather than clearing it; deleted and added again, it gets a new folder.
   - **A write costs a few more git commands and disk syncs** than a git vault's, and no network.
 
-Status: accepted; implemented in #88. The easy way in from the Notes page is #90.
+Status: accepted; implemented in #88; in loam's backup (#89, below). The easy way in from the Notes page is #90.
+
+**Amendment (#89): the notes are in loam's backup, and a restore takes them back.**
+- **Context:** the base is the only copy of someone's notes, and loam's backup left vaults out (ADR 0019). Every way loam is backed up and restored must hold them: the nightly backup, `scripts/backup.sh`, the backup before an update, `scripts/restore.sh` and its `--undo`, and `update.sh --restore`.
+- **Facing:**
+  - **No path loses a version:** what a restore replaces stays recoverable, whatever stops it where.
+  - **A backup that can't hold the notes fails,** and never takes a good one's place.
+  - **A file someone gives loam is untrusted:** what's in it runs nothing and writes nowhere but the base's folder.
+  - **The live database never grows from it** (ADR 0005), and git vaults stay out.
+  - **One change for every backup path:** `scripts/lib.sh`'s `start_on_copy` still passes and never reaches the live base.
+- **We decided for:**
+  - **A git bundle of the base in the backup's copy of the database** (`loam/notes_backup.py`), in a table of the copy only (`notes_bundle`, chunks of 4 MB; no migration: the live schema doesn't change). `loam.backups.backup` makes every copy above, so one change covers them, and a database file never travels without its notes. The bundle is made after the database is copied, so the notes are never older than its index of them; it only reads the repository, so no lock is needed. Before it goes in, it's unpacked into a repository of its own and checked as a restore will check it. One that can't be made or checked fails the backup: `loam backup` and update.sh's say so and make no copy, and the nightly one records the error and prunes nothing. A live database that still holds a restore's bundle (loam not restarted yet) isn't backed up either: restart, then back up.
+  - **A restore checks the bundle first** (`loam restore`: a new repository, `fetch` with `fetch.fsckObjects` and the `file` transport for that command only, `reset --hard`): one that doesn't unpack is refused (exit 3) and nothing is replaced. Only its HEAD is read, into a ref loam names; a bundle carries no configuration or hook; a name git refuses (`..`, `.git`) is refused; a link is a link in the folder, never followed (writes refuse to go through one, ADR 0019).
+  - **loam's next start unpacks it** (`app.start_database`, before anything syncs or writes): unpacked aside again; then, if the base reads and settles, `git bundle unbundle` puts every object of it beside what's there (a fetch would trust objects the base has, damaged or not), every object of both versions is read (`git fsck`), the version the base is at is kept under `refs/loam/kept/<its commit>`, and the branch moves (`Repo.turn`). A base that's missing, doesn't read, or isn't one of loam's (a git vault's clone given its id) is moved aside whole as `vaults/<id>-before-restore-<time>`, never deleted, and the one unpacked aside takes its place. Everything is synced (`os.sync`) before the table is emptied; then `VACUUM` gives the room back and the table goes. Each step can be done again: stopped anywhere, the next start finishes. A bundle that doesn't unpack, or no room to do it, stops the start, with nothing removed: loam never runs on half a restore. If the cursor isn't in the new version's history (a sync ran between the restore and the start), every note is listed again; the source is scheduled at once, so a needs-attention left from before doesn't hold it.
+  - **An offline restore's undo** (ADR 0056): the database it keeps is a link to the live one, with no bundle. When a database's cursor commit isn't in the base's history but is in a kept version, the start, and any sync before it, takes the base to the nearest such version, keeping the one it was at.
+  - **A database with no bundle** (from before this, or `scripts/deploy.sh`'s copy) leaves the notes as they are; so does a bundle for a base the database doesn't know.
+  - **The drill** (`scripts/restore-drill.sh`, `loam drill-notes`) adds a test note by a commit beside the index and working tree (loam may be using them), moves the folder aside, restores, checks the note is back, then folds the moved folder's kept versions into the restored one, deletes it and removes the note. Stopped, it puts the folder back.
+- **And neglected:**
+  - **A bundle file beside each backup:** `backup.sh`, `restore.sh`, `update.sh` and the nightly pruning would each have to carry it, and a database could travel without it.
+  - **Unpacking in `loam restore`:** it runs while loam runs, from another process, and loam's run lock is in loam's process.
+  - **The kept versions in the bundle:** a backup would grow with every restore, and refs named by a file given to loam would land in the base.
+  - **Failing a restore when the base is damaged:** the restore is how a damaged base is mended.
+- **To achieve:** tests/test_notes_backup.py (a lost folder back with every blob, history and image; restore and undo, in place and offline; a write while backing up; a damaged base, a damaged or hostile bundle, an old backup; a start on a copy; the start stopped after every line it runs, and each git command killed); the scripts' tests with notes (`restore.sh` running and stopped, the drill, `update.sh --restore` on a new install).
+- **Accepting that:**
+  - **Images are stored again in every backup and every kept copy;** Settings → Backups shows the last backup's size. A 480 MB base backs up in about 20 s, and its start after a restore takes about 7 s more on one disk.
+  - **staff-engineer: the unpack runs inside the start,** which the scripts wait 2 minutes for: a base of several GB may be called unhealthy while it finishes. Unpacking while loam serves is the upgrade.
+  - **Kept versions stay in the repository** until a later issue offers to remove them; `restore.sh --cleanup` doesn't.
+  - **After an offline undo, then a restore of a newer backup without notes,** the notes stay at the newer version: nothing is lost, and the index follows them.
+  - **A sync that started before a restore and ends after it** can move the restored cursor on; the start then keeps the notes as the backup has them and lists every note again.
