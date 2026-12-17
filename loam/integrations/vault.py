@@ -798,6 +798,16 @@ class Repo:
             found[path] = sha if sha.strip("0") and mode != ":160000" else None
         return found
 
+    def indexed(self) -> dict[str, str]:
+        """Path → blob of each file the index has (a submodule's commit aside)."""
+        found = {}
+        for entry in filter(None, self.git("ls-files", "-s", "-z").stdout.decode("utf-8", "surrogateescape").split("\0")):
+            meta, _, path = entry.partition("\t")
+            mode, sha, _ = meta.split(" ")
+            if mode != "160000":
+                found[path] = sha
+        return found
+
     def _restore(self) -> None:
         """`settle`'s reset for a base kept in loam, which never takes a file it can't write again. Each file it would
         write, and every note, is read from git whole first: one git can't read is made again from its file when that has
@@ -1282,9 +1292,14 @@ class Vault:
             repo.git("update-ref", f"refs/loam/kept/{cur.head}", cur.head)
         for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD"):  # a commit, not a merge's
             (repo.dir / ".git" / marker).unlink(missing_ok=True)
-        damaged = repo.damaged({p: s for p, s in repo.differing().items() if s})
-        if damaged:  # out of the index, so git takes each from its file again
-            repo.git("rm", "-q", "--cached", "--ignore-unmatch", "--", *damaged)
+        # A file the index has as it is goes into the commit by the index's copy, unread: each must read, made again from
+        # its file when that has its text, else taken out of the index, so git takes the file's text instead.
+        damaged = repo.damaged(repo.indexed())
+        for sha in set(damaged.values()):
+            repo._remade(damaged, sha)
+        left = repo.unreadable(list(set(damaged.values()))) if damaged else set()
+        if lost := [p for p, s in damaged.items() if s in left]:
+            repo.git("rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", *lost)  # -f: the index only, whatever it has
         repo.git("add", "-A")
         if not repo.ok("diff", "--cached", "--quiet"):
             repo.git("commit", "-q", "-m", KEEP, author="loam (me)")

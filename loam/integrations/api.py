@@ -416,19 +416,26 @@ def keep_integration(conn: Conn, request: Request, integration_id: int) -> dict:
     row = store.get_integration(conn, integration_id)
     if not _kept_in_loam(row):
         raise Invalid("Only notes kept in loam are kept as they are")
-    source = next(s for s in store.list_sources(conn, integration_id) if s["remote_id"] == vault.SOURCE_ID)
+    refused = None
     with _scheduler(request).holding(integration_id, place="source"):
+        source = next(s for s in store.list_sources(conn, integration_id) if s["remote_id"] == vault.SOURCE_ID)  # under the lock: a Keep before this one moved it
         try:
             cursor = vault.Vault().keep(engine.make_ctx(_env(request), row, []), source["cursor"])
         except core.Refused as exc:
-            raise Invalid(str(exc)) from None
+            refused = str(exc)
         except core.IntegrationError as exc:
             raise ApiError(409, "not_kept", scrub(engine._classify(exc)[0])) from None
-        with db.write(conn):
-            conn.execute("UPDATE integration_source SET cursor = ? WHERE id = ?", (cursor, source["id"]))
-    store.add_log(conn, integration_id, trigger="manual", action="write", outcome="ok",
-                  message=f"{source['name']}: kept the notes as they were in the folder", by=get_principal(request))
+        else:
+            with db.write(conn):
+                conn.execute("UPDATE integration_source SET cursor = ? WHERE id = ?", (cursor, source["id"]))
+    if refused is None:
+        store.add_log(conn, integration_id, trigger="manual", action="write", outcome="ok",
+                      message=f"{source['name']}: kept the notes as they were in the folder", by=get_principal(request))
+    # the sync that clears its attention, started once the lock is free: also after a Keep refused, which may have held
+    # it while the one that kept them started theirs (a sync that finds the lock taken doesn't run)
     _scheduler(request).spawn_from_thread(request.app.state.loop, integration_id, "manual")
+    if refused:
+        raise Invalid(refused)
     return store.integration_json(conn, store.get_integration(conn, integration_id), syncing=True, sources=True)
 
 

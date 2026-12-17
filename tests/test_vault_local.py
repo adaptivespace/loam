@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -36,7 +37,7 @@ from test_vault import (  # noqa: F401
     test_writing_what_a_note_already_says_changes_nothing, write)
 from loam import agents, db, notes
 from loam.http import ApiError
-from loam.integrations import core, store, vault
+from loam.integrations import core, engine, store, vault
 
 UI = "/ui/api"
 NAME = "Notes"
@@ -579,6 +580,30 @@ def test_a_branch_that_went_back_with_a_saved_note_damaged_needs_attention_until
     assert detail(owner, base)["health"] == "needs_attention"
     kept(owner, app, conn, base, folder, before)
     assert remote.read("Saved 2.md") == "Saved 2, and more.\n"
+
+
+def test_keeping_a_note_whose_copy_in_git_is_gone_and_file_unchanged_commits_its_text(app, owner, settings, conn, remote, base):
+    """Its file as it was: git takes the index's entry for it as it is, and would commit the copy that's gone."""
+    folder = folder_of(settings, base)
+    saved_then_branch_lost(app, conn, folder, base)
+    sha = subprocess.run([REAL_GIT, "rev-parse", f"{cursor(conn, base).head}:Saved 2.md"], cwd=folder, capture_output=True, text=True).stdout.strip()
+    (folder / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    sync(app, base)
+    assert detail(owner, base)["health"] == "needs_attention"
+    vault.Vault().keep(engine.make_ctx(app.state.integrations, store.get_integration(conn, base), []), store.list_sources(conn, base)[0]["cursor"])
+    assert git(folder, "cat-file", "blob", "HEAD:Saved 2.md") == "Saved 2.\n"  # before any sync could make it again
+
+
+def test_three_keeps_at_once_keep_once(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    saved_then_branch_lost(app, conn, folder, base)
+    (folder / "Elsewhere.md").write_text("Made on the old branch.\n")
+    remote.commit("elsewhere")
+    sync(app, base)
+    with ThreadPoolExecutor(3) as pool:
+        answers = sorted(pool.map(lambda _: owner.post(f"{INT}/{base}/keep").status_code, range(3)))
+    drive(app, app.state.scheduler.wait_idle())
+    assert answers == [200, 422, 422] and detail(owner, base)["health"] == "ok"
 
 
 def test_a_branch_that_went_back_with_its_later_commits_lost_and_their_files_there_needs_attention_until_you_keep_it(app, owner, settings, conn, remote, base):
