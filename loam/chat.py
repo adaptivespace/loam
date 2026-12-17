@@ -1235,7 +1235,7 @@ def _rewhole(conn: sqlite3.Connection, request: Request, conversation_id: str, a
     except NotFound:
         return None
     except ApiError as e:
-        if e.code == "vault_busy":
+        if e.code in ("vault_busy", "damaged"):
             return None
         raise
     return None if n["truncated"] or n["etag"] == a["etag"] else (a["etag"], *_whole_note(a["vault_id"], n))

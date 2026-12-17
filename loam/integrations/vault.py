@@ -781,7 +781,7 @@ class Repo:
     def differing(self) -> dict[str, str | None]:
         """Path → its blob at HEAD (None: it has none) of each file the working tree has otherwise, as `reset --hard` would
         write it, the index refreshed first: a file with new times and the same text (a folder copied back) is the same."""
-        self.git("update-index", "-q", "--refresh")
+        self.git("update-index", "-q", "--unmerged", "--refresh")  # unmerged: a merge someone began by hand, which the reset ends
         raw = self.git("diff-index", "-z", "--no-renames", "HEAD").stdout.decode("utf-8", "surrogateescape").split("\0")
         found = {}
         for meta, path in zip(raw[0:-1:2], raw[1::2]):  # ":<mode> <mode> <HEAD's blob> <the other> <status>", its path

@@ -236,6 +236,21 @@ def test_a_missing_or_damaged_one_needs_attention_and_nothing_is_deleted(app, ow
     assert folder.exists() is (break_it is not gone)
 
 
+def test_a_merge_begun_by_hand_and_left_is_ended_without_losing_a_commit(app, owner, settings, conn, remote, base):
+    folder = folder_of(settings, base)
+    git(folder, "checkout", "-q", "-b", "other")
+    (folder / RESULTING).write_text("Theirs.\n")
+    remote.commit("theirs")
+    git(folder, "checkout", "-q", "main")
+    (folder / RESULTING).write_text("Mine.\n")
+    remote.commit("mine")
+    was = head(folder)
+    assert subprocess.run([REAL_GIT, "merge", "-q", "other"], cwd=folder, capture_output=True).returncode != 0  # a conflict, left
+    sync(app, base)
+    assert detail(owner, base)["health"] == "ok" and head(folder) == was and remote.read(RESULTING) == "Mine.\n"
+    assert git(folder, "status", "--porcelain") == "" and json.loads(items(conn)[RESULTING]["data_json"])["conflict"] is False
+
+
 def test_put_back_it_goes_on(app, owner, settings, conn, remote, base):
     folder = folder_of(settings, base)
     gone(folder)
