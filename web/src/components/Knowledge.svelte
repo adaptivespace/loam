@@ -58,7 +58,8 @@
   // With no vault yet, Start writing (#90): the notes base kept in loam (ADR 0072), made or the one there is (POST
   // /vaults/start: two tabs make one), and a first note in it, Untitled, the caret in it. While a base kept in loam is in
   // scope and loam has no backup folder (GET /backups), a warning says so. Its notes are worded as loam's own: no GitHub,
-  // no Obsidian.
+  // no Obsidian. Switched off (its health `disabled`, which only an enabled base leaves), it says so, with Activate the
+  // notes here: Settings → Sources' own switch (PATCH /integrations/{id}), the list read again, the focus on the list.
   // The frame is ListPane's (docs/UI.md rules 6–10, 13): the list's column, its title and "N notes", and below 860 px its
   // fold into a strip, which takes the phone's "‹ Knowledge" back link's place. New note is the action overlay's +
   // (rule 16), offered while a vault loam may write is connected and no passage's panel or selection menu is open.
@@ -509,6 +510,24 @@
   $effect(() => {
     if (knowledge.vaults?.some((v) => v.local)) untrack(readBrains);
   });
+
+  // Activate the notes here: the base kept in loam switched on, as Settings → Sources does (owner-only), its setup read
+  // again (switched off, it says `notes_off`); the button gone, the focus on the list, as ListPane gives it.
+  let activating = $state(false);
+  async function activate(v: Vault) {
+    activating = true;
+    try {
+      await api.patch(`/integrations/${v.id}`, { enabled: true });
+      await knowledge.load();
+      readBrains();
+      await tick();
+      listEl?.closest<HTMLElement>('aside')?.focus();
+    } catch (err) {
+      toast(`Couldn’t switch them on: ${err instanceof Error ? err.message : 'try again'}`, { tone: 'error' });
+    } finally {
+      activating = false;
+    }
+  }
 
   // No backup folder (Settings → Backups): the notes kept in loam say so, as loam's backup is their only other copy.
   let unbacked = $state(false);
@@ -1225,7 +1244,10 @@
             {#if v.level === 'write'}<button class="btn quiet" onclick={() => (importing = v)}>Import notes</button>{/if}
           </div>
         {/if}
-        {#if v.local && brains[v.id]?.complete}
+        {#if v.local && v.health === 'disabled'}
+          <p class="notice warn off" role="status"><span>Your notes in loam are switched off.</span>
+            <button class="btn" disabled={activating} onclick={() => activate(v)}>{activating ? 'Activating…' : 'Activate the notes here'}</button></p>
+        {:else if v.local && brains[v.id]?.complete}
           <p class="intelligent" role="status"><span><strong>Intelligent.</strong> {runsLine(brains[v.id].agent?.name ?? 'The curator', brains[v.id].runs)}</span></p>
         {:else if v.local && (brains[v.id] || v.chief_reads !== true)}
           <p class="intelligent"><button class="btn" onclick={(e) => { intelligentFrom = e.currentTarget; intelligent = v; }}>Make it intelligent</button>
@@ -1649,6 +1671,7 @@
   .paths { margin: 0 calc(-1 * var(--s2)); }
   .path { font-size: var(--fs-sm); overflow-wrap: anywhere; padding: 2px var(--s2); }
   .notice { font-size: var(--fs-sm); }
+  .off { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-bottom: var(--s3); }
   .transfer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-bottom: var(--s3); }
   .transfer .muted { font-size: var(--fs-sm); }
   .start { display: grid; justify-items: start; gap: var(--s3); }
