@@ -29,6 +29,13 @@ article you add to be filed, and one call that sets up what isn't. Yours alone: 
   skill `curate-knowledge`. When the setup names that skill and none by that name is there, it's imported from the
   package through the skill import's checks (loam.skills.examine, save) inside the setup's one write, so a refusal
   leaves nothing made; one you have by that name is kept as it is, never replaced.
+- **Make it intelligent** (#93, ADR 0019's amendment 2026-12-18): with `base_id`, the notes base kept in loam too. The
+  status adds agents here and what they run on (`_runnable`), and the base's own pieces (`_base_status`): its notes as a
+  source of the job, filed in it; its folder, lint and the curator's task for it; the index loam generates; AGENTS.md.
+  The setup checks agents and their provider before the write (`_intelligent`), makes your assistant in the same write
+  (agent_setup.assistant), a new curator on what the assistant runs on, the base's settings (`_configure`), and puts
+  every note there now in the job's ledger as dealt with (ingest.dealt_before). AGENTS.md is written after it, only
+  when there's none (`_agents_md`): the status says it's missing until then, and pressing again finishes it.
 """
 
 import io

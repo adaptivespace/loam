@@ -274,9 +274,10 @@ def _material(acc: notes.Access, path: str, entry: dict, filed: frozenset[str]) 
     return not (acc.config.local and (notes.by_agent(entry["_frontmatter"]) or path in filed))
 
 
-# The ledger's run for the notes a base had when it was made intelligent (#93): no run has it (ids start at 1), and
-# nothing that lists a run's reports shows its rows (LEDGER, `_explained`, a run's cap); `pending` alone reads them.
-BEFORE = 0
+# The ledger's run for the notes a base had when it was made intelligent (#93): no run has it (ids start at 1; the e2e
+# server's stand-in for a run's report is 0), and nothing that lists a run's reports shows its rows (LEDGER, `_explained`,
+# a run's cap); `pending` alone reads them.
+BEFORE = -1
 BEFORE_REASON = "There before the curator started on these notes: left where it is"
 
 
