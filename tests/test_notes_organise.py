@@ -576,3 +576,38 @@ def test_rows_of_a_batch_refused_under_the_lock_never_stay(owner, app, conn, mix
     sync(app, mixed)
     done = organise(owner, mixed)
     assert conn.execute("SELECT count(*) FROM note_log WHERE path_before IS NOT NULL").fetchone()[0] == done["moved"]
+
+
+@pytest.mark.parametrize("kind", ["organise", "back"])
+def test_a_commit_a_look_stored_before_the_branch_went_back_is_taken_out(owner, app, conn, mixed, settings, monkeypatch, kind):
+    """A look between the branch moving and a folder that can't follow stores the commit it finds; the branch goes back,
+    and so does the ask: nothing moved, so it's as it was, your Inbox entry too."""
+    from loam.integrations import core
+    folder = folder_of(settings, mixed)
+    propose(curator_of(app, owner, conn), mixed, {"Ideas/Compost.md": "Concepts"})
+    if kind == "back":
+        organise(owner, mixed)
+    head, want = git(folder, "rev-parse", "HEAD").strip(), state(owner, mixed)["state"]
+    entries = unplanned(conn)
+    real, hard = vault.Repo.git, []
+
+    def git_(self, *args, **kw):
+        if args[:3] == ("reset", "-q", "--hard"):
+            hard.append(1)
+            if len(hard) == 2:  # the batch's own: a look first, then the folder fails
+                with closing(db.connect(settings.db_path)) as c:
+                    notes_organise._landed(c, self, c.execute("SELECT * FROM note_organise").fetchone())
+                    assert c.execute("SELECT commit_sha, back_sha FROM note_organise").fetchone()[kind == "back"] is not None  # it found it
+                raise core.IntegrationError("the folder in loam's data: git reset failed (no space left)")
+        return real(self, *args, **kw)
+    monkeypatch.setattr(vault.Repo, "git", git_)
+    path = f"{UI}/vaults/{mixed}/organise" + ("/back" if kind == "back" else "")
+    r = owner.post(path, json={"head": head, "leave": []}) if kind == "organise" else owner.post(path)
+    monkeypatch.undo()
+    assert r.status_code == 422, r.text
+    assert git(folder, "rev-parse", "HEAD").strip() == head
+    assert state(owner, mixed)["state"] == want and unplanned(conn) == entries
+    assert conn.execute("SELECT count(*) FROM note_log WHERE commit_sha NOT IN (SELECT commit_sha FROM note_organise WHERE commit_sha IS NOT NULL)"
+                        " AND path_before IS NOT NULL").fetchone()[0] == 0
+    r = owner.post(path, json={"head": head, "leave": []}) if kind == "organise" else owner.post(path)
+    assert r.status_code == 200 and r.json()["moved"] > 0, r.text

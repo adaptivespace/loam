@@ -381,7 +381,17 @@ def _commit_of(repo: vault.Repo, kind: str, row: sqlite3.Row) -> tuple[str, date
 def _landed(conn: sqlite3.Connection, repo: vault.Repo, row: sqlite3.Row) -> sqlite3.Row:
     """The ask as git has it: Organise's or Put back's commit that loam made and stopped before storing (an error, or
     loam stopping, between the branch moving and its database write) is found (`_commit_of`) and stored now, with its
-    note_log rows' commit."""
+    note_log rows' commit. A commit stored counts only while the branch has it: one a look stored before the batch took
+    the branch back (the folder couldn't follow, `Vault._batch`) is taken out again, its rows with it, and the ask is
+    where it was (your Inbox entry back, for Organise's)."""
+    for kind, column, when in (("back", "back_sha", "back_at"), ("organise", "commit_sha", "organised_at")):
+        if row[column] and not repo.ok("merge-base", "--is-ancestor", row[column], "HEAD"):
+            with db.write(conn):
+                conn.execute(f"UPDATE note_organise SET {column} = NULL, {when} = NULL WHERE id = ?", (row["id"],))
+                conn.execute("DELETE FROM note_log WHERE vault_id = ? AND commit_sha = ?", (row["vault_id"], row[column]))
+                row = conn.execute("SELECT * FROM note_organise WHERE id = ?", (row["id"],)).fetchone()
+                if kind == "organise":
+                    _tell(conn, row)
     for kind, column, when in (("organise", "commit_sha", "organised_at"), ("back", "back_sha", "back_at")):
         if row[column]:
             continue
@@ -399,7 +409,7 @@ def _landed(conn: sqlite3.Connection, repo: vault.Repo, row: sqlite3.Row) -> sql
 def _row(conn: sqlite3.Connection, request: Request, acc: notes.Access) -> sqlite3.Row | None:
     """The base's last ask (`_current`), as git has it (`_landed`)."""
     row = _current(conn, acc.id)
-    if row is None or row["back_sha"]:
+    if row is None:
         return row
     with notes.reading():
         return _landed(conn, notes._repo(request, acc), row)
