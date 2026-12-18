@@ -271,7 +271,7 @@
             <p>Articles you add in the Reader are filed here too.</p>
           {/if}
           {#if plan && chief === null}<p>{runsOn(plan, 'Your assistant')}</p>{/if}
-          {#if plan && !st.agent}<p>{runsOn({ ...plan, max_cost_usd: 0 }, 'The curator')}</p>{/if}
+          {#if plan && !st.agent}<p>{runsOn(plan, 'The curator')}</p>{/if}
           <details class="more">
             <summary>Change</summary>
             <div class="change">
@@ -341,7 +341,7 @@
   .soul { font-family: var(--mono); font-size: var(--fs-sm); }
   .tick { display: inline-flex; align-items: center; gap: var(--s2); min-height: 32px; cursor: pointer; }
   .tick input { accent-color: var(--accent); margin: 0; }
-  .link { min-height: 24px; border: 0; background: none; padding: 0; color: var(--ink-2); text-decoration: underline; font: inherit; }
+  .link { min-height: 44px; border: 0; background: none; padding: 0; color: var(--ink-2); text-decoration: underline; font: inherit; }
   .iconbtn { width: 44px; height: 44px; margin: -6px -10px 0 0; display: grid; place-items: center; border: 0; border-radius: var(--radius);
     background: none; color: var(--ink-3); cursor: pointer; }
   .iconbtn:hover { background: var(--hover); color: var(--ink); }

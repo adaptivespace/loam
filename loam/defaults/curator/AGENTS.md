@@ -4,7 +4,7 @@ loam's curator, an agent, reads this note before it files anything here, and fol
 
 ## Your notes
 
-The notes you write are yours. The curator never moves, renames or rewrites them, and never changes your words. Outside `{{folder}}` it changes nothing; inside it, it may add properties at the top of a note of yours, and links or lines below your text. The notes you had before the curator started are left as they are.
+The notes you write are yours. The curator never moves, renames or rewrites them, and never changes your words. It may add properties at the top of a note of yours, and links below your text; its own notes go only in `{{folder}}`. The notes you had before the curator started are left where they are.
 
 ## The wiki, in `{{folder}}`
 

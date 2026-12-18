@@ -241,7 +241,8 @@ def _target(conn: sqlite3.Connection, acc: notes.Access, source: dict, scope: li
 
 def _added(conn: sqlite3.Connection, vault_id: int) -> dict[tuple[str, str], set[str]]:
     """(path, blob) → the blobs agents' changes made it from (note_log), in a base kept in loam: changes that only add to
-    your note (loam.notes.agents_change), or to an agent's, which is never a source."""
+    your note (loam.notes.agents_change), or to an agent's, which is never a source; and the links loam rewrote in it when
+    a note it links to moved (loam.notes `_relinked`, #93)."""
     out: dict[tuple[str, str], set[str]] = {}
     for path, blob, before in conn.execute("SELECT path, blob, blob_before FROM note_log WHERE vault_id = ? AND blob_before IS NOT NULL", (vault_id,)):
         out.setdefault((path, blob), set()).add(before)
@@ -319,9 +320,13 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
             dormant = unread(conn, agent, vault_id, acc.vault["name"], acc.vault["name"], agents.vault_level_of(acc.vault))
         added = _added(conn, vault_id) if acc.config.local else {}
         filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (vault_id,))) if acc.config.local else frozenset()
+        loose: dict[tuple[str, str], set[str]] = {}  # `added` whatever the path: a note from before is known by its blob, moved too
+        for (_, blob), befores in added.items():
+            loose.setdefault(("", blob), set()).update(befores)
         for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and _material(acc, path, entry, filed) and not _dealt(lambda sha: (vault_id, path, sha) in done or (vault_id, sha) in before, path, entry["etag"], added) \
+            if source and _material(acc, path, entry, filed) and not _dealt(lambda sha: (vault_id, path, sha) in done, path, entry["etag"], added) \
+                    and not _dealt(lambda sha: (vault_id, sha) in before, "", entry["etag"], loose) \
                     and (entry["updated"] or "")[:10] >= (job["since"] or ""):
                 if dormant is None:
                     found[(vault_id, path)] = (acc, source, entry)

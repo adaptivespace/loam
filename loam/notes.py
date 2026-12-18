@@ -602,6 +602,8 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
         return written
     head = vault.Repo(writer.ctx).head()
     with db.write(conn):  # a note in a hidden path is never an item, whoever wrote it (ADR 0019); a file never is
+        if acc.config.local and written.also:  # links rewritten in other notes (a rename): the ingest's chain, as an agent's addition is
+            _relinked(conn, acc, written.also, principal, run_id, head)
         if "data" not in op.fields and op.action != "batch":  # a batch's notes are all `also`
             store.store_item(conn, acc.source, kind, None if hidden(acc, written.remote_key) else written.item, written.remote_key)
         for key in written.removed:
@@ -620,6 +622,21 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
     store.add_log(conn, acc.id, trigger="write", action="write", outcome="ok", message=f"{acc.source['name']}: {what}",
                   details={"remote_key": written.remote_key, "commit": head}, by=principal)
     return written
+
+
+def _relinked(conn: sqlite3.Connection, acc: Access, items, principal: int | None, run_id: int | None, head: str) -> None:
+    """In a base kept in loam, each note this write changed besides its own (the links a rename rewrote; a batch's notes
+    that were there), from the blob loam held to the one it made, in note_log as an agent's addition is (`blob_before`,
+    `blob`), so loam.ingest `_dealt` takes it as the version it was: rewriting a link isn't new material, nor a reason to
+    ask a settled lint question again (#93). Before the items are stored. By the writer (you, for a rename), never a run's
+    report: `change_json` names only agents."""
+    held = {r["remote_key"]: r["etag"] for r in conn.execute(
+        f"SELECT remote_key, etag FROM item WHERE source_id = ? AND remote_key IN ({','.join('?' * len(items))})",
+        (acc.source["id"], *(i.remote_key for i in items)))}
+    rows = [(store.now_iso(), principal if principal is not None else agents.OWNER_ID, run_id, acc.id, i.remote_key, head, held[i.remote_key], i.etag)
+            for i in items if held.get(i.remote_key) not in (None, i.etag)]
+    conn.executemany("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha, blob_before, blob)"
+                     " VALUES (?, ?, ?, ?, ?, 'update', ?, ?, ?)", rows)
 
 
 def check_level(conn: sqlite3.Connection, acc: Access, path: str | None, principal: int | None, run_id: int | None) -> None:
@@ -1610,7 +1627,7 @@ def change_json(conn: sqlite3.Connection, acc: Access, c: dict, names: dict[int,
     paths = [p for p in c["paths"] if listed(acc, p)]
     if c["paths"] and not paths:
         return None
-    made = conn.execute("SELECT agent_id, run_id FROM note_log WHERE vault_id = ? AND commit_sha = ? ORDER BY id LIMIT 1",
+    made = conn.execute(f"SELECT agent_id, run_id FROM note_log WHERE vault_id = ? AND commit_sha = ? AND agent_id > {agents.OWNER_ID} ORDER BY id LIMIT 1",
                         (acc.id, c["sha"])).fetchone()
     return {"sha": c["sha"], "at": store.now_iso(c["at"]), "author": c["author"], "provenance": provenance(acc, (c["author"], c["email"], c["at"])),
             "agent": names[made["agent_id"]] if made else None, "run_id": made["run_id"] if made else None,

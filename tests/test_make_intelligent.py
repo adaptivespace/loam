@@ -95,7 +95,7 @@ def test_one_press_sets_up_the_whole_base_and_a_second_changes_nothing(owner, co
     # the curator runs on what the assistant runs on; the narrowest that works; a new agent's clearance, so no code
     assert (curator["runtime"], curator["provider"], curator["model"]) == (assistant["runtime"], assistant["provider"], assistant["model"])
     assert set(curator["scopes"]) == set(ks.CURATOR_SCOPES) and curator["vault_grants"] == [{"vault_id": ready, "level": "write"}]
-    assert curator["clearance"] == "restricted" and curator["skills"]
+    assert curator["clearance"] == "restricted" and curator["skills"] and curator["max_cost_usd"] == agent_setup.ASSISTANT_COST
     job = out["job"]
     assert (job["name"], job["agent_id"], job["reader_vault_id"]) == (ks.JOB_NAME, curator["id"], ready)
     assert job["sources"] == [{"vault_id": ready, "patterns": [ks.WHOLE], "target_vault_id": ready}]
@@ -106,6 +106,8 @@ def test_one_press_sets_up_the_whole_base_and_a_second_changes_nothing(owner, co
     assert out["base"] == {"id": ready, "name": out["base"]["name"], "folder": ks.FOLDER, "index": "knowledge/index.md", "agents_md": True}
     agents_md = owner.get(f"{UI}/vaults/{ready}/notes/AGENTS.md").json()
     assert "`knowledge/Concepts/`" in agents_md["body"] and "`knowledge/index.md`" in agents_md["body"] and "{{" not in agents_md["body"]
+    # what the curator may do to your notes anywhere, no more: properties and links, never your words (#92's rule)
+    assert "links below your text" in agents_md["body"] and "changes nothing" not in agents_md["body"]
     # every evening at 21:00, every Sunday at 20:00, in loam's timezone: due then, there
     tasks = {r["title"]: r for r in conn.execute("SELECT * FROM goal WHERE deleted_at IS NULL AND assignee_id = ?", (curator["id"],))}
     assert (tasks[ks.FILING_TITLE]["recur_freq"], tasks[ks.FILING_TITLE]["start_time"]) == ("daily", "21:00")
@@ -285,4 +287,66 @@ def test_on_an_openrouter_key_the_curator_runs_where_the_assistant_does(owner, a
     picked = ("opencode", "openrouter", names[agent_setup.ASSISTANT]["model"])
     assert (names[agent_setup.ASSISTANT]["runtime"], names[agent_setup.ASSISTANT]["provider"]) == picked[:2] and picked[2]
     assert (names["Curator"]["runtime"], names["Curator"]["provider"], names["Curator"]["model"]) == picked
-    assert names["Curator"]["max_cost_usd"] == 0  # uncapped, as the Reader's setup makes a curator: the summary says so
+    assert names["Curator"]["max_cost_usd"] == agent_setup.ASSISTANT_COST  # the assistant's cap, said on the summary
+
+
+def test_a_rename_that_rewrites_links_in_notes_from_before_files_none_of_them(owner, conn, ready):
+    """Review of #93: loam rewrites the links to a renamed note in the notes that have them; that's not new material."""
+    write(owner, ready, "Ideas/A.md", "An idea.\n")
+    write(owner, ready, "Ideas/B.md", "See [[Ideas/A]] and [[A]].\n")
+    assert press(owner, ready).status_code == 200
+    moved = owner.patch(f"{UI}/vaults/{ready}/notes/Ideas/A.md", json={"rename": "Archive/A2.md"})
+    assert moved.status_code == 200, moved.text
+    b = owner.get(f"{UI}/vaults/{ready}/notes/Ideas/B.md").json()["body"]
+    assert "A2" in b  # loam rewrote it
+    job, curator = ingest._reader_job(conn, there=False), conn.execute("SELECT * FROM agent WHERE name = 'Curator'").fetchone()
+    assert [e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]] == []
+    # the rename's commit is still yours, not an agent's
+    changes = owner.get(f"{UI}/vaults/{ready}/changes").json()["changes"]
+    assert changes[0]["agent"] is None
+
+
+def test_a_note_from_before_the_curator_added_to_stays_dealt_with_when_renamed(owner, app, conn, ready):
+    """Review of #93: the curator's addition is by path, the note from before by its blob: renamed, both still hold."""
+    from test_mcp import bearer, run_as
+
+    assert press(owner, ready).status_code == 200
+    curator = conn.execute("SELECT * FROM agent WHERE name = 'Curator'").fetchone()
+    orch = bearer(app, owner.post(f"{UI}/orchestrator/tokens").json()["token"])
+    agent = bearer(app, owner.post(f"{UI}/agents/{curator['id']}/tokens").json()["token"])
+    agent.id = curator["id"]
+    run = run_as(app, owner, orch, agent)
+    added = run.patch(f"/api/v1/vaults/{ready}/notes/{MINE}", json={"append": "\n\n### Related to\n- [[Garden]]\n"})
+    assert added.status_code == 200, added.text
+    job = ingest._reader_job(conn, there=False)
+    assert [e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]] == []
+    assert owner.patch(f"{UI}/vaults/{ready}/notes/{MINE}", json={"rename": "Archive/Garden.md"}).status_code == 200
+    assert [e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]] == []
+
+
+def test_your_agents_md_in_any_case_is_kept_and_none_is_added(owner, conn, ready):
+    write(owner, ready, "agents.md", "My own instructions.\n")
+    done = press(owner, ready)
+    assert done.status_code == 200 and done.json()["complete"], done.text
+    assert "AGENTS.md" not in paths(owner, ready) and owner.get(f"{UI}/vaults/{ready}/notes/agents.md").json()["body"] == "My own instructions.\n"
+
+
+def test_a_filing_task_whose_ceiling_is_below_the_base_is_said_and_never_passed_over(owner, conn, ready, monkeypatch):
+    """Review of #93: your articles go elsewhere, and the filing task's ceiling lets it read them but not the base."""
+    remote = VaultRemote(monkeypatch, url="https://github.test/owner/wiki.git", notes={"Daily/x.md": "x\n"})
+    wiki = connect(owner, remote, name="Wiki", tags=("wiki",), lint_paths=["Knowledge/"])
+    filer = owner.post(f"{UI}/agents", json={"name": "Filer", "scopes": ["write", "reading"], "vault_grants": [{"vault_id": wiki, "level": "write"}],
+                                            "clearance": "private", "code": owner.code()}).json()["id"]
+    assert owner.post(f"{UI}/ingest/jobs", json={"name": "reading", "agent_id": filer, "reader_vault_id": wiki,
+                                                 "sources": [{"vault_id": wiki, "patterns": ["Daily/**"], "target_vault_id": wiki}]}).status_code == 201
+    assert press(owner, ready, agent=None, agent_id=filer).json()["complete"]
+    conn.execute("UPDATE goal SET ceiling = 1 WHERE title = ? AND created_by_id = 0", (ks.FILING_TITLE,))  # restricted
+    conn.execute("UPDATE integration SET config_json = json_set(config_json, '$.level', 'private') WHERE id = ?", (ready,))
+    conn.commit()
+    got = status(owner, ready)
+    ceiling = next(i for i in got["missing"] if i["item"] == "ceiling")
+    assert not ceiling["fixable"] and "ceiling below private" in ceiling["text"]
+    before = counts(conn)
+    r = press(owner, ready, agent=None, agent_id=filer, assistant=None)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "setup_incomplete") and "ceiling below private" in r.text
+    assert counts(conn) == before

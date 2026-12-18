@@ -176,7 +176,7 @@ def status(conn: sqlite3.Connection, today: date, base_id: int | None = None, re
             missing.append(_item("agent", "The agent that filed your reading was deleted: choose your curator."))
         else:
             out["agent"] = {"id": agent["id"], "name": agent["name"]}
-            missing += _agent_missing(conn, job, agent, found, today)
+            missing += _agent_missing(conn, job, agent, found, today, base)
         if found is not None:
             lint, _ = _linter(conn, found["id"])
             out["lint_job"] = vault_lint.job_json(lint) if lint is not None else None
@@ -194,8 +194,10 @@ def status(conn: sqlite3.Connection, today: date, base_id: int | None = None, re
     return out
 
 
-def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Row, found: sqlite3.Row | None, today: date) -> list[dict]:
-    """What the job's live agent lacks for a run to take an article (`found`: the job's Reader vault, None when gone)."""
+def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Row, found: sqlite3.Row | None, today: date,
+                   base: sqlite3.Row | None = None) -> list[dict]:
+    """What the job's live agent lacks for a run to take an article (`found`: the job's Reader vault, None when gone;
+    `base`: the notes base made intelligent, whose notes the filing reads too, so its task's ceiling must let it)."""
     name, missing = agent["name"], []
     if agent["state"] == "paused":
         missing.append(_item("paused", f"{name} is paused, so it never runs: resume it in Settings → Agents.", False))
@@ -222,7 +224,7 @@ def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Ro
         if hold is not None and hold.why != ingest.LINT_PATHS:  # a level, or a clearance: only the clearance is the setup's
             missing.append(_item("held", hold.reason(name), hold.why == ingest.CLEARANCE))
     # What a filing run reads: your reading library, and the vault's notes it's handed as link candidates.
-    level = max([levels.own(conn)["reading"], *([agents.vault_level_of(found)] if found else [])], key=levels.rank)
+    level = max([levels.own(conn)["reading"], *(agents.vault_level_of(v) for v in (found, base) if v is not None)], key=levels.rank)
     return missing + _task_items("filing_task", _tasked(conn, agent["id"], FILING_TITLE, FILING_NOTES.format(job=job["name"]), level, today),
                                  name, FILING_TITLE, level, f"No repeating task asks {name} to file your reading, so it never runs.")
 
@@ -525,10 +527,10 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         clearance = body.clearance or (curator["clearance"] if curator is not None else levels.NEW_AGENT)
         if held := _source_clearance(conn, sources, vault_id, curator["name"] if curator is not None else body.agent.name, clearance, job is None):
             raise ApiError(409, "setup_incomplete", " ".join(i["text"] for i in held), extra={"missing": held})
-        if curator is None:  # made intelligent: it runs on what your assistant runs on (agent_setup._definition)
+        if curator is None:  # made intelligent: it runs on what your assistant runs on (agent_setup._definition), with its cap
             runs = {k: plan[k] for k in ("runtime", "provider", "model")} if plan is not None else {}
             made = agents.AgentCreate(**(body.agent.model_dump() | runs), scopes=CURATOR_SCOPES, vault_grants=_widened([], need), skills=skilled,
-                                      clearance=body.clearance or levels.NEW_AGENT)
+                                      clearance=body.clearance or levels.NEW_AGENT, max_cost_usd=agent_setup.ASSISTANT_COST if plan is not None else 0)
             curator = agents.create(conn, agents._fields(made.model_dump(exclude={"code"})))
         else:
             grants, held = _widened(agents.vault_grants(curator), need), set(agents.skills(curator))
@@ -552,7 +554,7 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         if fresh:
             ingest.dealt_before(conn, job["id"], curator["id"], body.base_id)
         today = now.date()
-        reads = max(levels.own(conn)["reading"], agents.vault_level_of(found), key=levels.rank)
+        reads = max(levels.own(conn)["reading"], *(agents.vault_level_of(v) for v in tended), key=levels.rank)
         if _tasked(conn, curator["id"], FILING_TITLE, line := FILING_NOTES.format(job=job["name"]), reads, today) is False:
             _task(conn, curator["id"], FILING_TITLE, line, body.filing_at, {"freq": "daily"}, now)
         for row in tended:

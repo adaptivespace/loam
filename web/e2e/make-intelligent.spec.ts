@@ -62,7 +62,7 @@ test.describe('desktop', () => {
     await expect(summary).toContainText('filing every evening at 21:00, and a check of the whole wiki every Sunday at 20:00');
     await expect(summary).toContainText('The notes you have now stay where they are, as they are.');
     await expect(summary).toContainText('Articles you add in the Reader are filed here too.');
-    await expect(summary).toContainText(/Your assistant runs on your Claude plan.+stops a run once it uses \$2 of your plan\..*The curator runs on your Claude plan, with Claude Code’s own model, with no cap on what a run costs/);
+    await expect(summary).toContainText(/Your assistant runs on your Claude plan.+stops a run once it uses \$2 of your plan\..*The curator runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses \$2 of your plan/);
     await expect(list(page)).not.toContainText(/GitHub|Obsidian/);
     await expect(summary.getByRole('button', { name: 'Make it intelligent' })).toHaveCount(1);
     await audit(page);
@@ -110,6 +110,8 @@ test.describe('phone', () => {
     await open(page).tap();
     const summary = step(page, 'Your knowledge base');
     await expect(heading(page, 'Your knowledge base')).toBeFocused();
+    const quiet = await summary.getByRole('button', { name: 'Only the assistant' }).boundingBox();
+    expect(quiet!.height).toBeGreaterThanOrEqual(44); // a touch target
     await summary.getByText('Change', { exact: true }).tap();
     await expect(summary.getByLabel('Curator’s instructions')).toBeVisible();
     await fits(page);
