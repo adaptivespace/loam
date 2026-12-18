@@ -446,6 +446,13 @@ def vault_read(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
         "SELECT id FROM agent WHERE deleted_at IS NULL AND state = 'enabled'"))
 
 
+def chief_reads(conn: sqlite3.Connection, row: sqlite3.Row) -> bool | None:
+    """Whether your chief of staff may read the vault now (`vault_level`, the vault switched on); None when you have
+    none. What the Notes page asks before it offers Change… (#87), which your chief of staff makes."""
+    chief = chief_of_staff(conn)
+    return None if chief is None else bool(row["enabled"]) and bool(vault_level(conn, chief["id"], row["id"]))
+
+
 def vault_dormant(conn: sqlite3.Connection, agent_id: int, vault_id: int) -> bool:
     """Whether the live agent has a grant on the vault that reads nothing, the vault being above its clearance (ADR
     0066): loam.notes answers `403 clearance` for it, where no grant at all is `404`."""

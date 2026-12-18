@@ -29,6 +29,10 @@ The conversation carries its anchor (loam.chat: `Anchor`, `chat_anchor`): the no
   passage: quoted in the prompt at the anchor's version, its change the whole new text, applied by the same rules,
   except that any change to the note since the proposal's version is a conflict: there's nothing to find again. A
   longer one is asked about only (no `passage`, no tool): edits need a selection.
+- **A change in place** (#87, POST /chat/changes, `post_change`): a selected passage, a request to your chief of staff
+  in a conversation marked `edit` (loam.chat), whose run reads up to the note's vault's level (chat.ceiling, ADR 0066).
+  There's no Apply: the page puts the proposal into the editor, kept unless you undo it, so the level rule is checked
+  here instead: a proposal from a run above the vault's level is refused, as is any after a run's first.
 """
 
 import re
@@ -38,11 +42,11 @@ from datetime import UTC, datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from loam import agents, chat, db, notes, secrets, wake
+from loam import agents, chat, db, levels, notes, secrets, wake
 from loam.errors import NotFound
 from loam.http import ApiError, get_db
 from loam.integrations import core, vault
@@ -93,21 +97,28 @@ def prompt(conn: sqlite3.Connection, turn: sqlite3.Row) -> str | None:
     if not reachable:
         return None
     return about(a, agents.vault(conn, a["vault_id"])["name"], notes.unchangeable(conn, a["vault_id"], a["path"]),
-                 behind=now is not None and now["etag"] != a["etag"])
+                 behind=now is not None and now["etag"] != a["etag"], edit=chat.is_edit(conn, turn["conversation_id"]))
 
 
 BEHIND = (" The note has changed since this version (your owner's last message couldn't read it again, or they edited it"
           " since), so a change proposed now won't apply: tell your owner, and ask them to send their message again.")
 
 
-def about(a: sqlite3.Row | dict, name: str, why: tuple[str, str] | None, *, behind: bool = False) -> str:
+EDIT = ("Your owner asked for a change to the passage in place: call the propose_change tool once, with the whole new text of"
+        " exactly this passage, which replaces it in the note (your owner can undo it); never change the note any other way."
+        " Reply in one short sentence. When the passage needs no change, or you can't make it, propose none and say why in"
+        " one short sentence.")
+
+
+def about(a: sqlite3.Row | dict, name: str, why: tuple[str, str] | None, *, behind: bool = False, edit: bool = False) -> str:
     """The prompt's words about the anchor `a` in the vault `name`, `why` no change may be applied to its note, or None.
     `behind`: a whole note changed since the anchor's version, which a skipped refresh (chat._rewhole) or an edit
-    after your message leaves so; said, the tool still offered, as you may be typing while the run starts."""
+    after your message leaves so; said, the tool still offered, as you may be typing while the run starts. `edit`: a
+    change in place's request (#87)."""
     if _whole(a):
         return _whole_prompt(a, name, why, behind)
     then = (f"Its note can't take a change to part of it ({why[1]}), so propose none: answer, and give any new text in your reply."
-            if why else "When your owner asks you to change the passage (rewrite, expand, shorten or correct it), call the propose_change"
+            if why else EDIT if edit else "When your owner asks you to change the passage (rewrite, expand, shorten or correct it), call the propose_change"
             " tool with the whole new text of exactly this passage, which replaces it once your owner applies it; never change the"
             " note any other way, and say in your reply what you changed. When they only ask about it, answer and propose nothing.")
     return (f"This chat is about a passage of your owner's note `{a['path']}` in the vault {name} (id {a['vault_id']}). The passage"
@@ -197,8 +208,24 @@ def propose(request: Request, conn: sqlite3.Connection, run_id: int | None, text
         now = proposable(conn, run_id)  # still its turn, and the anchor still at the version this was checked against
         if now is None or now[1]["etag"] != a["etag"]:
             raise ApiError(409, "passage_changed", "The passage changed while you proposed: your owner applied another change. Say so in your reply")
+        if chat.is_edit(conn, turn["conversation_id"]):
+            _in_place(conn, run_id, now[0], a["vault_id"])
         conn.execute("UPDATE chat_message SET proposal = ?, proposal_etag = ?, proposal_applied_at = NULL WHERE id = ?", (text, a["etag"], turn["id"]))
     return {"proposed": True, "length": len(text), "note": a["path"]}
+
+
+def _in_place(conn: sqlite3.Connection, run_id: int, turn: sqlite3.Row, vault_id: int) -> None:
+    """A change in place goes into the note with no Apply of yours, so ADR 0066's write rule is checked here: refused
+    from a run above the note's vault's level now (its ceiling kept it at the level the vault had when it started, and
+    the vault may have been lowered since), and after the run's first proposal, which is the one the page places."""
+    run_level = conn.execute("SELECT level FROM agent_run WHERE id = ?", (run_id,)).fetchone()[0]
+    found = agents.vault(conn, vault_id)
+    vault_level = levels.rank(agents.vault_level_of(found)) if found is not None else 0
+    if run_level > vault_level:
+        raise ApiError(403, "level", f"This run read {levels.LEVELS[run_level]} data, and the note's vault is {levels.LEVELS[vault_level]}:"
+                                     " nothing was proposed. Say in your reply that you can't change it in place")
+    if turn["proposal"] is not None:
+        raise ApiError(409, "proposed", "You proposed a change already, and only the first counts: say in your reply what you changed")
 
 
 def _proposal(conn: sqlite3.Connection, message_id: str) -> sqlite3.Row | None:
@@ -293,6 +320,33 @@ def post_proposal(request: Request, conn: Conn, body: ProposalIn) -> dict:
     out = propose(request, conn, getattr(request.state, "in_run", None), body.text)
     wake.chat(request)
     return out
+
+
+class ChangeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: chat.Text  # what to change: your words, or a preset's
+    anchor: chat.AnchorIn  # a selected passage: the whole note is changed by selecting all of it
+
+
+@owner_router.post("/chat/changes", status_code=201)
+def post_change(request: Request, conn: Conn, tasks: BackgroundTasks, body: ChangeIn) -> dict:
+    """A change in place (#87): your chief of staff asked to change the selected passage, in a conversation marked
+    `edit` (loam.chat). The conversation as POST /chat/conversations answers it, followed by the same routes. `409
+    no_chief_of_staff`, `422 no_passage` for the whole note, `403` for a note that takes no change, `409 above_vault` for a
+    #private note in a vault below `private`, `409 change_on_its_way` while another change to the note is, and the
+    chat's own refusals (`409 note_not_readable` when your chief of staff can't read the note)."""
+    chief = agents.chief_of_staff(conn)
+    if chief is None:
+        raise ApiError(409, "no_chief_of_staff", "Pick your chief of staff in Settings → Agents: it makes the change")
+    if body.anchor.from_ is None:
+        raise ApiError(422, "no_passage", "Select the text to change: to change the whole note, select all of it")
+    anchor, _ = chat._anchored(conn, request, body.anchor)
+    if why := notes.unchangeable(conn, anchor.vault_id, anchor.path):
+        raise ApiError(403, why[0], why[1])
+    tz, built = chat._tz(request), chat._built(request)
+    row = chat.create(conn, chief["id"], body.text, tz, anchor=anchor, built=built, edit=True)
+    wake.later(request, tasks)
+    return chat._conversation(conn, row["id"], tz, built=built)
 
 
 @owner_router.post("/chat/messages/{message_id}/apply")

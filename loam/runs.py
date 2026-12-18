@@ -208,7 +208,8 @@ def start(conn: sqlite3.Connection, agent_id: int, tz: ZoneInfo, *, built: froze
     """A new run of the agent's current version, and its run token: returns (row, token). The token exists only
     in this return value. Only a due agent starts: a chat turn ('chat'), Run now ('manual') or new inbox items
     ('inbox'), and only under its daily cap (its chat cap for a chat turn). A chat run takes its turn,
-    and is at least at its conversation's level from its start (ADR 0066). The latest version of each of its
+    and is at least at its conversation's level from its start (ADR 0066); a change in place's run reads up to its note's
+    vault's level (its ceiling, chat.ceiling). The latest version of each of its
     skills is recorded with it, and for an agent cleared for your profile the newest USER.md. Refused (409
     runtime_not_built) for an agent whose runtime the agent runner doesn't have (`built`)."""
     token, _ = tokens.mint(tokens.RUN_HEAD)
@@ -228,9 +229,10 @@ def start(conn: sqlite3.Connection, agent_id: int, tz: ZoneInfo, *, built: froze
         if capped := _capped(conn, agent, now, tz, trigger):
             raise capped
         given = skills.latest(conn, agents.skills(agent))  # the versions it gets, whatever is imported while it runs
-        # the lowest of its new tasks' and those its last run passed over
-        ceiling = None if trigger == "chat" else min((c for c in (_ceiling(conn, agent_id, box["since"], box["cursor"]),
-                                                                    _passed_over(conn, agent)) if c is not None), default=None)
+        # a chat turn's: a change in place's note's vault (chat.ceiling, #87); else the lowest of its new tasks' and those
+        # its last run passed over
+        ceiling = chat.ceiling(conn, chat.next_turn(conn, agent_id)["conversation_id"]) if trigger == "chat" else min(
+            (c for c in (_ceiling(conn, agent_id, box["since"], box["cursor"]), _passed_over(conn, agent)) if c is not None), default=None)
         profile = user_md.snapshot(conn, agent_id)  # USER.md as it is now, for an agent cleared for it (a change shows in its next run)
         if ceiling is not None and ceiling < levels.rank(levels.own(conn)["profile_read"]):
             profile = None  # above its ceiling: hidden, as everything above it is
@@ -244,7 +246,11 @@ def start(conn: sqlite3.Connection, agent_id: int, tz: ZoneInfo, *, built: froze
              0 if trigger == "chat" else box["depth"], box["cursor"], level, why or None, json.dumps(given), profile, ceiling),  # a chat turn is yours: depth 0
         ).lastrowid
         if trigger == "chat":
-            agents.taint(conn, run_id, *chat.take(conn, agent_id, run_id))  # a conversation above standard: at its level from its start
+            level, why = chat.take(conn, agent_id, run_id)
+            # A conversation above standard: at its level from its start. One above the run's ceiling (a change in place
+            # whose vault was lowered since) isn't handed at all: its bundle fetch fails the turn (chat.refuse).
+            if ceiling is None or level <= ceiling:
+                agents.taint(conn, run_id, level, why)
         else:
             conn.execute("UPDATE agent SET run_requested_at = NULL WHERE id = ?", (agent_id,))
     return _get(conn, run_id), token
@@ -379,7 +385,9 @@ def render(conn: sqlite3.Connection, run_id: int, api_url: str, store: secrets.S
         if interview:  # its draft is the Desk's, beside your library (ADR 0066 section 4)
             agents.taint(conn, run_id, levels.rank(levels.own(conn)["reading"]), "your reading library")
         about = passage.prompt(conn, turn)  # the passage the chat is about, if this run's agent may read its note now
-        cited, cited_vault = chat.source(conn, turn, periods.today(settings.timezone, datetime.fromisoformat(run["started_at"])))  # your date
+        # your date; a change in place is cited by nothing (#87): no source
+        cited, cited_vault = (None, None) if chat.is_edit(conn, turn["conversation_id"]) else chat.source(
+            conn, turn, periods.today(settings.timezone, datetime.fromisoformat(run["started_at"])))
         rendered = bundle.render(dict(run) | {"chat": conversation, "desk": interview, "passage": about, "source": cited, "source_vault": cited_vault},
                                  definition, f"{api_url}{tokens.PREFIX}",
                                  bundle.Keys(store, conn, settings), skills=_skills(conn, run), user_md=profile, chat=bundle.chat_files(files))
