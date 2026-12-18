@@ -59,7 +59,8 @@ def read(owner, base: int, path: str) -> dict:
 
 
 def updated(owner, base: int) -> dict[str, str]:
-    return {n["path"]: n["updated"] for n in owner.get(f"{UI}/vaults/{base}/notes").json()["notes"]}
+    """Each note's last change, to the second, as git keeps it (a write's own answer has its milliseconds)."""
+    return {n["path"]: n["updated"][:19] for n in owner.get(f"{UI}/vaults/{base}/notes").json()["notes"]}
 
 
 def pending(conn) -> list[str]:
@@ -188,7 +189,7 @@ def test_organise_moves_them_in_one_commit_and_changes_no_word(owner, app, conn,
     sync(app, mixed)
     assert updated(owner, mixed) == now
     # the Changes tab shows only what was added
-    sha = git(folder, "rev-parse", "HEAD")
+    sha = git(folder, "rev-parse", "HEAD").strip()
     diff = owner.get(f"{UI}/vaults/{mixed}/changes/{sha}/diff", params={"path": "knowledge/Concepts/Compost.md"}).json()
     added = [line for line in diff["diff"].splitlines() if line.startswith("+") and not line.startswith("+++")]
     assert added and all(line[1:].split(":")[0] in ("---", "title", "type", "created", "updated", "summary") for line in added), diff
@@ -262,7 +263,7 @@ def test_organise_is_all_or_nothing_when_the_folder_cant_follow(owner, app, conn
     from loam.integrations import core
     folder = folder_of(settings, mixed)
     propose(curator_of(app, owner, conn), mixed, {})
-    head, files = git(folder, "rev-parse", "HEAD"), sorted(git(folder, "ls-files").split("\n"))
+    head, files = state(owner, mixed)["head"], sorted(git(folder, "ls-files").split("\n"))
     real, hard = vault.Repo.git, []
 
     def git_(self, *args, **kw):
@@ -275,7 +276,7 @@ def test_organise_is_all_or_nothing_when_the_folder_cant_follow(owner, app, conn
     r = owner.post(f"{UI}/vaults/{mixed}/organise", json={"head": head, "leave": []})
     monkeypatch.setattr(vault.Repo, "git", real)
     assert r.status_code == 422 and "nothing was changed" in r.json()["error"]["message"], r.text
-    assert git(folder, "rev-parse", "HEAD") == head and sorted(git(folder, "ls-files").split("\n")) == files
+    assert git(folder, "rev-parse", "HEAD").strip() == head and sorted(git(folder, "ls-files").split("\n")) == files
     assert git(folder, "status", "--porcelain", "--untracked-files=all") == ""
     assert state(owner, mixed)["state"] == "ready"
     assert organise(owner, mixed)["moved"] > 0
