@@ -84,6 +84,7 @@
   import Icon from './Icon.svelte';
   import InkMenu from './InkMenu.svelte';
   import ListPane from './ListPane.svelte';
+  import MakeIntelligent from './MakeIntelligent.svelte';
   import NoteConflict from './NoteConflict.svelte';
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
@@ -490,6 +491,12 @@
       editor.focus();
     }
   });
+
+  // Make it intelligent (#91): while your chief of staff can't read the notes kept in loam, the list offers the short
+  // list that takes you to asking about them (MakeIntelligent.svelte); done, the vaults are read again, so Ask an agent
+  // and Change… are there at once.
+  let intelligent = $state<Vault | null>(null);
+  let intelligentFrom: HTMLElement | null = null;
 
   // No backup folder (Settings → Backups): the notes kept in loam say so, as loam's backup is their only other copy.
   let unbacked = $state(false);
@@ -1157,6 +1164,11 @@
   <button class="btn quiet" aria-label="{way}, reverse" title="Reverse the order" onclick={run}><span aria-hidden="true">⇅</span>{way}</button>
 {/snippet}
 
+{#if intelligent}
+  <MakeIntelligent vault={intelligent} ondone={() => void knowledge.load()}
+    onclose={() => { intelligent = null; (intelligentFrom?.isConnected ? intelligentFrom : listEl?.querySelector<HTMLElement>('input, button, a'))?.focus(); }} />
+{/if}
+
 {#if form}
   <NoteForm mode={form.mode} vaults={writable} start={form.start} notesOf={(v) => knowledge.notes[v] ?? []} onsubmit={submitForm} onclose={() => (form = null)} />
 {/if}
@@ -1190,6 +1202,10 @@
       {#each knowledge.inScope as v (v.id)}
         {#if v.local && unbacked}
           <p class="notice warn" role="status">Your notes aren’t backed up: loam has no backup folder. <a href="#/settings/backups">How to set one</a></p>
+        {/if}
+        {#if v.local && v.chief_reads !== true}
+          <p class="intelligent"><button class="btn" onclick={(e) => { intelligentFrom = e.currentTarget; intelligent = v; }}>Make it intelligent</button>
+            <span>Ask an assistant about your notes.</span></p>
         {/if}
         {#if ['failing', 'needs_attention'].includes(v.health)}
           <p class="notice danger" role="alert">{v.name} isn’t syncing: <a href="#/settings/sources/{v.id}">see it in Settings</a>.</p>
@@ -1609,6 +1625,7 @@
   .path { font-size: var(--fs-sm); overflow-wrap: anywhere; padding: 2px var(--s2); }
   .notice { font-size: var(--fs-sm); }
   .start { display: grid; justify-items: start; gap: var(--s3); }
+  .intelligent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: 0 0 var(--s3); font-size: var(--fs-sm); color: var(--ink-2); }
   .start p { margin: 0; color: var(--ink-2); text-wrap: pretty; }
   .start a { display: inline-flex; align-items: center; min-height: 24px; font-size: var(--fs-sm); color: var(--ink-2); }
   .notice ul { margin-top: var(--s1); padding-left: var(--s4); list-style: disc; }
