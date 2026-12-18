@@ -7,7 +7,9 @@
   // - `line`: on the Notes page, under "Intelligent.": the progress, "Working through your notes: 40 of 131, about 10
   //   evenings left", with Change (the same choice, in a native modal <dialog>, full screen on a phone) and Stop; read
   //   again every few seconds while "All of them now" works, so the count rises as it goes, with no duration (none is
-  //   measured yet). A run that failed says so, with Try again. Never asked: a line that asks. Only new: a quiet one.
+  //   measured yet). A run that failed says so, with Try again, offered too while no run is asked for nor running (a
+  //   run that ended reporting none, a curator resumed, the day after its run limit). Never asked: a line that asks.
+  //   Only new: a quiet one.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import Icon from './Icon.svelte';
@@ -124,7 +126,7 @@
       {:else if st.run === 'paused'}{st.curator} is paused: resume it in Settings → Agents.
       {:else if st.run === 'capped'}{st.curator} has had its runs for today: it goes on in the evenings.
       {:else if st.pace === 'now' && st.run === 'running'}{st.curator} is on it.{/if}</span>
-      {#if st.run === 'failed' && st.pace === 'now'}<button type="button" class="link" disabled={busy} onclick={() => choose('now')}>Try again</button>{/if}
+      {#if st.pace === 'now' && (st.run === 'failed' || st.run === null)}<button type="button" class="link" disabled={busy} onclick={() => choose('now')}>Try again</button>{/if}
       <button type="button" class="link" onclick={change}>Change</button>
       <button type="button" class="link" disabled={busy} onclick={() => choose('new')}>Stop</button></p>
   {:else if st.pace !== null && st.done}

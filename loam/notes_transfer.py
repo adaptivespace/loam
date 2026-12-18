@@ -53,7 +53,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from loam import db, ingest, notes, skills
-from loam.errors import Invalid
+from loam.errors import Invalid, NotFound
 from loam.http import ApiError, get_db, get_principal, get_today
 from loam.integrations import core, vault
 
@@ -406,7 +406,7 @@ def _import(request: Request, conn: sqlite3.Connection, acc: notes.Access, form,
         raise ApiError(409, "changed", "Your notes, or what you chose to import, changed since the preview, so nothing was"
                                        " imported: look at it again")
     if not planned.files:
-        return {"commit": None, "notes": 0, "images": 0, "curator": False}
+        return {"commit": None, "notes": 0, "images": 0, "curator": False, "pace": None}
     n = sum(p.endswith(".md") for p in planned.files)
     said = " and ".join(x for x in (f"{n} note{'s' * (n != 1)}" if n else "",
                                     f"{len(planned.files) - n} image{'s' * (len(planned.files) - n != 1)}" if len(planned.files) > n else "") if x)
@@ -437,8 +437,12 @@ def _pace(conn: sqlite3.Connection, request: Request, vault_id: int) -> str | in
     if job["backlog_pace"] != 0:
         return job["backlog_pace"]
     tz = ZoneInfo(request.app.state.settings.timezone)
+    try:
+        left = ingest.pending(conn, agent, job)[2].left
+    except (ApiError, NotFound):  # a grant gone: the import landed, and the curator's next run says what's wrong
+        return "now"
     with db.write(conn):
-        if ingest.pending(conn, agent, job)[2].left > notes_backlog.NOW_MAX:
+        if left > notes_backlog.NOW_MAX:
             conn.execute("UPDATE ingest_job SET backlog_pace = ? WHERE id = ?", (notes_backlog.SUGGESTED, job["id"]))
             return notes_backlog.SUGGESTED
         if notes_backlog._runnable(conn, agent, tz):  # all of them now: these too, at once

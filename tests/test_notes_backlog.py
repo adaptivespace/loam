@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from fake_vault import REAL_GIT
+from test_ingest import add as queue, article
 from test_integrations import sync
 from test_make_intelligent import press, ready, write  # noqa: F401 (ready: a fixture)
 from test_mcp import bearer, run_as
@@ -127,25 +128,33 @@ def test_the_counts_say_what_stays_out_and_match_what_runs_are_served(owner, app
     assert (got["done"], got["left"], got["run"]) == (5, 0, None) and asked(conn, agent.id) == 0
 
 
+def drain(run, job_row) -> list[dict]:
+    """Every batch the run is given, each reported as it comes, as a run does: what it was served, in order."""
+    out = []
+    while batch := served(run, job_row["name"]):
+        report(run, job_row["id"], batch)
+        out += batch
+    return out
+
+
 def test_new_notes_and_articles_come_first_and_the_backlog_gets_the_places_left_up_to_the_days_pace(owner, app, conn, mixed):
-    """Criterion 4: during the backlog, a new note is served ahead of it; the notes from before take what the cap
-    leaves, and no more than the day's pace, over however many runs."""
+    """Criterion 4: during the backlog, a new note and an article you queued are served ahead of it; the notes from
+    before take what the cap leaves, and no more than the day's pace, over however many runs."""
     pace(owner, mixed, 5)
     conn.execute("UPDATE ingest_job SET cap = 3, backlog_pace = 3")  # three a day, to see the day's pace bind before the backlog ends
     conn.commit()
     write(owner, mixed, "Fresh/New thought.md", "A new thought about the shed.\n")
+    queue(owner, article(conn, owner), "For the shed")
     orch, agent = curator_run(app, owner, conn)
     run = run_as(app, owner, orch, agent)
-    first = served(run, job(conn)["name"])
-    assert [s["path"] for s in first][0] == "Fresh/New thought.md" and "from_before" not in first[0]
-    assert len(first) == 3 and all(s.get("from_before") for s in first[1:])
-    report(run, job(conn)["id"], first)
+    first = drain(run, job(conn))
+    assert len(first) == 3
+    assert {s.get("path", s["kind"]) for s in first[:2]} == {"Fresh/New thought.md", "article"} and not any(s.get("from_before") for s in first[:2])
+    assert first[2]["from_before"]
     end(run)
-    run = run_as(app, owner, orch, agent)  # the same day: 2 of today's 3 are done, so one more, though the cap allows 3
-    second = served(run, job(conn)["name"])
-    assert len(second) == 1 and second[0]["from_before"]
-    report(run, job(conn)["id"], second)
-    assert served(run, job(conn)["name"]) == []
+    run = run_as(app, owner, orch, agent)  # the same day: 1 of today's 3 is done, so two more, though the backlog has four
+    second = drain(run, job(conn))
+    assert len(second) == 2 and all(s["from_before"] for s in second)
     write(owner, mixed, "Fresh/Later.md", "Another new thought.\n")  # a new note still comes: the pace is the backlog's
     assert [s["path"] for s in served(run, job(conn)["name"])] == ["Fresh/Later.md"]
     end(run)
@@ -320,3 +329,20 @@ def test_a_note_the_curator_added_to_after_its_place_was_proposed_is_still_organ
     etag = owner.get(f"{UI}/vaults/{mixed}/notes/Ideas/Idea 1.md").json()["etag"]
     assert put(owner, mixed, "Ideas/Idea 1.md", "Idea number 1, changed by me.\n", etag).status_code == 200
     assert "Ideas/Idea 1.md" in [x["path"] for x in organise_state(owner, mixed)["left"]]
+
+
+def test_a_finished_note_renamed_or_moved_is_not_done_again(owner, app, conn, mixed):
+    """A note from before, worked through, then renamed by you: still done, never served again."""
+    orch, agent = curator_run(app, owner, conn)
+    pace(owner, mixed, "now")
+    run = run_as(app, owner, orch, agent)
+    batch = served(run, job(conn)["name"])
+    report(run, job(conn)["id"], batch[:1])
+    end(run)
+    moved = owner.patch(f"{UI}/vaults/{mixed}/notes/{batch[0]['path']}", json={"rename": "Archive/Renamed.md"})
+    assert moved.status_code == 200, moved.text
+    got = backlog(owner, mixed)
+    assert (got["done"], got["left"]) == (1, 4)
+    run = run_as(app, owner, orch, agent)
+    assert "Archive/Renamed.md" not in [s["path"] for s in served(run, job(conn)["name"])]
+

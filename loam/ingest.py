@@ -355,10 +355,12 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
     (`Held`, `CLEARANCE`). Raises no run: a source raises it once it's served (`inputs`), so a held one never does. A
     vault the agent has no grant on is `404`, as before. Only what `_material` says is a source; agents' additions to one
     dealt with leave it so (`_dealt`). A note from before (`BEFORE`, by its blob) is a source only while the job has a
-    pace (`backlog_pace`), isn't #private, empty or too large, and no run has reported it: `Backlog` counts them all,
-    whatever the pace, and `job["since"]` never holds them back."""
+    pace (`backlog_pace`), isn't #private, empty or too large, and no run has reported it (any version of it agents'
+    additions or loam's moves lead to, by its blob, so one you rename stays done): `Backlog` counts them all, whatever
+    the pace, and `job["since"]` never holds them back."""
     rows = conn.execute("SELECT vault_id, path, sha, run_id FROM ingest WHERE job_id = ?", (job["id"],)).fetchall()
     done = {(r["vault_id"], r["path"], r["sha"]) for r in rows if r["run_id"] != BEFORE}  # what runs reported
+    done_blobs = {(v, sha) for v, _, sha in done}  # a note from before, reported, is done by its blob: renamed or moved too
     before = {(r["vault_id"], r["sha"]) for r in rows if r["run_id"] == BEFORE}  # a note from before, by its blob: moved or renamed too
     paced = job["backlog_pace"] is not None
     found: dict[tuple[int, str], tuple] = {}
@@ -395,6 +397,7 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
                 continue
             reported = _dealt(lambda p, sha: (vault_id, p, sha) in done, path, entry["etag"], added)
             if _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose):
+                reported = reported or _dealt(lambda _, sha: (vault_id, sha) in done_blobs, "", entry["etag"], loose)
                 kind = ("private" if path in acc.marked else "too_large" if (entry["size"] or 0) > vault.NOTE_MAX
                         else "empty" if not entry.get("_excerpt") else "done" if reported else "left")
                 counts["notes"] += 1
