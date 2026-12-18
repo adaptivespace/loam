@@ -9,11 +9,13 @@ only, and yours alone. These routes are /ui/api only (`owner_router`): no agent'
   that `plan`, and anything else (the base or the upload changed) is `409 changed`, nothing written. It's one commit,
   through the vault's own write (vault.Vault._batch: the run lock, `head` checked again under it).
 - **An upload is untrusted.** Refused whole, nothing written: not a zip, damaged, encrypted or packed in a way loam doesn't
-  read; a name that isn't UTF-8, absolute, with a backslash, a control character, an empty, `.` or `..` part, or a part
-  longer than a disk takes; a link or anything but a file or folder; two names that are one on a Mac's disk (case, or
-  Unicode's two ways to write an accent) in the upload or against your notes, or a file where a folder is; more than
-  ENTRIES_MAX members, a table of contents over DIRECTORY_MAX (zipfile reads it whole first), more than UNPACKED_MAX read
-  in all, counted as it's read, or a file that isn't the size its zip says. Nothing in it is unpacked to disk.
+  read; a path the write refuses (vault.path_problem, one check for both: not UTF-8, absolute, a backslash, a control
+  character, an empty, `.` or `..` part, a space at a name's start or end, a name longer than a disk takes, a path over
+  1,000 characters, a taken name's numbered one included); a link or anything but a file or folder; two names that are
+  one on a Mac's disk (case, or Unicode's two ways to write an accent) in the upload or against your notes, or a file
+  where a folder is; a path where your notes' folder has something loam doesn't keep (vault.Repo.occupied); more than
+  ENTRIES_MAX members, a table of contents over DIRECTORY_MAX (zipfile reads it whole first), sizes over UNPACKED_MAX in
+  all, or a file that isn't the size its zip says (each is read no further). Nothing in it is unpacked to disk.
 - **Skipped, and listed with why:** what's hidden (a name starting with `.`, which includes git's, Obsidian's and the agent
   tools' folders, and macOS's `__MACOSX/`), agents' instructions (`AGENTS.md`, `CLAUDE.md`, …), anything not a `.md`
   note or an image (a PNG, JPEG, GIF, WebP or AVIF by its name and its bytes, as pasting reads one) in Attachments/, a
@@ -27,10 +29,11 @@ only, and yours alone. These routes are /ui/api only (`owner_router`): no agent'
 
 import hashlib
 import json
-import re
 import sqlite3
+import lzma
 import stat
 import zipfile
+import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -51,8 +54,10 @@ from loam.integrations import core, vault
 
 MB = 1024 * 1024
 ENTRIES_MAX = 20_000  # a zip's members, its folders too, or a folder's files: a bomb guard, past any notes base's size
-DIRECTORY_MAX = 16 * MB  # a zip's table of contents, which zipfile reads whole before anything else
-UNPACKED_MAX = 1024 * MB  # bytes read in all, counted as they're read: twice the largest base measured (ADR 0072)
+# A zip's table of contents, which zipfile reads whole before anything else: 20,000 members of 300 bytes each (46 of its
+# own, a path of 200 and what Mac and Unix tools add), and at worst about 130,000 empty entries, some 60 MB parsed.
+DIRECTORY_MAX = 6 * MB
+UNPACKED_MAX = 1024 * MB  # bytes in all, as the sizes say and each read is held to: twice the largest base measured (ADR 0072)
 NOTE_MAX = vault.NOTE_MAX  # a note larger is skipped: loam opens none larger
 IMAGE_MAX = notes.FILE_MAX  # an image larger is skipped: loam serves none larger
 SHOWN = 500  # names taken and files skipped, each, in a preview's answer: their totals say how many more
@@ -145,23 +150,22 @@ def _rewound(f: BinaryIO):
     return nullcontext(f)
 
 
+def _encodes(path: str) -> bool:
+    try:
+        path.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def _shown(path: str) -> str:
     """A name as a message shows it: any control or format character as an escape."""
     return skills.printable(path[:300], "")
 
 
 def _problem(path: str) -> str | None:
-    """Why a path can't be one inside the base (vault.clean_path, and a disk's longest name), or None."""
-    try:
-        path.encode("utf-8")
-        vault.clean_path(path, normalize=False)
-    except (UnicodeEncodeError, ValueError):
-        return "its name isn't one a file inside your notes can have (absolute, .., a backslash or a control character)"
-    if re.match(r"[A-Za-z]:(/|$)", path):  # Windows's C:/
-        return "its name is absolute"
-    if any(len(part.encode()) > vault.NAME_MAX for part in path.split("/")):
-        return f"a name in its path is longer than {vault.NAME_MAX} bytes"
-    return None
+    """Why the write would refuse a file at `path` (vault.path_problem, the batch's own check), or None."""
+    return vault.path_problem(path)
 
 
 def _skipped(path: str) -> str | None:
@@ -197,7 +201,7 @@ def _bytes(member: Member, path: str, cap: int) -> bytes:
     try:
         with member.open() as f:
             data = f.read(min(member.size, cap) + 1)
-    except (zipfile.BadZipFile, EOFError, OSError, ValueError, NotImplementedError, RuntimeError) as exc:
+    except (zipfile.BadZipFile, EOFError, OSError, ValueError, NotImplementedError, RuntimeError, zlib.error, lzma.LZMAError) as exc:
         raise Refused(f"{_shown(path)} can't be read: the zip is damaged ({type(exc).__name__}).") from None
     if len(data) != member.size:
         raise Refused(f"{_shown(path)} isn't the size the zip says it is.")
@@ -207,18 +211,18 @@ def _bytes(member: Member, path: str, cap: int) -> bytes:
 def scan(members: Iterator[Member]) -> Scan:
     """What an upload holds (the module's docstring): refused whole (Refused), or each note and image to import, read
     once to know its sha, and each file skipped with why."""
-    out, read, n = Scan(), 0, 0
+    out, n = Scan(), 0
     names = vault.Names()
     wanted: list[tuple[str, Member]] = []
     for member in members:
         n += 1
         if n > ENTRIES_MAX:
             raise Refused(f"It holds more than {ENTRIES_MAX:,} files: import it in parts.")
-        if problem := _problem(member.path):
+        path = vault.nfc(member.path) if _encodes(member.path) else member.path
+        if problem := _problem(path):
             raise Refused(f"{_shown(member.path)}: {problem}.")
         if member.kind not in ("file", "dir"):
             raise Refused(f"{_shown(member.path)} is a link or a device: only files and folders are imported.")
-        path = vault.nfc(member.path)
         if member.kind == "dir" or (why := _skipped(path)):
             if member.kind != "dir":
                 out.skipped.append({"path": path, "why": why})
@@ -236,9 +240,6 @@ def scan(members: Iterator[Member]) -> Scan:
         raise Refused(f"It unpacks to more than {UNPACKED_MAX // MB:,} MB: import it in parts.")
     for path, member in wanted:
         data = _bytes(member, path, NOTE_MAX if path.endswith(".md") else IMAGE_MAX)
-        read += len(data)
-        if read > UNPACKED_MAX:
-            raise Refused(f"It unpacks to more than {UNPACKED_MAX // MB:,} MB: import it in parts.")
         if why := _unreadable(path, data):
             out.skipped.append({"path": path, "why": why})
         else:
@@ -287,10 +288,12 @@ def numbered(path: str, n: int) -> str:
     return str(p.with_name(f"{p.stem} {n}{p.suffix}"))
 
 
-def plan(found: Scan, tree: dict[str, str], head: str) -> Plan:
-    """The scan against the base's files at `head`: a file identical to one there (at its path, or beside it under a
+def plan(found: Scan, tree: dict[str, str], head: str, occupied: Callable[[str], str | None]) -> Plan:
+    """The scan against the base at `head`, `tree` every entry of it (a link too), and its folder (`occupied`, what's at
+    a path whatever git knows: vault.Repo.occupied): a file identical to one there (at its path, or beside it under a
     number, from an earlier import) is skipped; one whose path is taken goes beside it, at the first number free; a name
-    that's another's but for case, or a file where a folder is, is refused (Refused)."""
+    that's another's but for case, a file where a folder is, something in the folder loam doesn't keep, or a numbered
+    name the write would refuse, is refused (Refused)."""
     names, files, taken, identical = vault.Names(tree), {}, [], 0
     for f in sorted(found.found, key=lambda f: f.path):
         if tree.get(f.path) == f.sha:
@@ -300,15 +303,20 @@ def plan(found: Scan, tree: dict[str, str], head: str) -> Plan:
         if f.path in tree:
             for n in count(1):
                 target = numbered(f.path, n)
-                if tree.get(target) == f.sha or not names.clash(target):
+                if tree.get(target) == f.sha or not (names.clash(target) or occupied(target)):
                     break
             if tree.get(target) == f.sha:
                 identical += 1
                 continue
+            if problem := _problem(target):
+                raise Refused(f"{_shown(f.path)} is taken, and the name beside it, {_shown(target)}, can't be used: {problem}.")
             taken.append({"path": f.path, "as": target})
         elif clash := names.clash(f.path):
             raise Refused(f"{_shown(f.path)}: your notes have {_shown(clash)}, which would be the same file on a Mac (or a"
                           " folder of that name): rename one, then import again.")
+        elif there := occupied(f.path):
+            raise Refused(f"{_shown(f.path)}: your notes' folder has {_shown(there)}, which loam doesn't keep as a note: move it,"
+                          " then import again.")
         names.add(target)
         files[target] = f
     return Plan(head, files, taken, identical, found.skipped)
@@ -368,7 +376,7 @@ def _planned(request: Request, acc: notes.Access, form) -> Plan:
         with notes.reading():
             repo = notes._repo(request, acc)
             head = repo.head()
-            return plan(found, repo.tree(at=head), head)
+            return plan(found, repo.tree(at=head, every=True), head, repo.occupied)
     except Refused as exc:
         raise ApiError(422, "refused", f"Nothing was imported. {exc}") from None
 

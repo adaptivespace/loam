@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ago, calendarMeta, columnTitle, dayLabel, fileSize, nextRun, focusWeekTitle, isoWeek, linkify, periodLabel, shortPeriod, splitTime, stamp, timeRange, zoned } from './format';
+import { ago, calendarMeta, columnTitle, dayLabel, fileSize, nextRun, focusWeekTitle, isoWeek, linkify, notesAndImages, periodLabel, shortPeriod, splitTime, stamp, timeRange, zoned } from './format';
 
 describe('format', () => {
+  it('counts notes and images, with the verb that goes with them', () => {
+    expect(notesAndImages(1, 0)).toEqual({ what: '1 note', verb: 'is' });
+    expect(notesAndImages(0, 1)).toEqual({ what: '1 image', verb: 'is' });
+    expect(notesAndImages(1, 1)).toEqual({ what: '1 note and 1 image', verb: 'are' });
+    expect(notesAndImages(2000, 0)).toEqual({ what: '2,000 notes', verb: 'are' });
+  });
   it('says a row’s time: a range, a start alone, or nothing', () => {
     expect([timeRange('09:30', '11:00'), timeRange('09:30', null), timeRange(null, null)]).toEqual(['09:30–11:00', '09:30', '']);
   });

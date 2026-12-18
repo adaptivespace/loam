@@ -43,6 +43,7 @@ import tempfile
 import unicodedata
 import uuid
 import zlib
+from contextlib import suppress
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
@@ -65,6 +66,8 @@ RULES = 5  # how a listing decides what's a note: 2, hidden paths whatever the c
 # 4, links into a vault by name, which the notes listed before it don't have; 5, `private` (`marked`)
 GIT = "git"  # the binary, from PATH
 NAME_MAX = 255  # bytes in a file's or a folder's name, as Linux's and macOS's disks take it
+PATH_MAX = 1000  # characters in a note's path, as a write's route takes one (loam.notes.NotePath)
+ROOM = 64 * 1024 * 1024  # bytes a batch leaves free on the disk beyond what it writes (Vault._batch)
 GIT_TIMEOUT = 100.0  # seconds a git command may take; a clone, CLONE_TIMEOUT
 CLONE_TIMEOUT = 780.0  # a first clone of a large vault (some are hundreds of MB on GitHub)
 RUN_TIMEOUT = 900.0  # the scheduler's limit for one of a vault's runs (Vault.run_timeout): a clone, then the rest
@@ -183,6 +186,25 @@ def in_the_way(path: str, paths) -> str | None:
         if (prefix := "/".join(parts[:i])) in paths:
             return prefix
     return path if any(p.startswith(path + "/") for p in paths) else None
+
+
+def path_problem(path: str) -> str | None:
+    """Why a batch may make no file at `path` (Vault._batch, and an import's preview of it), in words; None when it may: a
+    path inside the vault as loam writes one (`clean_path`: NFC, nothing around it to trim), UTF-8, not a Windows drive's,
+    at most PATH_MAX characters and NAME_MAX bytes a name."""
+    try:
+        path.encode("utf-8")
+        if clean_path(path) != path:
+            return "its name has a space at its start or end, or isn't written as loam writes names"
+    except ValueError:  # UnicodeEncodeError too
+        return "its name isn't one a file inside your notes can have (absolute, .., a backslash or a control character)"
+    if re.match(r"[A-Za-z]:(/|$)", path):  # Windows's C:/
+        return "its name is absolute"
+    if len(path) > PATH_MAX:
+        return f"its path is longer than {PATH_MAX:,} characters"
+    if any(len(part.encode()) > NAME_MAX for part in path.split("/")):
+        return f"a name in its path is longer than {NAME_MAX} bytes"
+    return None
 
 
 class Names:
@@ -1028,16 +1050,29 @@ class Repo:
 
     # what's in it
 
-    def tree(self, paths: list[str] | None = None, at: str = "HEAD") -> dict[str, str]:
-        """Path → blob sha of the regular files at a commit (not symlinks or submodules), all or these."""
+    def tree(self, paths: list[str] | None = None, at: str = "HEAD", every: bool = False) -> dict[str, str]:
+        """Path → blob sha of the regular files at a commit (not symlinks or submodules), all or these; `every`: those
+        too, each with its object's sha."""
         out = self.git("ls-tree", "-r", "-z", at, *(("--", *paths) if paths else ())).stdout.decode("utf-8", "surrogateescape")
         found = {}
         for entry in filter(None, out.split("\0")):
             meta, _, path = entry.partition("\t")
             mode, kind, sha = meta.split(" ")
-            if kind == "blob" and mode in ("100644", "100755"):
+            if every or (kind == "blob" and mode in ("100644", "100755")):
                 found[path] = sha
         return found
+
+    def occupied(self, path: str) -> str | None:
+        """What's in the folder where a new file at `path` would go, whatever git knows of it: something at `path` (a file,
+        a folder, a link), or a file or a link where one of its folders would be; None for nothing. `reset --hard` would
+        replace it."""
+        at = self.dir
+        parts = path.split("/")
+        for i, part in enumerate(parts):
+            at = at / part
+            if os.path.lexists(at) and (i == len(parts) - 1 or at.is_symlink() or not at.is_dir()):
+                return "/".join(parts[:i + 1])
+        return None
 
     def sizes(self, shas: list[str]) -> dict[str, int]:
         if not shas:
@@ -1632,38 +1667,40 @@ class Vault:
         Each path as a write's (`_check`), a file only in Attachments/; a new one where nothing is, whatever the case, and a
         deleted one there. git's objects first, then an index of the batch's own (BATCH_INDEX), the commit and the branch,
         and the folder last: stopped before the branch moves, the base is as it was, and after, the next settle finishes it.
+        A folder that can't follow (`reset --hard` fails) takes the branch back: the cursor never moved, so nothing is lost.
+        A new path is refused where anything is, in git (a link too) or in the folder, or where there isn't room for it all.
         `Written.remote_key` is the message, for the log."""
         files: dict[str, Any] = op.fields["files"]
         head, message = repo.head(), op.fields["message"]
         if head != op.fields["head"]:
             raise Refused("your notes changed since this was planned, so nothing was written: look at it again")
-        tree = repo.tree()
+        tree = repo.tree(every=True)  # a link or a submodule is in the way too
         names = Names(tree)
         for path, read in files.items():
-            try:
-                if clean_path(path) != path:
-                    raise ValueError(path)
-            except ValueError:
-                raise Refused(f"{path!r} isn't a path inside the vault") from None
+            if problem := path_problem(path):
+                raise Refused(f"{path}: {problem}")
             self._check(path, HIDDEN_ALWAYS, True, attached(path))
             if read is None and path not in tree:
                 raise Refused(f"{path} isn't there")
             if read is None and under(path, tuple(ctx.config.append_only_paths)):
                 raise Refused(f"{path} is append-only: it can't be taken out")
-            if read is not None and (clash := names.clash(path)):
+            if read is not None and (clash := names.clash(path) or repo.occupied(path)):
                 raise Refused(f"{clash} is there already, so nothing can be written at {path}")
             if read is not None:
+                self._target(repo, path)  # no link on the way
                 names.add(path)
         items: list[Item] = []
         index = repo.dir / ".git" / BATCH_INDEX
+        branch = repo.branch()
         try:
             repo.git("read-tree", head, index=index)  # the repository's own index and the folder stay as they are till the branch moves
-            lines = []
+            lines, size = [], 0
             for path, read in files.items():
                 if read is None:
                     lines.append(f"0 {'0' * 40}\t{path}")  # mode 0: out of the index
                     continue
                 data = read()
+                size += len(data)
                 lines.append(f"100644 {repo.store(data)}\t{path}")
                 if path.endswith(".md") and not concealed(path, ctx.config.hidden()):
                     items.append(note(path, blob_sha(data), data if len(data) <= MARK_MAX else None, ctx.now, len(data)))
@@ -1671,11 +1708,27 @@ class Vault:
             who = f"loam ({op.fields.get('author') or 'me'})"
             commit = repo.git("commit-tree", repo.git("write-tree", index=index).stdout.decode().strip(), "-p", head, "-m", message,
                               author=who).stdout.decode().strip()
-            repo.git("update-ref", f"refs/heads/{repo.branch()}", commit, head)  # only from `head`: the write is this line
+            new = [p for p, r in files.items() if r is not None]
+            folders = {f for p in new for f in PurePosixPath(p).parents if str(f) != "." and not (repo.dir / f).exists()}
+            if (free := shutil.disk_usage(repo.dir).free) < size + ROOM:  # the folder must take it all, or the base would stall
+                raise Refused(f"there isn't room on the disk for these files ({size // 2**20:,} MB, with {free // 2**20:,} MB free and"
+                              f" {ROOM // 2**20} MB kept free), so nothing was written")
+            repo.git("update-ref", f"refs/heads/{branch}", commit, head)  # only from `head`: the write is this line
         finally:
             index.unlink(missing_ok=True)  # stopped harder than this, settling removes it (`_kept`)
             index.with_name(f"{BATCH_INDEX}.lock").unlink(missing_ok=True)
-        repo.git("reset", "-q", "--hard")  # the folder follows: stopped before, the next settle finishes it
+        try:
+            repo.git("reset", "-q", "--hard")  # the folder follows: stopped before, the next settle finishes it
+        except IntegrationError as exc:  # the folder can't follow (the disk): the branch goes back, so the base never stalls on it
+            repo.git("update-ref", f"refs/heads/{branch}", head, commit)
+            for path in new:  # what git wrote before it failed: nothing was at these paths (`occupied`), so it's all its
+                if (repo.dir / path).is_file():
+                    (repo.dir / path).unlink()
+            for folder in sorted(folders, key=lambda f: -len(f.parts)):  # and the folders it made, once they're empty
+                with suppress(OSError):
+                    (repo.dir / folder).rmdir()
+            repo.git("reset", "-q", "--hard")
+            raise Refused(f"loam couldn't write these files into the folder, so nothing was imported ({exc})") from None
         marked = [i.remote_key for i in items if i.data["conflict"]]
         return Written(message, commit, None, removed=tuple(p for p, r in files.items() if r is None), also=tuple(items),
                        cursor=self._recorded(ctx, source, repo, files, marked))

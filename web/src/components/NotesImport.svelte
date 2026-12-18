@@ -6,7 +6,7 @@
   // its notes changed, Undo import takes it out again.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
-  import { ago } from '../lib/format';
+  import { ago, notesAndImages } from '../lib/format';
   import Icon from './Icon.svelte';
 
   type Preview = { plan: string; notes: number; images: number; identical: number; taken: { path: string; as: string }[]; taken_total: number;
@@ -35,7 +35,7 @@
   });
 
   const plural = (n: number, one: string) => `${n.toLocaleString('en-GB')} ${one}${n === 1 ? '' : 's'}`;
-  const what = (n: number, i: number) => [n && plural(n, 'note'), i && plural(i, 'image')].filter(Boolean).join(' and ');
+  const what = (n: number, i: number) => notesAndImages(n, i).what;
   const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
 
   function form(): FormData {
@@ -128,8 +128,8 @@
     <div class="row end"><button type="button" class="btn primary" onclick={close}>Done</button></div>
   {:else if done}
     <h3 tabindex="-1" bind:this={heading}>{done.commit ? 'Imported' : 'Nothing to import'}</h3>
-    <p role="status">{done.commit ? `${what(done.notes, done.images)} are in ${vault.name} now.` : 'Everything in it is in your notes already.'}</p>
-    {#if done.curator}<p class="notice">Your curator files notes from {vault.name}: the imported notes wait for it. loam started nothing; its next run may take them, a few at a time.</p>{/if}
+    <p role="status">{done.commit ? `${what(done.notes, done.images)} ${notesAndImages(done.notes, done.images).verb} in ${vault.name} now.` : 'Everything in it is in your notes already.'}</p>
+    {#if done.curator}<p class="notice">Your curator files notes from {vault.name}, so its next runs will file the imported notes too, a few at a time, as it does notes you write. Nothing has started yet: to keep them as they are, pause your curator on its page before it runs.</p>{/if}
     {#if said}<p class="error" role="alert">{said}</p>{/if}
     <div class="row">
       {#if done.commit && last}<button type="button" class="btn quiet" disabled={busy} onclick={undo}>{busy ? 'Undoing…' : 'Undo import'}</button>{:else}<span></span>{/if}

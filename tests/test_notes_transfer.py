@@ -2,14 +2,16 @@
 files left out and #private notes in, yours alone."""
 
 import io
+import shutil
 import stat
+import subprocess
 import zipfile
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from fake_vault import git
+from fake_vault import REAL_GIT, git
 from test_integrations import INT, sync
 from test_mcp import bearer
 from test_vault_local import add, folder_of, offline  # noqa: F401  (offline: a git that fails whatever reaches a network)
@@ -404,3 +406,217 @@ def test_a_curator_working_in_the_base_is_said_and_nothing_starts(owner, setting
     runs = conn.execute("SELECT count(*) FROM agent_run").fetchone()[0]
     assert imported(owner, base, zipped({"Waiting.md": "x"}))["curator"] is True
     assert conn.execute("SELECT count(*) FROM agent_run").fetchone()[0] == runs
+
+
+# --- review round: what an import must refuse, as early as the preview, and how it gets out -----------------------------
+
+
+def commit_as(folder: Path, message: str, author: str = "loam (me)", committer: str = "loam@localhost", parents: tuple[str, ...] = ("HEAD",),
+              branch: bool = True) -> str:
+    """A commit of the folder's index made by hand, under these names: on the branch, or (branch=False) nowhere."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": author,
+           "GIT_AUTHOR_EMAIL": "loam@localhost", "GIT_COMMITTER_NAME": author, "GIT_COMMITTER_EMAIL": committer}
+    run = lambda *a: subprocess.run([REAL_GIT, *a], cwd=folder, env=env, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    tree = run("write-tree")
+    made = run("commit-tree", tree, *(x for p in parents for x in ("-p", p)), "-m", message)
+    if branch:
+        run("update-ref", "refs/heads/main", made)
+        run("reset", "-q", "--hard")
+    return made
+
+
+def stage(folder: Path, path: str, text: str) -> None:
+    (folder / path).write_text(text)
+    git(folder, "add", "-A")
+
+
+@pytest.mark.parametrize("make, why", [
+    (lambda f: stage(f, "Theirs.md", "x") or commit_as(f, "Import 1 note", author="Owner"), "isn't an import"),
+    (lambda f: stage(f, "Theirs.md", "x") or commit_as(f, "Import 1 note", committer="owner@example.org"), "isn't an import"),
+    (lambda f: stage(f, "Theirs.md", "x") or commit_as(f, "Import 1 note", parents=("HEAD", "HEAD~1")), "isn't an import"),
+    (lambda f: stage(f, "Plans.md", "changed") or commit_as(f, "Import 1 note"), "isn't an import"),
+    (lambda f: stage(f, "Theirs.md", "x") or commit_as(f, "Import 1 note", branch=False), "isn't in your notes' history"),
+])
+def test_undo_takes_out_only_an_import_of_yours_on_the_branch_that_only_added(owner, settings, base, make, why):
+    """Each commit is an import's but for one thing: another author, another committer, two parents, a file changed, off the branch."""
+    folder = folder_of(settings, base)
+    commit = make(folder)
+    sync(owner.app, base)
+    was_head, was = head(folder), files(folder)
+    r = owner.post(f"{UI}/vaults/{base}/import/undo", json={"commit": commit})
+    assert r.status_code == 422 and why in r.json()["error"]["message"], r.text
+    untouched(folder, was_head, was)
+
+
+def test_a_path_longer_than_a_write_takes_is_refused_by_the_preview_and_again_by_the_write(owner, settings, base, monkeypatch):
+    from loam import notes_transfer
+    folder = folder_of(settings, base)
+    was_head, was = head(folder), files(folder)
+    deep = "/".join(["d" * 250] * 20) + "/Deep.md"  # each name within a disk's 255 bytes, the path 5,000 characters
+    r = preview(owner, base, zipped({deep: "x"}))
+    assert r.status_code == 422 and "longer than 1,000 characters" in r.json()["error"]["message"], r.text
+    monkeypatch.setattr(notes_transfer, "_problem", lambda path: None)  # past the preview: the write's own check
+    upload = zipped({deep: "x"})
+    plan = preview(owner, base, upload).json()["plan"]
+    r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
+    assert r.status_code == 422 and "longer than 1,000 characters" in r.json()["error"]["message"], r.text
+    untouched(folder, was_head, was)
+
+
+@pytest.mark.parametrize("name, said", [(" Spaced.md", "a space at its start or end"), ("　Wide.md", "a space at its start or end"),
+                                        ("Ideas /Spaced folder.md", None)])
+def test_the_preview_refuses_a_name_the_write_would(owner, base, name, said):
+    r = preview(owner, base, zipped({name: "x"}))
+    if said is None:
+        assert r.status_code == 200, r.text
+        return
+    assert r.status_code == 422 and said in r.json()["error"]["message"], r.text
+
+
+def test_a_taken_name_whose_numbered_one_would_be_too_long_is_refused_by_the_preview(owner, settings, base):
+    folder = folder_of(settings, base)
+    long = "n" * 252 + ".md"  # 255 bytes: `… 1.md` would be 257
+    assert owner.put(f"{UI}/vaults/{base}/notes/{long}", json={"body": "Mine.\n"}).status_code == 201
+    r = preview(owner, base, zipped({long: "Theirs.\n"}))
+    assert r.status_code == 422 and "longer than 255 bytes" in r.json()["error"]["message"], r.text
+    assert (folder / long).read_text() == "Mine.\n"
+
+
+def test_too_little_room_on_the_disk_refuses_the_import_before_the_branch_moves(owner, settings, base, monkeypatch):
+    from loam.integrations import vault
+    folder = folder_of(settings, base)
+    upload = zipped({"New.md": "x" * 1000})
+    plan = preview(owner, base, upload).json()["plan"]
+    was_head, was = head(folder), files(folder)
+    monkeypatch.setattr(vault, "ROOM", shutil.disk_usage(folder).free)  # the room it keeps free is all there is: not the file's too
+    r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
+    assert r.status_code == 422 and "room" in r.json()["error"]["message"], r.text
+    untouched(folder, was_head, was)
+
+
+def test_a_folder_that_cant_follow_the_branch_takes_it_back_and_the_base_goes_on(owner, settings, conn, base, monkeypatch):
+    """git's reset fails after the branch moved (a disk full, a path the disk won't take): the branch goes back, the
+    folder is as it was, and the next write and sync work."""
+    from loam.integrations import core, vault
+    folder = folder_of(settings, base)
+    was_head, was, indexed = head(folder), files(folder), items(conn, base)
+    upload = zipped({"New/One.md": "One.\n", "Attachments/new.png": PNG + b"3"})
+    plan = preview(owner, base, upload).json()["plan"]
+    real, hard = vault.Repo.git, []
+
+    def git_(self, *args, **kw):
+        if args[:3] == ("reset", "-q", "--hard"):
+            hard.append(1)
+            if len(hard) == 2:  # the batch's own: after the settling a write begins with
+                (folder / "New").mkdir()
+                (folder / "New" / "One.md").write_text("half")  # what git wrote before it failed
+                raise core.IntegrationError("the folder in loam's data: git reset failed (cannot create directory)")
+        return real(self, *args, **kw)
+    monkeypatch.setattr(vault.Repo, "git", git_)
+    r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
+    monkeypatch.setattr(vault.Repo, "git", real)
+    assert r.status_code == 422 and "nothing was imported" in r.json()["error"]["message"], r.text
+    untouched(folder, was_head, was)
+    assert items(conn, base) == indexed
+    assert owner.put(f"{UI}/vaults/{base}/notes/After.md", json={"body": "x"}).status_code == 201
+    sync(owner.app, base)
+    assert owner.get(f"{INT}/{base}").json()["health"] == "ok"
+    assert imported(owner, base, upload)["notes"] == 1  # and it imports once it can
+
+
+@pytest.mark.parametrize("method, at", [(zipfile.ZIP_DEFLATED, 34), (zipfile.ZIP_LZMA, 43), (zipfile.ZIP_BZIP2, 44)])
+def test_a_damaged_member_of_any_packing_is_refused_not_a_crash(owner, settings, base, method, at):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", method) as z:
+        z.writestr("x.md", "hello world " * 200)
+    data = bytearray(out.getvalue())
+    data[at:at + 6] = b"\xff" * 6
+    r = preview(owner, base, bytes(data))
+    assert r.status_code == 422 and "can't be read" in r.json()["error"]["message"], r.text
+
+
+def test_what_the_owner_has_that_loam_doesnt_list_as_a_note_is_never_replaced(owner, settings, base, monkeypatch):
+    """A link loam keeps, and a folder put there by hand, are in the way: beside the one, refused for the other."""
+    from loam import notes_transfer
+    folder = folder_of(settings, base)
+    (folder / "Linked.md").symlink_to("Plans.md")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "a link")
+    sync(owner.app, base)
+    seen = preview(owner, base, zipped({"Linked.md": "Theirs.\n"})).json()
+    assert seen["taken"] == [{"path": "Linked.md", "as": "Linked 1.md"}]
+    imported(owner, base, zipped({"Linked.md": "Theirs.\n"}))
+    assert (folder / "Linked.md").is_symlink() and (folder / "Linked 1.md").read_text() == "Theirs.\n"
+
+    (folder / "Hand.md").mkdir()
+    (folder / "Hand.md" / "inner.txt").write_text("by hand")
+    r = preview(owner, base, zipped({"Hand.md": "x"}))
+    assert r.status_code == 422 and "Hand.md" in r.json()["error"]["message"], r.text
+    shutil.rmtree(folder / "Hand.md")
+    upload = zipped({"Hand.md": "x"})
+    plan = preview(owner, base, upload).json()["plan"]
+    real = notes_transfer.plan
+
+    def late(*a):  # put there by hand after the plan: the write's own check
+        made = real(*a)
+        (folder / "Hand.md").mkdir(exist_ok=True)
+        (folder / "Hand.md" / "inner.txt").write_text("by hand")
+        return made
+    monkeypatch.setattr(notes_transfer, "plan", late)
+    r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
+    assert r.status_code == 422 and "Hand.md" in r.json()["error"]["message"], r.text
+    assert (folder / "Hand.md" / "inner.txt").read_text() == "by hand"
+
+
+def test_the_write_refuses_a_name_another_has_but_for_case_whatever_the_plan_says(owner, settings, base, monkeypatch):
+    from loam import notes_transfer
+    folder = folder_of(settings, base)
+    real = notes_transfer.plan
+
+    def twin(*a):
+        made = real(*a)
+        made.files = {"plans.md": f for f in made.files.values()}  # Plans.md is there
+        return made
+    monkeypatch.setattr(notes_transfer, "plan", twin)
+    upload = zipped({"New.md": "x"})
+    plan = preview(owner, base, upload).json()["plan"]
+    was_head, was = head(folder), files(folder)
+    r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
+    assert r.status_code == 422 and "Plans.md is there already" in r.json()["error"]["message"], r.text
+    untouched(folder, was_head, was)
+
+
+def test_a_zip_that_says_a_file_is_larger_than_it_is_is_refused(owner, base):
+    upload = lie(zipped({"x.md": "hello " * 100}), {22: (2000).to_bytes(4, "little"), -1 - 24: (2000).to_bytes(4, "little")})
+    r = preview(owner, base, upload)
+    assert r.status_code == 422 and "isn't the size the zip says" in r.json()["error"]["message"], r.text
+
+
+def test_a_member_is_read_no_further_than_one_byte_past_what_it_says():
+    from loam import notes_transfer
+    asked = []
+
+    class Stream(io.BytesIO):
+        def read(self, n=-1):
+            asked.append(n)
+            return super().read(n)
+    member = notes_transfer.Member("x.md", "file", 5, lambda: Stream(b"y" * 100))
+    with pytest.raises(notes_transfer.Refused, match="isn't the size"):
+        notes_transfer._bytes(member, "x.md", notes_transfer.NOTE_MAX)
+    assert asked == [6]
+
+
+def test_the_table_of_contents_fits_the_most_members_of_ordinary_names_and_no_more_than_it_needs():
+    """20,000 members with 200-character paths read; 20,000 with 300-character ones (a table of contents of 6.9 MB, more
+    than any ordinary zip of that many) are refused before zipfile parses it."""
+    from loam import notes_transfer
+
+    def contents(length: int) -> io.BytesIO:
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for i in range(notes_transfer.ENTRIES_MAX):
+                z.writestr(f"{i:05d}".ljust(length - 3, "n") + ".md", b"")
+        return out
+    assert len(list(notes_transfer.from_zip(contents(200)))) == notes_transfer.ENTRIES_MAX
+    with pytest.raises(notes_transfer.Refused):
+        list(notes_transfer.from_zip(contents(300)))
