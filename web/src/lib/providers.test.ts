@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentsCommand, countdown, creditText, installCommand, meta, nextAction, NO_LIMIT, notice, removeText, runsOnNotice, STATE_LABEL, works, type Provider, type ProviderState } from './providers';
+import { agentsCommand, countdown, creditText, installCommand, meta, nextAction, NO_LIMIT, notice, removeText, runsOn, runsOnNotice, STATE_LABEL, works, type Provider, type ProviderState } from './providers';
 
 const chatgpt = (state: ProviderState, used: string[] = []): Provider => ({
   kind: 'chatgpt', label: 'ChatGPT', state, where: state === 'not_connected' ? null : 'loam', saved_at: null, expires_around: null,
@@ -94,6 +94,14 @@ describe('Providers', () => {
     expect(countdown(15 * 60 * 1000)).toBe('15:00');
     expect(countdown(61_500)).toBe('1:02');
     expect(countdown(-5)).toBe('0:00');
+  });
+
+  it('says what a new assistant runs on, its model, and what caps it: never a cap loam can’t enforce', () => {
+    const plan = (kind: string, model = '') => runsOn({ kind, model, max_cost_usd: 2 });
+    expect(plan('openrouter', 'vendor/model-1')).toBe('It runs on your OpenRouter key, with the model vendor/model-1: the newest there that can use loam’s tools. loam can’t stop its runs at a cost there: only a credit limit you set on the key at openrouter.ai caps what it spends.');
+    expect(plan('chatgpt', 'gpt-6.1-sol')).toBe('It runs on your ChatGPT plan, with the model gpt-6.1-sol.');
+    expect(plan('anthropic')).toBe('It runs on your Anthropic API key, with Claude Code’s own model, and stops a run once it costs $2.');
+    expect(plan('claude')).toBe('It runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses $2 of your plan.');
   });
 
   it('says agents can run once a card works with a runtime the runner has', () => {

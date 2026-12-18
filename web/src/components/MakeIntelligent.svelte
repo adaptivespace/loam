@@ -18,7 +18,7 @@
   import type { Agent } from '../lib/agents';
   import { bind } from '../lib/keys';
 import type { Vault } from '../lib/knowledge';
-  import { agentsCommand, works, type Providers as Cards } from '../lib/providers';
+  import { agentsCommand, runsOn, works, type Plan, type Providers as Cards } from '../lib/providers';
   import { toast } from '../lib/toasts.svelte';
   import Icon from './Icon.svelte';
   import Providers from './Providers.svelte';
@@ -39,7 +39,7 @@ import type { Vault } from '../lib/knowledge';
   let busy = $state(false);
   let made = $state<string | null>(null); // what Make my assistant made or changed, said once it's done
   // What a new assistant would run on (GET /agent-setup/assistant), said before you press; null: not known (yet)
-  let plan = $state<{ kind: string; model: string; max_cost_usd: number } | null>(null);
+  let plan = $state<Plan | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
@@ -95,16 +95,7 @@ import type { Vault } from '../lib/knowledge';
     chief = a.agents.find((x) => x.id === a.chief_of_staff_id) ?? null;
     reads = !!v.vaults.find((x) => x.id === vault.id)?.chief_reads;
     // It asks the provider for its models: not waited for, and the button works without it (the press says any refusal)
-    if (chief === null) api.get<NonNullable<typeof plan>>('/agent-setup/assistant').then((p) => (plan = p), () => (plan = null));
-  }
-
-  /** Where a new assistant runs, its model and what caps its spending, in words. */
-  function runsOn(p: NonNullable<typeof plan>) {
-    const cap = `$${p.max_cost_usd}`;
-    if (p.kind === 'openrouter') return `It runs on your OpenRouter key, with the model ${p.model}: the newest there that can use loam’s tools. Your key’s credit limit is what caps its spending.`;
-    if (p.kind === 'chatgpt') return `It runs on your ChatGPT plan, with the model ${p.model}.`;
-    if (p.kind === 'anthropic') return `It runs on your Anthropic API key, with Claude Code’s own model, and stops a run once it costs ${cap}.`;
-    return `It runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses ${cap} of your plan.`;
+    if (chief === null) api.get<Plan>('/agent-setup/assistant').then((p) => (plan = p), () => (plan = null));
   }
 
   // The open step's heading takes the focus as it opens (the last line once all are done), so the keyboard and a screen
