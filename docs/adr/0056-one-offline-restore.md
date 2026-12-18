@@ -26,4 +26,6 @@
   - **A power cut is covered by the syncs, not by a test:** the test stops it as a KILL does (the page cache survives); that a power cut leaves the same rests on SQLite syncing its databases, the copy and the folder being synced, and a filesystem that keeps renames in order (ext4's journal does).
   - **A kept copy is named to the second:** run again within the same second after a stop, it says its name is taken, and asks to run it again.
 
-Status: accepted; implemented; a refused backup told apart from a failed restore.
+Status: accepted; implemented; a refused backup told apart from a failed restore; notes kept in loam.
+
+**Amendment (#89): notes kept in loam.** The offline restore stays the standard library's and the database's alone: the notes in the backup go in with the database and loam's next start puts them in place (ADR 0072's amendment). The database it keeps is a hard link, with no notes in it; its cursor's commit takes the notes back to that version when `--undo` puts it back, because the restore kept that version in the repository. A backup whose notes don't unpack is refused by `loam restore` (exit 3) before anything is touched.

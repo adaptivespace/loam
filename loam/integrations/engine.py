@@ -333,6 +333,7 @@ def perform_write(env: Env, conn: sqlite3.Connection, integration_id: int, sourc
             store.store_item(conn, source, kind, None, key)
         for item in written.also:
             store.store_item(conn, source, kind, item, item.remote_key)
+        store.store_cursor(conn, source_id, written)
         uid = written.item and (written.item.data.get("uid") or written.remote_key)
         # A create that found the event there wrote nothing, unless it's this writer's own retry (its first answer was lost).
         if events and written.item is not None and (not written.existed or store.writer(conn, source_id, uid) == principal):

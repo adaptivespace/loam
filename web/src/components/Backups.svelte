@@ -5,14 +5,14 @@
   // so it's kept safe beside them. With no backup folder mounted, it says so, and how one is set.
   import { onMount } from 'svelte';
   import { api, HttpError } from '../lib/api';
-  import { exact } from '../lib/format';
+  import { exact, fileSize } from '../lib/format';
   import { installGuide } from '../lib/session.svelte';
   import SettingsHead from './SettingsHead.svelte';
 
   /** step: opened from Setup's checklist; onDone goes back there, onLogin when the session ended meanwhile (a 401). */
   let { step }: { step?: { onDone: () => void; onLogin: () => void } } = $props();
 
-  type Last = { at: string; file: string | null; error: string | null };
+  type Last = { at: string; file: string | null; size: number | null; error: string | null };
   type Backups = { folder: string | null; mounted: boolean; at: string; keep: number; timezone: string; backups: string[]; last: Last | null };
 
   let b = $state<Backups | null>(null);
@@ -79,7 +79,7 @@
         {:else if b.last.error}
           <span class="failed">Failed</span>, {exact(b.last.at, b.timezone)}: <span id="backups-error">{b.last.error}.</span>
         {:else}
-          Worked, {exact(b.last.at, b.timezone)}: <span class="mono">{b.last.file}</span>, checked.
+          Worked, {exact(b.last.at, b.timezone)}: <span class="mono">{b.last.file}</span>, checked{b.last.size === null ? '' : `, ${fileSize(b.last.size)}`}.
         {/if}
       </dd>
       <dt>Kept</dt>
@@ -104,7 +104,7 @@
     <h2>Putting one back</h2>
     <p class="hint">
       On the computer loam runs on, <code>update.sh</code> in loam’s folder (<code>~/loam</code> unless you chose another) puts back a
-      backup and the attachments beside it, after asking. Everything written since that backup is replaced.
+      backup and the attachments beside it, after asking. Everything written since that backup is replaced, notes kept in loam too.
       {#if made && b.folder}The last backup loam made:{/if}
     </p>
     {#if made && b.folder}<pre class="mono command">~/loam/update.sh --restore {quoted(`${b.folder}/${made}`)}</pre>{/if}
@@ -123,7 +123,7 @@
   <div class="row"><button class="btn primary" onclick={step.onDone}>Back to Setup</button></div>
 {:else}
   <section aria-labelledby="backups-h">
-    <SettingsHead id="backups-h" title="Backups" lead="A copy of your data every night, the database and the files attached to goals and chats, into a folder on the computer loam runs on." />
+    <SettingsHead id="backups-h" title="Backups" lead="A copy of your data every night, the database, the notes kept in loam and the files attached to goals and chats, into a folder on the computer loam runs on." />
     {@render body()}
   </section>
 {/if}

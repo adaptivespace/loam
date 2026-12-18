@@ -288,6 +288,8 @@ def reading():
     """A read from the clone while a sync re-clones it or moves it on can fail: that's a moment's `503`, not a crash."""
     try:
         yield
+    except vault.Damaged as exc:  # a base kept in loam's, until a sync makes it again: not a moment's
+        raise ApiError(503, "damaged", str(exc)) from None
     except core.IntegrationError:
         log.exception("Vault read failed")  # logged: a bug must not pass for a sync
         raise ApiError(503, "vault_busy", "The vault is syncing; try again in a moment") from None
@@ -296,6 +298,8 @@ def reading():
 def _repo(request: Request, acc: Access) -> vault.Repo:
     repo = vault.Repo(engine.make_ctx(request.app.state.integrations, acc.vault, []))
     if not repo.cloned:
+        if acc.config.local and acc.source["cursor"]:  # it was there
+            raise ApiError(503, "not_synced", "loam can't find these notes' folder; Settings → Sources says more")
         raise ApiError(503, "not_synced", "This vault hasn't synced yet")
     return repo
 
@@ -562,6 +566,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
     writer = engine.writer_for(env, conn, acc.id, acc.source["id"])
     if writer is None:
         raise ApiError(403, "read_only", "loam only reads this vault (Settings → Sources)")
+    acc = replace(acc, config=writer.ctx.config)  # as the vault is now: a sync it waited for may have changed its hidden paths
     try:
         written = writer(op)
     except core.Conflict as exc:
@@ -592,6 +597,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
         for item in written.also:
             if not hidden(acc, item.remote_key):
                 store.store_item(conn, acc.source, kind, item, item.remote_key)
+        store.store_cursor(conn, acc.source["id"], written)
         if action and not acc.owner:
             conn.execute("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha) VALUES (?, ?, ?, ?, ?, ?, ?)",
                          (store.now_iso(), principal, run_id, acc.id, written.remote_key, action, head))

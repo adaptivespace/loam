@@ -7,6 +7,8 @@
 # the data it replaces is kept as /data/loam-before-restore-<time>.db, so --undo can put it back; only a file that
 # doesn't open as a database or fails its quick_check, or a WAL without its database, is kept as
 # /data/loam-damaged-<time>.db* instead, which --undo doesn't put back.
+# The notes kept in loam go back too: loam puts them in place as it starts. The version they were at stays in loam, and
+# --undo brings it back. A backup with no notes in it (scripts/deploy.sh's) leaves them as they are.
 # Attachments: every file the restored data refers to that's missing or damaged in loam is put back from the
 # attachments folder beside the backup, checked against its sha256. Files it doesn't refer to are left in place
 # until --cleanup.
@@ -15,8 +17,8 @@
 #   scripts/restore.sh [FILE] [--dir FOLDER] [--yes]   restore FILE; without FILE, pick from FOLDER's backups
 #   scripts/restore.sh --undo [--yes]                  put back the data the last restore replaced
 #   scripts/restore.sh --attachments [--dir FOLDER]    only put back missing or damaged attachments from FOLDER
-#   scripts/restore.sh --cleanup [--yes]               delete the data earlier restores kept, and attachment files
-#                                                      no data refers to any more
+#   scripts/restore.sh --cleanup [--yes]               delete the data earlier restores kept, the notes folders they set
+#                                                      aside, and attachment files no data refers to any more
 #   --dir FOLDER   where to look for backups (default: $LOAM_BACKUP_DIR, else ~/loam-backups)
 #   --yes          don't ask before restoring or deleting
 set -euo pipefail
@@ -41,6 +43,15 @@ need docker
 
 kept_copies() { # the data earlier restores kept, oldest first (the names sort by time)
   docker exec "$CONTAINER" sh -c 'ls -1 /data/loam-before-restore-*.db 2>/dev/null || true'
+}
+
+SINCE=$(date -u +%Y%m%dT%H%M%SZ) # this restore's start, as loam names a notes folder it moves aside
+notes_aside() { # the notes folders loam's start moved aside since then: not a whole base, so the backup's took their place
+  local f
+  while IFS= read -r f; do
+    if [ -z "$f" ] || [[ ${f##*-before-restore-} < $SINCE ]]; then continue; fi
+    echo "  The notes' folder wasn't a whole notes base, so the backup's took its place; it's kept whole as $f (docs/OPERATIONS.md B5)."
+  done <<<"$(docker exec "$CONTAINER" sh -c 'ls -1d /data/vaults/*-before-restore-* 2>/dev/null || true')"
 }
 
 restore_in_place() { # restore_in_place <file in the container>: loam restore while loam runs. Exit 3: it refused the
@@ -80,13 +91,21 @@ put_back() { # put_back <folder>: the attachments the data refers to that are mi
 if [ "$mode" = cleanup ]; then
   need_running
   copies=$(kept_copies)
+  # the notes folders loam's start set aside (ADR 0072), counted in the container: a name may hold a newline
+  folders=$(docker exec "$CONTAINER" sh -c 'ls -1d /data/vaults/*-before-restore-* 2>/dev/null || true')
+  set_aside=$(docker exec "$CONTAINER" sh -c 'n=0; for f in /data/vaults/*-before-restore-*; do [ ! -e "$f" ] || n=$((n + 1)); done; echo "$n"')
   unused=$(docker exec "$CONTAINER" loam attachments-cleanup --dry-run)
-  [ -n "$copies$unused" ] || { ok "no kept copies or unused attachment files to delete"; exit 0; }
+  [ -n "$copies$folders$unused" ] || { ok "no kept copies or unused attachment files to delete"; exit 0; }
   [ -z "$copies" ] || printf 'These copies of earlier data will be deleted:\n%s\n' "$copies"
+  if [ -n "$folders" ]; then
+    echo "These notes folders will be deleted. Each is the notes folder as it was when a restore replaced it, and may hold notes newer than the backup restored. To look inside one first, answer no and copy it out of loam with the command after it:"
+    while IFS= read -r f; do printf '%s   (docker cp %q .)\n' "$f" "$CONTAINER:$f"; done <<<"$folders" # %q: pasted, a name runs nothing
+  fi
   [ -z "$unused" ] || printf 'These attachment files, which no data refers to any more, will be deleted from /data/attachments:\n%s\n' "$unused"
   confirm "Delete them?"
-  docker exec "$CONTAINER" sh -c 'rm -f /data/loam-before-restore-*.db'
+  docker exec "$CONTAINER" sh -c 'rm -f /data/loam-before-restore-*.db && rm -rf /data/vaults/*-before-restore-*'
   docker exec "$CONTAINER" loam attachments-cleanup >/dev/null
+  [ "$set_aside" = 0 ] || echo "Deleted $set_aside notes folders set aside by a restore."
   ok "deleted $(printf '%s' "$copies" | grep -c . || true) kept copies and $(printf '%s' "$unused" | grep -c . || true) unused attachment files"
   exit 0
 fi
@@ -107,6 +126,7 @@ if [ "$mode" = undo ]; then
   confirm "Undo the last restore?"
   restore_in_place "$latest"
   restart
+  notes_aside
   put_back "$BACKUP_DIR/attachments"
   ok "put back $latest. Log in and check your goals"
   exit 0
@@ -152,6 +172,7 @@ EOF
     docker exec -i "$CONTAINER" sh -c 'cat > /data/restore.db' <"$CHECKED" # the bytes check_db checked
     restore_in_place /data/restore.db
     restart
+    notes_aside
     put_back "$(dirname "$file")/attachments"
     ;;
   stopped)
@@ -191,6 +212,7 @@ EOF
     step "Start loam"
     docker start "$CONTAINER" >/dev/null
     wait_healthy || fail "loam didn't come back healthy (log above)"
+    notes_aside
     put_back "$(dirname "$file")/attachments"
     case $kept in
       */loam-before-restore-*) ;; # kept as a restore in place keeps it: the same end

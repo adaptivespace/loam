@@ -37,6 +37,7 @@ from loam.config import Settings
 from loam.agents import OWNER_ID as ME
 from loam.bundle import primer
 from conftest import TIMEZONE
+from fake_vault import git as vault_git, kept_in_loam
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -594,6 +595,84 @@ def test_a_drill_stopped_before_the_restore_puts_the_test_attachment_back(box):
     assert code == 1 and "FAILED: cancelled; nothing was changed" in out, out
     with closing(db.connect(str(box.volume / "loam.db"))) as conn:
         assert attachments.check(conn) == []
+
+
+@pytest.fixture
+def starting(box, settings) -> Box:
+    """A box whose loam does, as it starts, what loam does to its data."""
+    (box.tmp / "on-start").write_text("\"$FAKE_PYTHON\" -c 'import sys; from loam import app, db; app.start_database(db.connect(sys.argv[1]),"
+                                      f" None)' {shlex.quote(settings.db_path)}\n")
+    return box
+
+
+@pytest.mark.parametrize("state", ["running", "stopped"])
+def test_a_restore_takes_the_notes_kept_in_loam_back_and_undo_brings_the_newer_ones(starting, settings, state):
+    box, folder = starting, kept_in_loam(settings.db_path, {"Today.md": "One.\n", "Gone.md": "Here.\n"})
+    assert_ok(box.run("backup.sh"))
+    then = vault_git(folder, "rev-parse", "HEAD")
+    (folder / "Today.md").write_text("Two.\n")
+    (folder / "Gone.md").unlink()
+    vault_git(folder, "add", "-A")
+    vault_git(folder, "commit", "-q", "-m", "Since")
+    newer = vault_git(folder, "rev-parse", "HEAD")
+    with closing(db.connect(settings.db_path)) as conn, db.write(conn):  # as each write records it
+        conn.execute("UPDATE integration_source SET cursor = replace(cursor, ?, ?)", (then.strip(), newer.strip()))
+    box.state(state)
+    assert_ok(box.run("restore.sh", str(daily(box)), "--yes"))
+    assert vault_git(folder, "rev-parse", "HEAD") == then and (folder / "Gone.md").read_text() == "Here.\n"
+    assert_ok(box.run("restore.sh", "--undo", "--yes"))
+    assert vault_git(folder, "rev-parse", "HEAD") == newer and (folder / "Today.md").read_text() == "Two.\n" and not (folder / "Gone.md").exists()
+
+
+def test_a_restore_names_the_notes_folder_it_moved_aside(starting, settings):
+    box, folder = starting, kept_in_loam(settings.db_path, {"Today.md": "One.\n"})
+    assert_ok(box.run("backup.sh"))
+    shutil.rmtree(folder / ".git")  # not a notes base any more
+    result = box.run("restore.sh", str(daily(box)), "--yes")
+    assert_ok(result)
+    [aside] = folder.parent.glob(f"{folder.name}-before-restore-*")
+    assert f"it's kept whole as {aside}" in result.stdout and (aside / "Today.md").read_text() == "One.\n"
+    earlier = aside.rename(aside.with_name(f"{folder.name}-before-restore-20260101T000000Z"))  # an earlier restore's
+    assert "kept whole" not in box.run("restore.sh", str(daily(box)), "--yes").stdout
+    odd = folder.parent / f"{folder.name}-before-restore-20260102T000000Z\nmade by hand"  # a newline in its name
+    odd.mkdir()
+    hostile = folder.parent / f"{folder.name}-before-restore-a b;$(touch X)"
+    hostile.mkdir()
+    cleanup = box.run("restore.sh", "--cleanup", "--yes")
+    assert_ok(cleanup)
+    assert "may hold notes newer than the backup restored" in cleanup.stdout and f"(docker cp loam:{earlier} .)" in cleanup.stdout
+    quoted = subprocess.run(["bash", "-c", 'printf %q "$1"', "-", f"loam:{hostile}"], capture_output=True, text=True, check=True).stdout
+    assert f"(docker cp {quoted} .)" in cleanup.stdout and "\\$\\(touch\\ X\\)" in quoted  # pasted, it runs nothing
+    assert "Deleted 3 notes folders set aside by a restore." in cleanup.stdout
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+def test_a_backup_that_cant_hold_the_notes_fails_and_keeps_the_days_copy(box, settings):
+    folder = kept_in_loam(settings.db_path, {"Today.md": "One.\n"})
+    assert_ok(box.run("backup.sh"))
+    before = daily(box).read_bytes()
+    folder.rename(folder.parent / "moved")
+    result = box.run("backup.sh")
+    assert_failed(result, "loam backup failed (error above); no copy was made")
+    assert "the notes kept in loam can't be backed up" in result.stderr and daily(box).read_bytes() == before
+
+
+def test_the_drill_loses_the_notes_folder_and_the_restore_brings_it_back(starting, settings):
+    box, folder = starting, kept_in_loam(settings.db_path, {"Today.md": "One.\n"})
+    result = box.run("restore-drill.sh", "--yes")
+    assert_ok(result)
+    assert "Added loam-restore-drill.md." in result.stdout and f"Moved {folder} away" in result.stdout
+    assert "The notes are back, the test note with them" in result.stdout
+    assert vault_git(folder, "ls-tree", "-r", "--name-only", "HEAD").split() == ["Today.md"]
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+def test_a_drill_stopped_before_the_restore_puts_the_notes_back(starting, settings):
+    box, folder = starting, kept_in_loam(settings.db_path, {"Today.md": "One.\n"})
+    code, out = in_terminal(box, "restore-drill.sh", typed="n\n")
+    assert code == 1 and "FAILED: cancelled; nothing was changed" in out and "couldn't be put back" not in out, out
+    assert vault_git(folder, "ls-tree", "-r", "--name-only", "HEAD").split() == ["Today.md"]
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
 
 
 def test_restore_puts_back_the_attachments_the_restored_data_refers_to_and_cleanup_removes_the_rest(box):

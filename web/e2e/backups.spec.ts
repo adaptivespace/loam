@@ -36,7 +36,7 @@ test.describe('a backup folder', () => {
     await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Backups' }).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Backups');
     await expect(page.getByText(`${HOST}, on the computer loam runs on`)).toBeVisible();
-    await expect(page.getByText(new RegExp(`^Worked, .*: ${made.replaceAll('.', '\\.')}, checked\\.$`))).toBeVisible();
+    await expect(page.getByText(new RegExp(`^Worked, .*: ${made.replaceAll('.', '\\.')}, checked, [\\d.]+ [KM]B\\.$`))).toBeVisible();
     await expect(page.getByText(`~/loam/update.sh --restore ${HOST}/${made}`)).toBeVisible();
     await expect(page.getByText('Keep .env safe beside your backups.')).toBeVisible();
 

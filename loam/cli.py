@@ -2,7 +2,7 @@
 scripts/setup-link.sh), `loam reset-password | reset-totp | unlock` (docs/OPERATIONS.md §F),
 `loam backup | restore <path>` and `loam export` (docs/OPERATIONS.md B4–B5), `loam restore --offline` with loam stopped
 (loam.offline_restore), `loam attachments-check | attachment-put <id> |
-attachments-cleanup | drill-attachment` for the backup scripts, `loam integration check <id>` (docs/OPERATIONS.md D5),
+attachments-cleanup | drill-attachment | drill-notes <step>` for the backup scripts, `loam integration check <id>` (docs/OPERATIONS.md D5),
 `loam memory check | export | eval | backfill | usage` against your Honcho (docs/OPERATIONS.md L), and `loam agents | run-now <id> | orchestrator-token | runs <id>
 | runner-check-agent | runner-check-clear` for the agent-run scripts, `loam openai-login` to sign loam in to your
 ChatGPT subscription and `loam openai-models` for the models it offers (docs/OPERATIONS.md H), `loam integration add-granola`
@@ -25,6 +25,7 @@ import sqlite3
 import sys
 import signal
 import tarfile
+import tempfile
 import time
 import urllib.parse
 from contextlib import closing, suppress
@@ -38,8 +39,8 @@ import pyotp
 import segno
 from cryptography.fernet import Fernet
 
-from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, offline_restore, private_rules, providers, releases, runs, search, secrets, skills, tokens
-from loam.backups import backup, database_file  # `loam backup`'s copy, loam's scheduled backups' too
+from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, notes_backup, offline_restore, private_rules, providers, releases, runs, search, secrets, skills, tokens
+from loam.backups import PRIVATE, backup, database_file  # `loam backup`'s copy, loam's scheduled backups' too
 from loam.config import Settings
 from loam.errors import NotFound
 from loam.http import ApiError
@@ -122,7 +123,8 @@ class Refused(ValueError):
 def restore(conn: sqlite3.Connection, path: str, public_url: str | None = None) -> Path:
     """Put the backup at `path` in place of the live data, through the same online backup API: one write
     transaction on the live file, so loam's open connections see the old data or the restored data, never a
-    mix, and the file never moves under them. The backup is checked first, the current data is saved beside the
+    mix, and the file never moves under them. The notes in it go in with it, and loam's next start unpacks them
+    (loam.notes_backup.finish). The backup is checked first, its notes too, the current data is saved beside the
     database, and the restored copy is migrated to this version, its UID domain settled as at a start (`public_url`:
     LOAM_PUBLIC_URL; None, as in scripts/restore.sh's throwaway container, leaves it to the next start, which knows the
     URL). Returns where the current data was saved; raises Refused for a backup it won't restore.
@@ -148,6 +150,11 @@ def restore(conn: sqlite3.Connection, path: str, public_url: str | None = None) 
             raise Refused(f"{path} is not a loam database")
         if newer:
             raise Refused(f"{path} is from a newer version of loam (migrations this one doesn't have: {', '.join(newer[:3])}); deploy that version first")
+        with tempfile.TemporaryDirectory(prefix=PRIVATE, dir=live.parent) as scratch:
+            try:
+                notes_backup.check(src, Path(scratch))
+            except notes_backup.Damaged as exc:
+                raise Refused(f"{path}: {exc}") from None
         # Unchecked: the data being replaced is kept as it is, damaged or not, since damage may be why you restore.
         saved = backup(conn, str(live.with_name(f"{live.stem}-before-restore-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.db")), check=False)
         src.backup(conn)
@@ -305,6 +312,12 @@ def drill_attachment(conn: sqlite3.Connection) -> str:
     row, _ = attachments.save(conn, goal["id"], io.BytesIO(DRILL_FILE), "restore-drill.txt", "text/plain", agents.OWNER_ID)
     goals.delete(conn, goal["id"], agents.OWNER_ID)
     return row["id"]
+
+
+def _cmd_drill_notes(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
+    if said := notes_backup.drill(conn, args.path):
+        print(said)
+    return 0
 
 
 def _cmd_drill_attachment(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
@@ -2206,6 +2219,7 @@ COMMANDS = {
     "attachment-put": (_cmd_attachment_put, "put back attachment ID's file from stdin, if its sha256 matches"),
     "attachments-cleanup": (_cmd_attachments_cleanup, "delete the files no attachment refers to (older than an hour)"),
     "drill-attachment": (_cmd_drill_attachment, "add a test attachment for the restore drill; print its id"),
+    "drill-notes": (_cmd_drill_notes, "the restore drill on the notes kept in loam, one STEP of it; prints nothing when there are none"),
     "agents": (_cmd_agents, "every agent: id, name and state, tab-separated"),
     "desk-editor": (_cmd_desk_editor, "the Desk editor, the agent that builds the Desk's pages, or that none is picked"),
     "chief-of-staff": (_cmd_chief_of_staff, "your chief of staff, the agent the souls' {{chief_of_staff}} names, or that none is picked"),
@@ -2243,6 +2257,7 @@ COMMANDS = {
 PATHS = {"backup": "where to write the copy, e.g. /data/backup/loam.db", "restore": "a file made by `loam backup` (with --offline,"
          " - reads it from stdin)",
          "run-now": "the agent's id, as `loam agents` lists it", "runs": "the agent's id, as `loam agents` lists it",
+         "drill-notes": "add a test note, lose the notes' folder, check the restore brought both back, or end it",
          "attachment-put": "the attachment's id", "update-status": "one line of plain text, e.g. 'Backing up loam'",
          "briefing-task": "the agent's name, e.g. assistant", "briefing-now": "the agent's name, e.g. assistant",
          "memory-review-task": "the agent's name, e.g. assistant",

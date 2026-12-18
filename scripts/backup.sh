@@ -4,6 +4,8 @@
 # PRAGMA integrity_check, then put in place as FOLDER/loam-YYYY-MM-DD.db. Daily copies older than 14 days
 # are deleted afterwards; other files in FOLDER (such as scripts/deploy.sh's) are never touched.
 # Running it again the same day replaces that day's copy.
+# The notes kept in loam are in that copy, with their history and images; git vaults aren't (they're on their git host).
+# If the notes can't be read, no copy is made.
 # Attachments go to FOLDER/attachments/<id>: files never change, so only the ones it doesn't have yet are copied,
 # each checked against the sha256 in the database. It fails if a file in loam is missing or damaged.
 #

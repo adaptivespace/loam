@@ -27,6 +27,7 @@ export type Integration = {
   next_run_at: string | null; attention: boolean; conflicts: number; item_count: number; created_at: string; modified_at: string;
   sources?: Source[];
   backfill?: { sent: number; total: number } | null; // Honcho's: your past words the backfill sends, null before it ran
+  keep?: boolean; // notes kept in loam that only you get out of (ADR 0072): its page offers to keep them as they are now
 };
 export type WayIn = 'pull' | 'push' | 'import';
 export type SignIn = 'secret' | 'held_login' | 'push_token';
@@ -69,6 +70,11 @@ export type SecretCheck = { ok: boolean; store: 'infisical' | 'environment'; sec
 export const KIND_LABELS: Record<string, string> = { ics: 'ICS subscription', caldav: 'CalDAV (iCloud, Fastmail, Nextcloud…)', honcho: 'Honcho (agent memory)',
   vault: 'Vault (Markdown notes in a git repository)', granola: 'Granola (meeting notes)', kindle: 'Kindle (highlights, pushed by loam’s browser extension)', snipd: 'Snipd (podcast snips)',
   github: 'GitHub (an account’s repositories)', webhook: 'Hook (another app adds to your Inbox)' };
+/** A notes base kept in loam (ADR 0072), with no git host: a vault whose config says `local`. */
+export const keptInLoam = (i: { config: Record<string, unknown> } | null | undefined) => i?.config.local === true;
+export const KEPT_LABEL = 'Notes kept in loam';
+/** An integration's kind as you'd name it. */
+export const sourceLabel = (i: Pick<Integration, 'kind' | 'config'>) => (keptInLoam(i) ? KEPT_LABEL : KIND_LABELS[i.kind] ?? i.kind);
 export const HEALTH_LABELS: Record<Health, string> = { ok: 'OK', warning: 'Warning', failing: 'Failing', needs_attention: 'Needs attention', disabled: 'Disabled' };
 
 /** The nightly dream on Settings → Sources → Memory (GET /memories/dreams): its latest outcomes, newest first, and
@@ -127,8 +133,9 @@ class Integrations {
     return api.patch<Integration>(`/integrations/${id}`, body);
   }
 
-  remove(id: number) {
-    return api.del(`/integrations/${id}`);
+  /** `name`: the notes base kept in loam is deleted only with its name, typed. */
+  remove(id: number, name?: string) {
+    return api.del(`/integrations/${id}`, name === undefined ? undefined : { name });
   }
 
   test(id: number) {

@@ -3,7 +3,7 @@
   // sources' levels and the #private rules were below them; they're Safety → Who can see what (Levels.svelte).
   import { onMount } from 'svelte';
   import { ago } from '../lib/format';
-  import { integrations, KIND_LABELS } from '../lib/integrations.svelte';
+  import { integrations, sourceLabel } from '../lib/integrations.svelte';
   import { toast } from '../lib/toasts.svelte';
   import { healthChip } from '../lib/status';
   import StatusChip from './StatusChip.svelte';
@@ -29,7 +29,7 @@
           <a class="row" href="#/settings/sources/{i.id}" aria-label="{i.name}: {i.health.replace('_', ' ')}">
             <StatusChip {...healthChip({ health: i.health, synced: !!i.last_success_at, syncing: i.syncing })} />
             <span class="name">{i.name}{#if i.attention}<span class="attn" title="Needs your attention">!</span>{/if}</span>
-            <span class="kind">{KIND_LABELS[i.kind] ?? i.kind} · {i.permission === 'read_write' ? 'read & write' : 'read'}{#if i.default_tags.length}{` · ${i.default_tags.map((t) => `#${t}`).join(' ')}`}{/if}</span>
+            <span class="kind">{sourceLabel(i)} · {i.permission === 'read_write' ? 'read & write' : 'read'}{#if i.default_tags.length}{` · ${i.default_tags.map((t) => `#${t}`).join(' ')}`}{/if}</span>
             <span class="when">
               {#if !i.enabled}Disabled{:else if i.syncing}Syncing…{:else if i.last_success_at}Synced {ago(i.last_success_at)}{:else}Not synced yet{/if}
               {#if i.last_error}<span class="err">· {i.last_error}</span>{/if}

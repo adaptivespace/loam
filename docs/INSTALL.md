@@ -208,7 +208,7 @@ Another proxy (Caddy, nginx) works the same way: its network as loam's `default`
 
 ## Backups and restore
 
-Everything loam knows is in its database and its attachments, inside loam's Docker volume. Back them up to a folder on this computer:
+Everything loam knows is in its database, its attachments and the notes it keeps itself, inside loam's Docker volume (a git vault's notes are on its git host). Back them up to a folder on this computer:
 ```bash
 scripts/backup.sh
 ```
@@ -251,7 +251,7 @@ Each of these is a separate service of yours that loam can work with. None is ne
 | The web (no service) | Saved pages and RSS or Atom feeds in the Reader | [J6, J7](OPERATIONS.md#j6-save-a-web-page) |
 | Kindle, through a browser extension | Your Kindle highlights | [J11](OPERATIONS.md#j11-the-kindle-extension) |
 | Snipd | Your podcast snips | [J12](OPERATIONS.md#j12-connect-snipd) |
-| A git repository on GitHub (an Obsidian vault, say) | Your notes on the Notes page, synced both ways | [M](OPERATIONS.md#m-vaults) |
+| A git repository on GitHub (an Obsidian vault, say); none is needed for notes kept in loam | Your notes on the Notes page, synced both ways | [M](OPERATIONS.md#m-vaults) |
 | Granola | Your meeting notes, kept beyond Granola's 30 days, in a vault | [O](OPERATIONS.md#o-granola-meetings) |
 | Mattermost | Direct messages with an agent | [Q](OPERATIONS.md#q-mattermost) |
 | Honcho | Memory for agents | [L](OPERATIONS.md#l-agent-memory) |

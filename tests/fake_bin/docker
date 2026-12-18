@@ -44,7 +44,7 @@
 # .env's COMPOSE_PROJECT_NAME, else the folder's name), which volumes lists, volume inspect finds and down --volumes
 # removes. A compose run builds the image it names first when there's none, as compose does (with images). Its line
 # in compose-runs starts with the LOAM_VERSION .env pins; on-restart, a test's hook, runs
-# after it while loam isn't stopped (its restart policy). pull runs on-pull, a test's hook, when it's there. cp copies 10 bytes only while cp-short is there.
+# after it while loam isn't stopped (its restart policy), and on-start, another, in a restart or start of loam: what loam does as it starts. pull runs on-pull, a test's hook, when it's there. cp copies 10 bytes only while cp-short is there.
 # For scripts/rename-to-loam.sh: a volume's folder is $FAKE_DATA for a <project>_loam_data, else volume-NAME; volume
 # create adds it to volumes; a run's -v NAME:PATH (or FOLDER:PATH) puts that folder for PATH in its arguments. stop,
 # start and rm of a container with a state-NAME change that file (rm: missing); inspect's .Mounts of one with a
@@ -304,6 +304,7 @@ case $cmd in
     if [[ " $* " == *" loam "* ]] && [ "$(cat "$root/health" 2>/dev/null)" != none ]; then
       rm -f "$root/health" # loam started anew: healthy, as far as the fake goes
     fi
+    if [[ " $* " == *" loam "* ]] && [ -e "$root/on-start" ]; then bash "$root/on-start"; fi
     echo loam
     ;;
   stop)
