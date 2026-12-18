@@ -238,8 +238,19 @@ for (const phone of [false, true]) test(`notes switched off say so on the Notes 
   await expect(list.getByRole('button', { name: 'Make it intelligent' })).toHaveCount(0); // it would only say they're off
   await fits(page);
   await audit(page);
-  await off.getByRole('button', { name: 'Activate the notes here' }).click();
+  // refused: said, and the focus stays on the button
+  const patch = `**/ui/api/integrations/${id}`;
+  await page.route(patch, (r) => r.request().method() === 'PATCH'
+    ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unavailable', message: 'loam is busy' } }) })
+    : r.fallback());
+  const activate = off.getByRole('button', { name: 'Activate the notes here' });
+  await activate.click();
+  await expect(page.getByText('Couldn’t switch them on: loam is busy')).toBeVisible();
+  await expect(activate).toBeFocused();
+  await page.unroute(patch);
+  await activate.click();
   await expect(off).toHaveCount(0);
+  await expect(page.getByText('Your notes are switched on')).toBeVisible();
   await expect(list).toBeFocused(); // the button gone: the list, as ListPane gives it
   await expect(list.getByRole('link', { name: /Untitled/ })).toBeVisible();
   expect((await (await page.request.get(`/ui/api/integrations/${id}`)).json()).enabled).toBe(true);

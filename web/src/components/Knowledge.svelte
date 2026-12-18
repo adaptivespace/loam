@@ -514,16 +514,20 @@
   // Activate the notes here: the base kept in loam switched on, as Settings → Sources does (owner-only), its setup read
   // again (switched off, it says `notes_off`); the button gone, the focus on the list, as ListPane gives it.
   let activating = $state(false);
-  async function activate(v: Vault) {
+  async function activate(v: Vault, button: HTMLButtonElement) {
     activating = true;
     try {
       await api.patch(`/integrations/${v.id}`, { enabled: true });
       await knowledge.load();
       readBrains();
+      toast('Your notes are switched on'); // the notice is gone: said, as Settings' Enabled is
       await tick();
       listEl?.closest<HTMLElement>('aside')?.focus();
     } catch (err) {
       toast(`Couldn’t switch them on: ${err instanceof Error ? err.message : 'try again'}`, { tone: 'error' });
+      activating = false;
+      await tick();
+      button.focus(); // enabled again: the focus back where it was, not on the page
     } finally {
       activating = false;
     }
@@ -1246,7 +1250,7 @@
         {/if}
         {#if v.local && v.health === 'disabled'}
           <p class="notice warn off" role="status"><span>Your notes in loam are switched off.</span>
-            <button class="btn" disabled={activating} onclick={() => activate(v)}>{activating ? 'Activating…' : 'Activate the notes here'}</button></p>
+            <button class="btn" disabled={activating} onclick={(e) => activate(v, e.currentTarget)}>{activating ? 'Activating…' : 'Activate the notes here'}</button></p>
         {:else if v.local && brains[v.id]?.complete}
           <p class="intelligent" role="status"><span><strong>Intelligent.</strong> {runsLine(brains[v.id].agent?.name ?? 'The curator', brains[v.id].runs)}</span></p>
         {:else if v.local && (brains[v.id] || v.chief_reads !== true)}
