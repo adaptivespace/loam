@@ -67,8 +67,10 @@ export async function firstRun(page: Page, token: string, owner = OWNER): Promis
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByRole('heading', { name: 'About you' }).waitFor();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('heading', { name: /^All set/ }).waitFor();
+  const allSet = page.getByRole('heading', { name: /^All set/ });
+  await allSet.waitFor();
   await page.getByRole('button', { name: 'Skip for now' }).click();
+  await allSet.waitFor({ state: 'detached' }); // the skip kept: a page opened next shows loam, never All set again
   return { secret, codes };
 }
 
