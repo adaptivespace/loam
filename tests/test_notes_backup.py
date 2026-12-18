@@ -848,7 +848,16 @@ def test_a_tidying_past_its_time_is_stopped_whole_and_leaves_none_of_its_own_fil
     with pytest.raises(core.RetryableError, match="timed out"):
         notes_backup._repo(folder).gc(timeout=1)
     child = Path(f"/proc/{pid.read_text().strip()}/stat")
-    assert not child.exists() or child.read_text().split(") ")[1][0] in "ZX", "its child process was stopped too"
+
+    def gone() -> bool:
+        try:
+            return child.read_text().split(") ")[1][0] in "ZX"
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+    deadline = time.monotonic() + 5  # a killed process runs on for a moment before it's gone: its sleep of 60 s would not end in 5
+    while not gone() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert gone(), "its child process was stopped too"
     assert [f for f in its if f.exists()] == [] and [f for f in others if f.exists()] == others
     for f in others:
         f.unlink()
