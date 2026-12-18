@@ -120,6 +120,15 @@ export function runsOnNotice(p: Provider | undefined, who: string): string | nul
  *  Claude Code, so it adds Claude's token and builds nothing anew that's there already. */
 export const installCommand = (runtimes: string[] | null) => `bash install.sh --agents ${[...new Set([...(runtimes ?? []), 'claude-code'])].sort().join(',')}`;
 
+/** Whether agents can run now: a provider whose card works (Connected, Expiring, or set on the computer loam runs on)
+ *  with a runtime the runner has. Setup's Agents step and Make it intelligent read it; loam.agent_setup `runs_on` picks
+ *  a new assistant's provider by the same rule. */
+export const works = (c: Providers) => c.providers.some((p) => ['connected', 'expiring', 'elsewhere'].includes(p.state) && p.runnable !== false);
+
+/** The command that adds agents to an install without them: install.sh --agents with the runtimes the runner has, or
+ *  Claude Code and OpenCode, which run every provider (Claude, ChatGPT, an Anthropic or OpenRouter key). */
+export const agentsCommand = (runtimes: string[] | null) => `bash install.sh --agents ${(runtimes?.length ? [...runtimes].sort() : ['claude-code', 'opencode']).join(',')}`;
+
 /** "14:32" left of a countdown, from milliseconds; never below 0:00. */
 export function countdown(ms: number): string {
   const s = Math.max(0, Math.ceil(ms / 1000));

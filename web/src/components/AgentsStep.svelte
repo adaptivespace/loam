@@ -7,7 +7,7 @@
   import { onMount } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import type { Agent } from '../lib/agents';
-  import type { Providers as Cards } from '../lib/providers';
+  import { works, type Providers as Cards } from '../lib/providers';
   import { CHECKLIST } from '../lib/walkthrough';
   import Providers from './Providers.svelte';
 
@@ -31,7 +31,7 @@
       .then((r) => ([agents, chief] = [r.agents, r.chief_of_staff_id]), (err) => failed('agents', err));
   });
 
-  const read = (c: Cards) => (connected = c.providers.some((p) => ['connected', 'expiring', 'elsewhere'].includes(p.state) && p.runnable !== false));
+  const read = (c: Cards) => (connected = works(c));
   const done = $derived(connected && chief !== null);
 
   async function pick(value: string) {

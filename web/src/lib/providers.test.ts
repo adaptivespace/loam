@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countdown, creditText, installCommand, meta, nextAction, NO_LIMIT, notice, removeText, runsOnNotice, STATE_LABEL, type Provider, type ProviderState } from './providers';
+import { agentsCommand, countdown, creditText, installCommand, meta, nextAction, NO_LIMIT, notice, removeText, runsOnNotice, STATE_LABEL, works, type Provider, type ProviderState } from './providers';
 
 const chatgpt = (state: ProviderState, used: string[] = []): Provider => ({
   kind: 'chatgpt', label: 'ChatGPT', state, where: state === 'not_connected' ? null : 'loam', saved_at: null, expires_around: null,
@@ -88,8 +88,20 @@ describe('Providers', () => {
     expect(installCommand(['opencode', 'claude-code'])).toBe('bash install.sh --agents claude-code,opencode');
     expect(installCommand(['opencode'])).toBe('bash install.sh --agents claude-code,opencode'); // adds Claude Code
     expect(installCommand(null)).toBe('bash install.sh --agents claude-code');
+    expect(agentsCommand(null)).toBe('bash install.sh --agents claude-code,opencode'); // without agents: every provider runs
+    expect(agentsCommand([])).toBe('bash install.sh --agents claude-code,opencode');
+    expect(agentsCommand(['opencode', 'codex'])).toBe('bash install.sh --agents codex,opencode'); // built, the orchestrator not answering: as it is
     expect(countdown(15 * 60 * 1000)).toBe('15:00');
     expect(countdown(61_500)).toBe('1:02');
     expect(countdown(-5)).toBe('0:00');
+  });
+
+  it('says agents can run once a card works with a runtime the runner has', () => {
+    const cards = (...providers: Provider[]) => ({ providers, runtimes: null });
+    expect(works(cards(chatgpt('not_connected'), claude('connected')))).toBe(true);
+    expect(works(cards(claude('elsewhere')))).toBe(true);
+    expect(works(cards(anthropic('expiring')))).toBe(true);
+    expect(works(cards({ ...chatgpt('connected'), runnable: false }, claude('not_connected')))).toBe(false); // the runner has no Codex or OpenCode
+    expect(works(cards(chatgpt('needs_sign_in'), anthropic('failing'), claude('unavailable'), openrouter('unreadable')))).toBe(false);
   });
 });
