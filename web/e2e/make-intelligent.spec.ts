@@ -1,7 +1,7 @@
 // Make it intelligent (#93): with agents here and something they run on, the list goes straight to one summary and one
 // button, which sets up the whole knowledge base: the assistant, the curator, the wiki's folder and its index, AGENTS.md,
 // filing each evening and a check each week. The times, the curator's clearance and its instructions are under Change;
-// the notes you have stay as they are. Afterwards the Notes page says the base is intelligent and when the curator runs
+// the notes you have stay as they are, unless you choose to have them worked through (#95, notes-backlog.spec.ts). Afterwards the Notes page says the base is intelligent and when the curator runs
 // next. On a desktop by keyboard, and on a 360px phone by touch, each on a fresh server (fresh.ts). Nothing runs an agent.
 import type { Page } from '@playwright/test';
 import { audit, expect, fits, test } from './fresh';
@@ -79,6 +79,14 @@ test.describe('desktop', () => {
 
     await summary.getByRole('button', { name: 'Make it intelligent' }).focus();
     await page.keyboard.press('Enter');
+    // The notes you have (#95): counted at once, then your choice; only new and changed notes leaves yours as they are
+    await expect(heading(page, 'The notes you have')).toBeFocused({ timeout: 15_000 });
+    const notesStep = step(page, 'The notes you have');
+    await expect(notesStep).toContainText('You have 1 note. How should the curator work through them?');
+    await expect(notesStep.getByRole('radio', { name: /All of them now/ })).toBeChecked();
+    await notesStep.getByRole('radio', { name: /Only new and changed notes/ }).focus();
+    await page.keyboard.press('Space');
+    await notesStep.getByRole('button', { name: 'Choose' }).press('Enter');
     await expect(list(page).getByRole('status').filter({ hasText: 'Your notes are intelligent' })).toBeFocused({ timeout: 15_000 });
     await expect(list(page).getByLabel(/6-digit code/)).toHaveCount(0);
 
@@ -117,6 +125,7 @@ test.describe('phone', () => {
     await fits(page);
     await audit(page);
     await summary.getByRole('button', { name: 'Make it intelligent' }).tap();
+    await step(page, 'The notes you have').getByRole('button', { name: 'Choose' }).tap({ timeout: 15_000 }); // all of them now: suggested
     await expect(list(page).getByRole('status').filter({ hasText: 'Your notes are intelligent' })).toBeVisible({ timeout: 15_000 });
     expect((await made(page)).setup.complete).toBe(true);
     await fits(page);

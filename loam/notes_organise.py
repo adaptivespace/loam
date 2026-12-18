@@ -14,8 +14,8 @@ moves. Never rewritten: a note moves, and gets the properties the index needs th
   it moves nothing. The proposal is ready once every note still offered has a place (`_live`), and your Inbox says so
   (`_tell`).
 - **The preview** (GET, yours) is the plan Organise would carry out (`plan`): each note into its folder inside the
-  curator's folder (the base's first `lint_paths`), by its own name. Left out, and listed: a note changed or gone since
-  the proposal, #private since, whose properties don't read, or whose name a note there has, or another proposed there
+  curator's folder (the base's first `lint_paths`), by its own name, with what agents added to it since (the curator
+  working through your notes, #95). Left out, and listed: a note you changed, or gone, since the proposal, #private since, whose properties don't read, or whose name a note there has, or another proposed there
   before it by path (no two notes land on one path). It says how many #private notes were never offered, and how many
   notes have links that spell out a folder, which loam updates.
 - **Organise my notes** (POST, yours): the plan, less the notes you unticked, as one commit through the vault's batch
@@ -285,11 +285,12 @@ def plan(conn: sqlite3.Connection, acc: notes.Access, repo: vault.Repo, row: sql
     names = vault.Names(tree)
     proposed = conn.execute("SELECT path, blob, folder, summary FROM note_organise_place WHERE organise_id = ? AND folder IS NOT NULL ORDER BY path",
                             (row["id"],)).fetchall()
+    added = ingest._added(conn, acc.id)  # what agents added since, the curator working through your notes (#95), isn't a change of yours
     for r in proposed:
         path = r["path"]
         if path not in index or path not in tree:
             out.left.append({"path": path, "why": "It was moved or deleted after the curator proposed a place for it."})
-        elif index[path]["etag"] != r["blob"] or tree[path] != r["blob"]:
+        elif index[path]["etag"] != tree[path] or not ingest._dealt(lambda p, sha, path=path, r=r: (p, sha) == (path, r["blob"]), path, tree[path], added):
             out.left.append({"path": path, "why": "You changed it after the curator proposed a place for it."})
         elif path not in offered:
             out.left.append({"path": path, "why": "It's #private now, or no longer one of your notes to organise."})

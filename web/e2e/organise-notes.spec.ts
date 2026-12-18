@@ -38,6 +38,8 @@ async function intelligent(page: Page): Promise<number> {
   const list = page.getByRole('dialog', { name: 'Make it intelligent' });
   await expect(list).toContainText('nothing moves until you say so on the Notes page');
   await list.getByRole('button', { name: 'Make it intelligent' }).click();
+  await list.getByRole('radio', { name: /Only new and changed notes/ }).check({ timeout: 15_000 }); // the notes you have (#95): left as they are
+  await list.getByRole('button', { name: 'Choose' }).click();
   await expect(list.getByRole('status').filter({ hasText: 'Your notes are intelligent' })).toBeVisible({ timeout: 15_000 });
   await list.getByRole('button', { name: 'Done' }).click();
   return base;

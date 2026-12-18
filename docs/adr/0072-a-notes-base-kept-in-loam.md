@@ -35,7 +35,7 @@
   - **One pathological start:** a source made after such a restore may find a git vault's old clone in its folder. It needs attention rather than clearing it; deleted and added again, it gets a new folder.
   - **A write costs a few more git commands and disk syncs** than a git vault's, and no network.
 
-Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is). Its notes can be exported as a zip, and notes imported from one or a folder (#96, below).
+Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is). Its notes can be exported as a zip, and notes imported from one or a folder (#96, below); imported notes join the notes you had, at the pace you chose (#95, below).
 
 **Amendment (#89): the notes are in loam's backup, and a restore takes them back.**
 - **Context:** the base is the only copy of someone's notes, and loam's backup left vaults out (ADR 0019). Every way loam is backed up and restored must hold them: the nightly backup, `scripts/backup.sh`, the backup before an update, `scripts/restore.sh` and its `--undo`, and `update.sh --restore`.
@@ -96,4 +96,13 @@ Status: accepted; implemented in #88; in loam's backup (#89, below). Start writi
   - **An upload goes twice,** once to preview and once to import: up to 1 GB on loam's own network. staff-engineer: a kept upload is the upgrade if imports of that size become usual.
   - **A stop before the branch moves leaves git objects nothing reaches,** as an interrupted git command does. They take room until a `git gc`, which loam doesn't run here (DURABLE); no backup, history or export has them.
   - **An image is imported only from `Attachments/`,** where loam shows images from; another app's layout comes in without them, listed.
-  - **Until #95, an ingest job that takes notes from the base files imported notes on its own next runs,** a few at a time, as it does new notes you write; the dialog says so rather than promise otherwise.
+  - **Until #95, an ingest job that takes notes from the base files imported notes on its own next runs,** a few at a time, as it does new notes you write; the dialog says so rather than promise otherwise. Superseded by the amendment below.
+
+**Amendment (#95): imported notes join the notes you had.**
+- **Context:** an import into an intelligent base made its notes new material at the curator's next run, a few at a time, with their follow-ups and contacts; #95 lets you choose how the notes you had are worked through, and old notes make no to-dos.
+- **Facing:** one rule for notes that weren't written here, simple and the same as for the notes there before; no import starting run after run; the dialog saying what happens.
+- **We decided for:** **imported notes are notes from before.** In the database write that stores the import (`notes.land_locked`'s `then`), each imported note's blob is in the ledger of every job that takes the base's notes as there before (`ingest.mark_before`), so none is new material even for a moment. They join the backlog at the pace you chose (ADR 0019's amendment "The notes you had, at your pace"): with only new and changed notes they stay as they are; with a number each evening they come in that pace's places; with all of them now a run is asked for, unless more than `NOW_MAX` (20) are then left, when the pace becomes 10 each evening. The answer's `pace` says which, and the dialog says it in words. Undo import takes them out of the counts by itself.
+- **And neglected:** imported notes as new material (old to-dos and a backlog's worth of runs, at once); a pace of their own (a second choice for the same kind of notes).
+- **To achieve:** tests/test_notes_backlog.py (an import with no pace, then with "now" over the limit); web/e2e/notes-transfer.spec.ts.
+- **Accepting that:** a note you meant as new and imported is from before: edit it, or choose a pace; an imported note identical to one you have is skipped, as before.
+

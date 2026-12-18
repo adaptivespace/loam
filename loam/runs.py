@@ -552,11 +552,13 @@ def get_chat_file(conn: Conn, run_id: int, attachment_id: str) -> FileResponse:
 @api_router.post("/runs/{run_id}/end")
 def post_end(request: Request, conn: Conn, tasks: BackgroundTasks, run_id: int, body: RunEnd) -> dict:
     """The orchestrator, or the run's own token: how it went. The run token stops working. A chat turn that waited for
-    this run (you wrote again while it answered) starts at once: the bell wakes the orchestrator's poll."""
+    this run (you wrote again while it answered) starts at once: the bell wakes the orchestrator's poll; so does the run
+    that working through the notes you had asks for next (loam.notes_backlog.ended)."""
     row = end(conn, run_id, body.model_dump(exclude_none=True))
     if row["trigger"] == "chat":
         wake.chat(request)
-    if chat.waiting(conn, row["agent_id"]):
+    from loam import notes_backlog  # it reads this module: imported here, not at the top
+    if notes_backlog.ended(conn, row, _tz(request)) or chat.waiting(conn, row["agent_id"]):  # the notes you had, at your pace: another run
         wake.later(request, tasks)
     return to_json(row, agents.names(conn), audit(conn, [run_id])[run_id])
 

@@ -1002,15 +1002,36 @@ ASKED = ("Your owner decides in their Inbox; you aren't told. Don't create this 
          " again with the same moment answers what they decided, once they have.")
 
 
+FROM_BEFORE = ("That note is one of your owner's notes from before: it logs no contacts, so nothing was written. Don't log"
+               " this moment another way.")
+
+
+def _from_before(conn: sqlite3.Connection, principal: int, source: "NoteSource") -> bool:
+    """Whether a moment's note is one from before for a job the caller runs (loam.ingest.from_before, #95): by the
+    version it says it read, or the one at its path now, whatever it says. Old notes log no contacts."""
+    from loam import ingest  # it reads much of loam: imported here, not at the top
+    jobs = [r[0] for r in conn.execute("SELECT id FROM ingest_job WHERE agent_id = ?", (principal,))]
+    if not jobs:
+        return False
+    old = ingest.from_before(conn, jobs)
+    now = conn.execute("SELECT i.etag FROM item i JOIN integration_source s ON s.id = i.source_id WHERE s.integration_id = ? AND i.item_type = 'note'"
+                       " AND i.remote_key = ?", (source.vault_id, source.path)).fetchone()
+    return old(source.vault_id, source.sha) or (now is not None and old(source.vault_id, now[0]))
+
+
 @router.post("/contacts/moments", status_code=201)
 def post_moment(conn: Conn, principal: Principal, today: Today, body: MomentIn, response: Response, request: Request, tasks: BackgroundTasks):
     """201 with the entry added (to a contact found, or made now), 200 when it was there already or your owner settled
-    this moment (`matched` "owner"); ambiguous, 202 and the decision that now waits for your owner, or with ask_owner
-    false 409 with the candidates, nothing written either way; by contact_id while the same moment waits, 409 waiting."""
+    this moment (`matched` "owner"), or, nothing written, when its note is one of your notes from before (`dropped`,
+    #95); ambiguous, 202 and the decision that now waits for your owner, or with ask_owner false 409 with the candidates,
+    nothing written either way; by contact_id while the same moment waits, 409 waiting."""
     if body.source.kind == "message" and principal != agents.OWNER_ID:  # linking keeps it, with its text: only one it may read
         from loam import inbound
         if not inbound.messages_shown(conn, [body.source.id], principal):
             raise Invalid("source.id: not a message you may read (read_messages gives the ones you may)")
+    if body.source.kind == "note" and principal != agents.OWNER_ID and _from_before(conn, principal, body.source):
+        response.status_code = 200
+        return {"matched": None, "added": False, "tags_added": [], "dropped": FROM_BEFORE}  # nothing written, nothing asked
     moment = {k: v or None for k, v in body.model_dump(include={"email", "company"}).items()} | {
         "name": body.name, "text": body.text, "tag": body.tag, "day": (body.day or today).isoformat(),
         "source": json.dumps(body.source.model_dump(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))}
