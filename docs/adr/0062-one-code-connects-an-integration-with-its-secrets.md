@@ -65,3 +65,15 @@
   - **An orchestrator stopped** (`orchestrator-switch.sh --stop`) makes Agents read `unavailable` five minutes later: shown, not left.
 
 Status: accepted; implemented in the fifth slice, part a (your calendar), part b (your mail, `MailStep.svelte`), part c (the Reader's inbox, `ReaderInboxStep.svelte`) and part d (your notes, `NotesStep.svelte`); agents in its sixth (`AgentsStep.svelte`). Its Agents part amended by ADR 0071 (Providers).
+
+**Amendment (#91): the Agents step's facts, on the Notes page too.**
+- **Context:** Make it intelligent, on the Notes page, takes you from no agents to asking about a note: agents on this computer, what they run on, your assistant. Each is what this ADR's Agents part already reads.
+- **Facing:** one rule for each fact, whichever page asks; ADR 0004 (loam never starts a container); nothing kept in the browser that loam can say itself.
+- **We decided for:**
+  - **Agents on this computer** is `GET /agent-setup`'s `here`. Not here, the list shows one command, `bash install.sh --agents` with the runtimes the runner has, or `claude-code,opencode` (which run every provider) without one, with Copy; and asks again every 5 s while that step is open, quietly through loam's restart as the command ends (it builds the runner, starts loam again with `LOAM_RUNNER_RUNTIMES`, and switches the orchestrator on, tests/test_install.py's "Agents later": the quick install's `--agents` does that now, so "stays `unavailable`" above no longer holds).
+  - **What they run on** is Providers' cards (`Providers.svelte`), embedded as this step embeds them, and done by one rule, `works` (lib/providers): a card Connected, Expiring or set on the computer loam runs on, with a runtime the runner has. `GET /providers` asks Infisical when it opens, so a token Infisical lacks isn't counted, as the checklist would (`subscribed`). The list goes on once the card's own dialog is closed, so its last screen (Connected, a key's credit) is seen whole.
+  - **Your assistant** is ADR 0039's amendment.
+  - **Done is read, never kept:** closed anywhere and opened again, after a reload too, the list opens at the first step missing, the others ticked.
+- **And neglected:** a route that answers all three at once (the three reads are there, and the list asks each only once the one before is done); starting the runner from the browser (ADR 0004).
+- **To achieve:** the same answer on Setup and on the Notes page.
+- **Accepting that:** the list asks every 5 s while agents aren't here and the list is open; a runner whose orchestrator stopped is "not here" too, and the same command switches it on again.

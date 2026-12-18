@@ -283,3 +283,23 @@ def test_a_change_on_a_notes_base_kept_in_loam_runs_under_its_level(owner, orche
     now = owner.get(f"{UI}/vaults/{base}/notes/{path}").json()
     saved = owner.put(f"{UI}/vaults/{base}/notes/{path}", json={"body": now["body"].replace(passage, "Write each decision down."), "etag": now["etag"]})
     assert saved.status_code == 200 and "Write each decision down." in saved.json()["body"] and "written_by" not in saved.json()["frontmatter"]
+
+
+def test_the_assistant_make_it_intelligent_makes_answers_and_changes_on_the_notes_base(owner, orchestrator, app, conn, base, monkeypatch):
+    """#91: the assistant the Notes page makes, with Read on the base and its own goals only, is offered Change… and Ask
+    an agent there: a change in place's run proposes, and a panel's run is handed the passage."""
+    from loam import agent_setup
+
+    monkeypatch.setattr(agent_setup, "runs_on", lambda cards, built: ("claude", ["claude-code"]))  # the runner and a provider: test_setup_agents
+    made = owner.post(f"{UI}/agent-setup/assistant", json={"vault_id": base})
+    assert made.status_code == 201, made.text
+    cos = made.json()["agent"]
+    assert next(v for v in owner.get(f"{UI}/vaults").json()["vaults"] if v["id"] == base)["chief_reads"] is True
+    path, passage = "📘 Knowledge/Mental Models/Decision log.md", "Write decisions down."
+    assert change(owner, anchor_of(owner, base, path, passage)).status_code == 201
+    run = working(app, orchestrator, cos["id"])
+    assert propose(app, run["run_token"], "Write each decision down.").status_code == 200
+    finish(orchestrator, run["run_id"])
+    asked = ask(owner, cos["id"], anchor_of(owner, base, path, passage))
+    assert asked.status_code == 201, asked.text
+    assert passage in working(app, orchestrator, cos["id"])["bundle"]["prompt"]
