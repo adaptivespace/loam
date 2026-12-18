@@ -55,6 +55,8 @@
   // Copy. Typing inside the passage, leaving or Stop ends the request, changing nothing; one change at a time. No
   // proposal: the agent's short answer, with Ask about this, which opens the panel. Off, saying why, while the note
   // takes no change, without a chief of staff that reads its vault, or for a #private note in a lower vault.
+  // Organise my notes (#94, OrganiseNotes): once the base is intelligent, a line under it says where the curator's
+  // places for the notes you had stand, and opens them to organise, or to put them back.
   // With no vault yet, Start writing (#90): the notes base kept in loam (ADR 0072), made or the one there is (POST
   // /vaults/start: two tabs make one), and a first note in it, Untitled, the caret in it. While a base kept in loam is in
   // scope and loam has no backup folder (GET /backups), a warning says so. Its notes are worded as loam's own: no GitHub,
@@ -90,6 +92,7 @@
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
   import NotesImport from './NotesImport.svelte';
+  import OrganiseNotes from './OrganiseNotes.svelte';
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
@@ -1227,6 +1230,7 @@
         {/if}
         {#if v.local && brains[v.id]?.complete}
           <p class="intelligent" role="status"><span><strong>Intelligent.</strong> {runsLine(brains[v.id].agent?.name ?? 'The curator', brains[v.id].runs)}</span></p>
+          <OrganiseNotes vault={v} onchanged={() => void knowledge.load()} />
         {:else if v.local && (brains[v.id] || v.chief_reads !== true)}
           <p class="intelligent"><button class="btn" onclick={(e) => { intelligentFrom = e.currentTarget; intelligent = v; }}>Make it intelligent</button>
             <span>Ask an assistant about your notes, and let a curator file them into a wiki.</span></p>

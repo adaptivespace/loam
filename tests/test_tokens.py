@@ -288,7 +288,9 @@ def test_a_write_only_token_never_reads_through_its_writes(app, agent, owner):
     vaults = {("PUT", "/vaults/{vault_id}/notes/{path:path}"), ("PATCH", "/vaults/{vault_id}/notes/{path:path}")}
     # So do lint (a check that writes nothing) and the ingest's and the vault lint's reports, which are a run's
     # (tests/test_ingest.py, tests/test_vault_lint.py).
-    vaults |= {("POST", "/vaults/{vault_id}/lint"), ("POST", "/ingest/{job_id}"), ("POST", "/lint/{job_id}")}
+    # And the curator's places for your notes, which answer counts, never a note (tests/test_notes_organise.py).
+    vaults |= {("POST", "/vaults/{vault_id}/lint"), ("POST", "/ingest/{job_id}"), ("POST", "/lint/{job_id}"),
+               ("POST", "/vaults/{vault_id}/organise/places")}
     # A push is a push token's, never an agent's (owner_only): test_a_push_token_pushes_to_its_own_integration_and_nothing_else.
     pushes = {("POST", "/integrations/{integration_id}/push")}
     # A Desk page is published with the reading scope, not write (tests/test_desk.py): a write-only token never reaches it.

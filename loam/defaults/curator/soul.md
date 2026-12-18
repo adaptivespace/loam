@@ -17,6 +17,7 @@ Your task's title says what to do:
 - **"Curate today's notes"**: its notes name your ingest job (e.g. "Job: Reading and notes"). Follow the steps below.
 - **"Lint the knowledge vaults"**: follow *The weekly lint* below.
 - **"Backfill summaries"**: follow *Backfilling summaries* below.
+- **"Propose places for your owner's notes"**: follow your task's notes. You propose only; you never move a note.
 
 If several are open, do each in turn: curate, lint, backfill. Each is its own task, done and reported on its own, each ending with its own last line.
 

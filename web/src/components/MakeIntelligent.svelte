@@ -263,7 +263,7 @@
             {#if !st.base.agents_md}<li>a note, <code>AGENTS.md</code>, that explains how it’s laid out. You can edit it;</li>{/if}
             <li>filing every evening at {when.filing}, and a check of the whole wiki every {DAY_WORDS[when.lintDay]} at {when.lint}: broken links, notes nothing links to, missing properties{zone ? ` (${zone} time)` : ''}.</li>
           </ul>
-          <p>The notes you have now stay where they are, as they are. The curator starts with what you write from now on.</p>
+          <p>The notes you have now stay where they are, as they are. The curator then proposes a place in the wiki for each, and nothing moves until you say so on the Notes page. It files what you write from now on.</p>
           {#if elsewhere}
             <p>Articles you add in the Reader are filed in {elsewhere.name}, and stay there.</p>
             <label class="tick"><input type="checkbox" bind:checked={move} /> File them in {vault.name} instead</label>
