@@ -3,6 +3,7 @@ back with a restore, in place or offline, and the version before with its undo; 
 no version of them is lost."""
 
 import gc
+import hashlib
 import json
 import os
 import shutil
@@ -10,8 +11,10 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from contextlib import closing
+import time
+from contextlib import closing, suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -735,3 +738,120 @@ def test_a_drill_that_died_is_put_back_first(settings, conn, base):
 
 def test_without_notes_kept_in_loam_the_drill_has_nothing_to_do(conn):
     assert [notes_backup.drill(conn, step) for step in ("add", "lose", "check", "end")] == ["", "", "", ""]
+
+
+# --- git's tidying after the nightly backup ---------------------------------------------------------------------------
+
+
+def loose(folder: Path, n: int = 40) -> list[str]:
+    """`n` notes whose blobs git keeps in objects/17/, the one folder `gc --auto` counts to judge all its loose objects:
+    past 27 there, it takes the base for one of 6,700 or more (gc.auto) and acts. Returns their blobs."""
+    blobs, i = [], 0
+    while len(blobs) < n:
+        data = f"Loose {i}.\n".encode()
+        if (sha := hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()).startswith("17"):
+            (folder / f"Loose {i}.md").write_bytes(data)
+            blobs.append(sha)
+        i += 1
+    return blobs
+
+
+def aged(folder: Path, *shas: str) -> None:
+    """Loose objects as a month old: past the two weeks git keeps what nothing reaches."""
+    old = time.time() - 30 * 86400
+    for sha in shas:
+        os.utime(folder / ".git" / "objects" / sha[:2] / sha[2:], (old, old))
+
+
+def there(folder: Path, sha: str) -> bool:
+    return subprocess.run([REAL_GIT, "cat-file", "-e", sha], cwd=folder, capture_output=True).returncode == 0
+
+
+def git_in(folder: Path) -> list[str]:
+    """The processes working in the folder: none once git's tidying returns, so none goes on outside the run lock."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        with suppress(OSError):
+            if os.readlink(f"/proc/{pid}/cwd").startswith(str(folder)):
+                found.append(Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode())
+    return found
+
+
+def test_the_tidying_packs_the_loose_objects_prunes_what_nothing_reaches_and_keeps_a_kept_version(app, owner, settings, conn, base, tmp_path):
+    folder = folder_of(settings, base)
+    blobs = loose(folder)
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "Many notes")
+    sync(app, base)
+    lost = tmp_path / "lost.md"
+    lost.write_text("What a stopped import left.\n")
+    lost = git(folder, "hash-object", "-w", str(lost)).strip()
+    (folder / "Kept.md").write_text("Only in a version a restore kept.\n")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "Kept")
+    kept_at = head(folder)
+    git(folder, "update-ref", f"{vault.KEPT}{kept_at}", kept_at)
+    git(folder, "reset", "-q", "--hard", "HEAD~1")
+    git(folder, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")  # the kept ref alone reaches it
+    kept_objects = [kept_at, git(folder, "rev-parse", f"{kept_at}^{{tree}}").strip(), git(folder, "rev-parse", f"{kept_at}:Kept.md").strip()]
+    aged(folder, lost, *kept_objects)
+    assert all(there(folder, b) for b in [*blobs, lost]) and (folder / ".git" / "objects" / "17").is_dir()
+
+    notes_backup.tidy(conn, app.state.scheduler.holding)
+
+    assert not list((folder / ".git" / "objects" / "17").glob("*")), "the loose objects are packed"
+    assert all(there(folder, b) for b in blobs) and all(there(folder, o) for o in kept_objects)
+    assert not there(folder, lost), "what nothing reaches, two weeks old, is pruned"
+    assert git_in(folder) == [] and not (folder / ".git" / "gc.pid").exists() and not (folder / ".git" / "gc.log").exists()
+    assert_synced(app, owner, conn, base, folder)
+
+
+def test_a_write_waits_for_the_tidying_and_a_failure_is_logged_not_raised(app, owner, settings, conn, base, monkeypatch, caplog):
+    started, done = threading.Event(), threading.Event()
+
+    def slow(self, timeout=vault.CLONE_TIMEOUT):
+        started.set()
+        assert done.wait(10)
+        raise core.IntegrationError("the notes kept in loam: git gc failed (No space left on device)")
+
+    monkeypatch.setattr(vault.Repo, "gc", slow)
+    tidying = threading.Thread(target=notes_backup.tidy, args=(conn, app.state.scheduler.holding))
+    tidying.start()
+    assert started.wait(10) and app.state.scheduler.is_running(base)
+    wrote = []
+    writer = threading.Thread(target=lambda: wrote.append(put(owner, base, "During.md", "Written after it.\n").status_code))
+    writer.start()
+    writer.join(0.5)
+    assert wrote == [], "the write waits for the lock"
+    done.set()
+    tidying.join(10)
+    writer.join(10)
+    assert wrote == [201] and not tidying.is_alive()
+    assert "git's tidying didn't run tonight" in caplog.text and "No space left on device" in caplog.text
+
+
+def test_a_tidying_past_its_time_is_stopped_whole_and_leaves_no_lock(settings, conn, base, tmp_path, monkeypatch):
+    """git gc's repack and prune are processes of their own: each is stopped, and a lock it held is gone."""
+    folder, pid = folder_of(settings, base), tmp_path / "pid"
+    slow = tmp_path / "git"
+    slow.write_text(f"#!/bin/sh\n: > {folder}/.git/packed-refs.lock\nsleep 60 &\necho $! > {pid}\nwait\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(vault, "GIT", str(slow))
+    with pytest.raises(core.RetryableError, match="timed out"):
+        notes_backup._repo(folder).gc(timeout=1)
+    child = Path(f"/proc/{pid.read_text().strip()}/stat")
+    assert not child.exists() or child.read_text().split(") ")[1][0] in "ZX", "its child process was stopped too"
+    assert not (folder / ".git" / "packed-refs.lock").exists()
+
+
+def test_a_git_vault_and_a_base_that_needs_attention_are_never_tidied(app, owner, settings, conn, base, monkeypatch, caplog, tmp_path):
+    with pytest.raises(core.ConfigError, match="only a base kept in loam"):
+        vault.Repo(SimpleNamespace(config=vault.VaultConfig(url="https://github.com/owner/notes"), workdir=tmp_path)).gc()
+    tidied = []
+    monkeypatch.setattr(vault.Repo, "gc", lambda self, timeout=0: tidied.append(self.dir))
+    connect(owner, VaultRemote(monkeypatch))
+    notes_backup.tidy(conn, app.state.scheduler.holding)
+    assert tidied == [folder_of(settings, base)]
+    git(folder_of(settings, base), "reset", "-q", "--hard", "HEAD~1")  # its branch went back over notes loam saved
+    notes_backup.tidy(conn, app.state.scheduler.holding)
+    assert tidied == [folder_of(settings, base)] and "at an older version than loam saved last" in caplog.text

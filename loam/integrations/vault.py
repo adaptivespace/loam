@@ -37,6 +37,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -105,8 +106,7 @@ SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "cor
 # git returns. Git's own default (2.36 on) syncs packs only, none of what a commit makes: a power cut could lose it.
 # And no `git maintenance run --auto --detach` after a command: it would go on in the repository after git returns, outside
 # the run lock loam's work on it assumes (its stale locks cleared, the folder moved), and from git 2.5x repacks and prunes.
-# staff-engineer: so loose objects build up, a few per write, which git reads fine for years of notes; a `git maintenance
-# run` under the run lock is the upgrade if that ever shows.
+# git's tidying runs once a night instead, after the backup, under the run lock and in the foreground (`Repo.gc`).
 DURABLE = ("-c", "core.fsync=added", "-c", "maintenance.auto=false")
 KEPT = "refs/loam/kept/"  # in such a repository: each version a restore took it back from, named for its commit (Repo.turn)
 ONLY_COPY = "loam-only-copy"  # a file in such a repository's .git: loam never clones over a folder that has it, whatever the config says
@@ -764,6 +764,27 @@ class Repo:
     def _argv(self, args: tuple[str, ...], config: tuple[str, ...] = ()) -> list[str]:
         return [GIT, *SAFE, *(DURABLE if self.local else helper(self.url)), *(x for c in config for x in ("-c", c)), *args]
 
+    def gc(self, timeout: float = CLONE_TIMEOUT) -> None:
+        """git's own tidying of a base kept in loam, `git gc --auto`: on most nights nothing; else its loose objects packed, and
+        what no ref, reflog or index reaches pruned once it's two weeks old (git's default). In the foreground
+        (gc.autoDetach=false), so it's done when this returns, under the lock its caller holds (loam.notes_backup.tidy), with
+        DURABLE's fsync and no maintenance of its own. Past `timeout` its whole process group is stopped: git gc's repack and
+        prune are processes of their own, which a stop of git alone (subprocess.run's) would leave running after the lock goes."""
+        if not self.local:
+            raise ConfigError("loam tidies only a base kept in loam: a git vault's clone is its host's")
+        proc = subprocess.Popen(self._argv(("gc", "--auto", "--quiet"), ("gc.autoDetach=false",)), cwd=self.dir, env=self._env(False),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            _, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            for lock in (self.dir / ".git").rglob("*.lock"):  # its, under the caller's lock: else the next night's would fail on them
+                lock.unlink(missing_ok=True)
+            raise RetryableError(f"{self.place}: git gc timed out after {timeout:.0f} s") from None
+        if proc.returncode:
+            raise self._error("gc", stderr.decode("utf-8", "replace"), False)
+
     def archive(self, commit: str) -> Iterator[bytes]:
         """A zip of the files at `commit`, as `git archive` writes it (git's own files are never in it), a piece at a time,
         so a large base is never all in memory. Stopped early (a download cancelled), git is stopped with it."""
@@ -1403,7 +1424,8 @@ class Vault:
         nothing else in the folder) is listed as it is (`pull`)."""
         try:
             repo.whole()
-            for lock in ("index.lock", "HEAD.lock", f"refs/heads/{repo.branch()}.lock", BATCH_INDEX, f"{BATCH_INDEX}.lock"):  # a dead write's; a clone is made again instead
+            for lock in ("index.lock", "HEAD.lock", f"refs/heads/{repo.branch()}.lock", BATCH_INDEX, f"{BATCH_INDEX}.lock",
+                         "packed-refs.lock"):  # a dead write's, or a stopped git gc's (`Repo.gc`); a clone is made again instead
                 (repo.dir / ".git" / lock).unlink(missing_ok=True)
             if cur is not None:  # first: a restore took it back from that commit, which a version it kept has (loam.notes_backup.finish too)
                 repo.back(cur.head)

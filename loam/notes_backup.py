@@ -12,6 +12,7 @@ of the backup's copy of the database (`TABLE`), never of the live one for longer
   next start does it again. One it can't finish (a full disk) stops the start: loam never runs on half a restore.
 - **A database without a bundle** leaves the base as it is, but for one an offline restore kept (ADR 0056), a link to the live
   database as it was: its commit is in a version kept, and the base goes back to that (vault.Repo.back).
+- **After the nightly backup** (`tidy`, loam.integrations.scheduler) git tidies the base (vault.Repo.gc) under its run lock.
 
 The base is the one beside the database the connection is on, so a start on a copy elsewhere (scripts/lib.sh's start_on_copy)
 unpacks there. A bundle comes from a file someone gave: only its HEAD is read, into a ref loam names, git checks every object
@@ -21,7 +22,8 @@ import logging
 import os
 import shutil
 import sqlite3
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import AbstractContextManager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -145,6 +147,27 @@ def check(backup: sqlite3.Connection, scratch: Path) -> None:
         raise RuntimeError(f"its notes couldn't be checked: {exc}") from None
     except core.IntegrationError as exc:
         raise Damaged(f"its notes don't unpack: they're damaged, or there's no room here to check them ({exc})") from None
+
+
+def tidy(conn: sqlite3.Connection, holding: Callable[..., AbstractContextManager]) -> None:
+    """git's tidying of the base (vault.Repo.gc), after the night's backup, under its run lock (`holding`, the scheduler's:
+    a sync waits for its next tick, a write WRITE_WAIT, as for a sync). Never raises: what stopped it is logged, and the base is
+    as it was. Not while its branch is behind the commit the index is of (vault.Vault._kept: it needs your attention), whose
+    notes saved since may be in the branch's reflog alone, which git's tidying expires after 30 days."""
+    base = _base(conn, _file(conn))
+    if base is None or not base.folder.exists():  # none, or one its first sync hasn't made yet
+        return
+    try:
+        with holding(base.id, vault.RUN_TIMEOUT, "notes", core.RetryableError("a sync or a write held the notes all along")):
+            base = _base(conn, _file(conn))  # its cursor now, under the lock
+            repo = _repo(base.folder)
+            repo.whole()
+            if (cursor := vault.Cursor.load(base.cursor)) and not repo.ancestor(cursor.head, "HEAD"):
+                log.warning("Notes: git's tidying didn't run tonight: the notes kept in loam are at an older version than loam saved last")
+                return
+            repo.gc()
+    except Exception as exc:  # noqa: BLE001: the next night's tries again
+        log.warning("Notes: git's tidying didn't run tonight (%s); the notes kept in loam are as they were", exc)
 
 
 # --- loam's next start ------------------------------------------------------------------------------------------------
