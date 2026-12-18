@@ -54,7 +54,7 @@ FOLDERS = {"Concepts": "concept", "People": "person", "Sources": "source", "Jour
 PLACES_MAX = 200  # places in one propose_places
 CHANGED_SHOWN = 20  # paths of notes changed since, in its answer: changed_total counts them all
 TASK_TITLE = "Propose places for your owner's notes"
-INBOX = "organise"  # the source of your Inbox's entry that the proposal is ready, by the ask (`_key`)
+INBOX = ingest.FOLLOWUPS  # your Inbox's entry that the proposal is ready comes from your notes, as a follow-up does; by the ask (`_key`)
 READY = "The places for your notes are ready: look at them on the Notes page"
 TASK_NOTES = """Vault: {vault_id}
 
@@ -87,7 +87,7 @@ def _curator(conn: sqlite3.Connection, vault_id: int) -> sqlite3.Row | None:
 
 def _key(row: sqlite3.Row) -> str:
     """The ask's Inbox entry: its own, as an ask's id is never given twice, so a new ask's is never one you dismissed."""
-    return f"{row['vault_id']}/{row['id']}"
+    return f"organise:{row['vault_id']}/{row['id']}"  # a follow-up's starts with its vault's id: never one of these
 
 
 def _items(conn: sqlite3.Connection, acc: notes.Access) -> dict[str, dict]:
@@ -368,24 +368,28 @@ def _unstored(kind: str, row: sqlite3.Row) -> str:
     return f"{kind}:{row['id']}"
 
 
+def _commit_of(repo: vault.Repo, kind: str, row: sqlite3.Row) -> tuple[str, datetime] | None:
+    """Organise's (`kind` organise) or Put back's (back) commit for the ask on the branch, and when it was made, or
+    None: by its moves' line, which names the ask, among the commits since the ask, loam's own (`Repo.moves`)."""
+    since = datetime.fromisoformat(row["asked_at"]).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S +0000")  # git's own form, to the second
+    listed = repo.out("log", "--first-parent", "--fixed-strings", f'--grep={{"{kind}": {row["id"]}, "moved": ', f"--since={since}",
+                      "--format=%H %ct", "HEAD")
+    found = [line.split() for line in listed.splitlines() if repo.moves(line.split()[0]) is not None]
+    return (found[-1][0], datetime.fromtimestamp(int(found[-1][1]), UTC)) if found else None
+
+
 def _landed(conn: sqlite3.Connection, repo: vault.Repo, row: sqlite3.Row) -> sqlite3.Row:
     """The ask as git has it: Organise's or Put back's commit that loam made and stopped before storing (an error, or
-    loam stopping, between the branch moving and its database write) is found by its moves' line, which names the ask,
-    and stored now, with its note_log rows' commit; the commits since the ask only, and loam's own (`Repo.moves`)."""
+    loam stopping, between the branch moving and its database write) is found (`_commit_of`) and stored now, with its
+    note_log rows' commit."""
     for kind, column, when in (("organise", "commit_sha", "organised_at"), ("back", "back_sha", "back_at")):
         if row[column]:
             continue
-        if kind == "back" and not row["commit_sha"]:
+        if kind == "back" and not row["commit_sha"] or (found := _commit_of(repo, kind, row)) is None:
             break
-        listed = repo.out("log", "--first-parent", "--fixed-strings", f'--grep={{"{kind}": {row["id"]}, "moved": ', f"--since={row['asked_at']}",
-                          "--format=%H %ct", "HEAD")
-        found = [line.split() for line in listed.splitlines() if repo.moves(line.split()[0]) is not None]
-        if not found:
-            break
-        commit, at = found[-1]
         with db.write(conn):
-            conn.execute(f"UPDATE note_organise SET {column} = ?, {when} = ? WHERE id = ?", (commit, store.now_iso(datetime.fromtimestamp(int(at), UTC)), row["id"]))
-            conn.execute("UPDATE note_log SET commit_sha = ? WHERE vault_id = ? AND commit_sha = ?", (commit, row["vault_id"], _unstored(kind, row)))
+            conn.execute(f"UPDATE note_organise SET {column} = ?, {when} = ? WHERE id = ?", (found[0], store.now_iso(found[1]), row["id"]))
+            conn.execute("UPDATE note_log SET commit_sha = ? WHERE vault_id = ? AND commit_sha = ?", (found[0], row["vault_id"], _unstored(kind, row)))
             if kind == "organise":
                 unplanned.close(conn, INBOX, _key(row))
         row = conn.execute("SELECT * FROM note_organise WHERE id = ?", (row["id"],)).fetchone()
@@ -506,14 +510,15 @@ def _write(conn: sqlite3.Connection, request: Request, acc: notes.Access, planne
         done(written)
 
     with request.app.state.scheduler.holding(acc.id, place="vault"):
-        with db.write(conn):
+        with db.write(conn):  # under the lock, no commit of the ask's yet (`_row`): any rows of its are from an attempt that stopped
+            conn.execute("DELETE FROM note_log WHERE vault_id = ? AND commit_sha = ?", (acc.id, unstored))
             conn.executemany("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha, blob_before, blob, path_before)"
                              " VALUES (?, ?, NULL, ?, ?, 'update', ?, ?, ?, ?)", rows)
         try:
             return notes.land_locked(request.app.state.integrations, conn, acc, op, get_principal(request), then=then)
         except BaseException:
             with suppress(Exception):  # its own error is the one said
-                if notes._repo(request, acc).head() == planned.head:  # nothing written: nor are they (else `_landed` sets theirs)
+                if _commit_of(notes._repo(request, acc), kind, row) is None:  # nothing written: nor are they (else `_landed` sets theirs)
                     with db.write(conn):
                         conn.execute("DELETE FROM note_log WHERE vault_id = ? AND commit_sha = ?", (acc.id, unstored))
             raise

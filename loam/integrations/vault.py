@@ -1252,9 +1252,9 @@ class Repo:
 
     def moves(self, commit: str) -> dict[str, str] | None:
         """new path → old path of each note a commit of loam's moved (Organise my notes, Put them back: `MOVES` starts
-        its subject, and its message's last line is {"moved": [[old, new], ...]}), {} for one that moved none; None for
-        any other commit: one not yours by loam, with more or fewer than one parent, or in a git vault (their commits are
-        anyone's)."""
+        its subject, and its message's last line is {"organise" or "back": the ask's id, "moved": [[old, new], ...]}),
+        {} for one that moved none; None for any other commit: one not yours by loam, with more or fewer than one parent,
+        or in a git vault (their commits are anyone's)."""
         if not self.local:
             return None
         head, _, body = self.out("log", "-1", "--format=%an%x00%ce%x00%P%x00%s%x00%b", commit).partition("\0")

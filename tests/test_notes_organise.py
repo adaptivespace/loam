@@ -391,7 +391,7 @@ def test_the_tools_are_the_curators_and_listed(owner, app, conn, mixed):
 
 
 def unplanned(conn) -> list[dict]:
-    return [dict(r) for r in conn.execute("SELECT source, key, title, state FROM unplanned WHERE source = 'organise' ORDER BY id")]
+    return [dict(r) for r in conn.execute("SELECT source, key, title, state FROM unplanned WHERE key LIKE 'organise:%' ORDER BY id")]
 
 
 @pytest.mark.parametrize("how", ["failure", "crash"])
@@ -420,13 +420,27 @@ def test_a_commit_whose_database_write_never_happened_is_still_organised(owner, 
     assert conn.execute("SELECT commit_sha FROM note_organise").fetchone()[0] is None  # and loam didn't store it
     sync(app, mixed)
     assert pending(conn) == []  # by the rows written before the commit, not by the look that follows
+    assert unplanned(conn) != []  # the proposal's entry, still there
     got = state(owner, mixed)
     assert got["state"] == "organised" and got["organised"]["commit"] == git(folder, "rev-parse", "HEAD").strip()
     shas = {r[0] for r in conn.execute("SELECT commit_sha FROM note_log WHERE path_before IS NOT NULL")}
-    assert shas == {got["organised"]["commit"]}
-    back = owner.post(f"{UI}/vaults/{mixed}/organise/back")
-    assert back.status_code == 200 and back.json()["moved"] == got["back"]["notes"] > 0, back.text
-    assert pending(conn) == [] and state(owner, mixed)["state"] == "back"
+    assert shas == {got["organised"]["commit"]} and unplanned(conn) == []
+    # Put back, stopped the same way: it's back all the same
+    organised = git(folder, "rev-parse", "HEAD").strip()
+    if how == "failure":
+        monkeypatch.setattr(vault.Vault, "_recorded", staticmethod(failed))
+        assert owner.post(f"{UI}/vaults/{mixed}/organise/back").status_code == 502
+    else:
+        monkeypatch.setattr(store, "store_cursor", died)
+        with pytest.raises(RuntimeError):
+            owner.post(f"{UI}/vaults/{mixed}/organise/back")
+    monkeypatch.undo()
+    assert git(folder, "rev-parse", "HEAD~1").strip() == organised and git(folder, "log", "-1", "--format=%s").startswith("Put back ")
+    sync(app, mixed)
+    assert pending(conn) == []
+    assert state(owner, mixed)["state"] == "back"
+    assert conn.execute("SELECT back_sha FROM note_organise").fetchone()[0] == git(folder, "rev-parse", "HEAD").strip()
+    assert conn.execute("SELECT count(*) FROM note_log WHERE commit_sha LIKE 'back:%' OR commit_sha LIKE 'organise:%'").fetchone()[0] == 0
 
 
 def test_a_batch_that_cant_date_its_notes_writes_nothing(owner, app, conn, mixed, settings, monkeypatch):
@@ -469,7 +483,7 @@ def test_a_note_made_private_after_the_ask_doesnt_hold_the_proposal_and_you_are_
     agent = curator_of(app, owner, conn)
     propose(agent, mixed, {})
     row = conn.execute("SELECT id FROM note_organise").fetchone()[0]
-    assert unplanned(conn) == [{"source": "organise", "key": f"{mixed}/{row}", "title": "The places for your notes are ready: look at them on the Notes page",
+    assert unplanned(conn) == [{"source": "notes", "key": f"organise:{mixed}/{row}", "title": "The places for your notes are ready: look at them on the Notes page",
                                 "state": "open"}]
     assert owner.post(f"{UI}/vaults/{mixed}/organise/ask").status_code == 200  # asked again: the old one goes
     assert unplanned(conn) == []
@@ -481,7 +495,7 @@ def test_a_note_made_private_after_the_ask_doesnt_hold_the_proposal_and_you_are_
     assert state(owner, mixed)["state"] == "ready"
     again = agent.get(f"{API}/vaults/{mixed}/organise/inputs").json()
     assert (again["pending"], again["notes"]) == (0, [])
-    assert [e["key"] for e in unplanned(conn)] == [f"{mixed}/{row + 1}"]
+    assert [e["key"] for e in unplanned(conn)] == [f"organise:{mixed}/{row + 1}"]
     organise(owner, mixed)
     assert unplanned(conn) == []
 
@@ -540,3 +554,25 @@ def test_links_in_code_are_never_rewritten():
             "After: [[Ideas/X|it]]\n")
     out = vault.relink(text, lambda link: "New/X" if link == "Ideas/X" else None)
     assert out == text.replace("and [[Ideas/X]].", "and [[New/X]].").replace("[[Ideas/X|it]]", "[[New/X|it]]")
+
+
+def test_rows_of_a_batch_refused_under_the_lock_never_stay(owner, app, conn, mixed, settings, monkeypatch):
+    """A write landed between the preview's plan and the lock: refused, nothing written, and no row of it left to be
+    taken for the next attempt's."""
+    folder = folder_of(settings, mixed)
+    propose(curator_of(app, owner, conn), mixed, {})
+    head = state(owner, mixed)["head"]
+    real = notes_organise.plan
+
+    def late(*a, **kw):
+        made = real(*a, **kw)
+        git(folder, "commit", "-q", "--allow-empty", "-m", "a write meanwhile")
+        return made
+    monkeypatch.setattr(notes_organise, "plan", late)
+    r = owner.post(f"{UI}/vaults/{mixed}/organise", json={"head": head, "leave": []})
+    monkeypatch.undo()
+    assert r.status_code == 422 and "changed since this was planned" in r.json()["error"]["message"], r.text
+    assert conn.execute("SELECT count(*) FROM note_log WHERE path_before IS NOT NULL OR commit_sha LIKE 'organise:%'").fetchone()[0] == 0
+    sync(app, mixed)
+    done = organise(owner, mixed)
+    assert conn.execute("SELECT count(*) FROM note_log WHERE path_before IS NOT NULL").fetchone()[0] == done["moved"]
