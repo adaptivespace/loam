@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { noteHtml } from './knowledge';
 import { frontOf } from './noteedit';
-import { applyBlocked, changeOf, fromReading, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc, trimmed, type Anchor } from './passage';
+import { applyBlocked, changedWords, changeOff, changeOf, fromReading, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc, trimmed, type Anchor } from './passage';
 
 const FRONT = '---\ntitle: Decision memory\n---\n';
 const REST = '🧩 Teams forget why. A decision log keeps the reasons. It costs five minutes.\n';
@@ -252,5 +252,45 @@ describe('a selection in the reading view as a range of the whole file', () => {
   it('places every run of plain text where its text is in the note', () => {
     const md = frontOf(NOTE)[1];
     for (const m of noteHtml(md, ctx).matchAll(/data-text="(\d+),(\d+)">([^<]*)</g)) expect(md.slice(+m[1], +m[2])).toBe(decode(m[3]));
+  });
+});
+
+describe('a change in place', () => {
+  it('highlights the words a change put in, each run one range, never the spaces around it', () => {
+    const before = 'A decision log keeps teh reasons next to the outcome.';
+    const after = 'A decision log keeps the reasons beside the outcome.';
+    expect(changedWords(before, after).map((r) => after.slice(r.from, r.to))).toEqual(['the', 'beside']);
+    expect(changedWords('One two three.', 'One, two and three.').map((r) => [r.from, r.to])).toEqual([[0, 4], [9, 12]]);
+    expect(changedWords('Keep it all here.', 'Keep it here.')).toEqual([]); // only taken out: nothing to mark
+    expect(changedWords('', 'All new words')).toEqual([{ from: 0, to: 13 }]); // spaces inside a run stay in it
+    expect(changedWords('Same.', 'Same.')).toEqual([]);
+  });
+
+  it('is one range from the first new word to the last past its cap, still true', () => {
+    const before = Array.from({ length: 2100 }, (_, i) => `w${i}`).join(' ');
+    const after = before.replace('w5 ', 'x5 ').replace('w2000', 'x2000');
+    const got = changedWords(before, after);
+    expect(got).toHaveLength(1);
+    expect(after.slice(got[0].from, got[0].to)).toMatch(/^x5 .* x2000$/);
+  });
+
+  it('says why Change… is off, or nothing', () => {
+    const on = { editable: true, generated: false, chief: true, privateNote: false, waiting: false };
+    expect(changeOff(on)).toBeNull();
+    expect(changeOff({ ...on, editable: false })).toBe('This note takes no changes here');
+    expect(changeOff({ ...on, generated: true })).toBe('This note takes no changes here');
+    expect(changeOff({ ...on, chief: null })).toMatch(/^Pick a chief of staff/);
+    expect(changeOff({ ...on, chief: false })).toMatch(/can’t read this vault/);
+    expect(changeOff({ ...on, privateNote: true })).toMatch(/#private/);
+    expect(changeOff({ ...on, waiting: true })).toBe('A change to this note is on its way');
+  });
+});
+
+describe('placing a change that arrived', () => {
+  it('only where the passage is exactly as asked, in the editor it was asked from', () => {
+    expect(placeable(PASSAGE, PASSAGE, true)).toBe(true);
+    expect(placeable(PASSAGE, `${PASSAGE} `, true)).toBe(false); // changed meanwhile: shown with Copy
+    expect(placeable(PASSAGE, null, true)).toBe(false); // gone
+    expect(placeable(PASSAGE, PASSAGE, false)).toBe(false); // another note, or a new editor (Markdown switched)
   });
 });

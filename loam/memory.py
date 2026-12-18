@@ -774,6 +774,11 @@ def remember(request: Request, response: Response, conn: Conn, principal: Princi
     copy at once (as `_forget_again` does for a deleted agent), the upgrade if that window ever matters."""
     if principal == agents.OWNER_ID:
         raise ApiError(403, "agents_only", "Agents keep memories; yours is what Honcho concludes from your words (User & Memory)")
+    run_id = getattr(request.state, "in_run", None)
+    # A change in place's run (#87, loam.chat): no memory of the agent's, as its request isn't one (chat._turn).
+    if run_id is not None and conn.execute("SELECT 1 FROM chat_message m JOIN conversation c ON c.id = m.conversation_id"
+                                           " WHERE m.run_id = ? AND c.edit", (run_id,)).fetchone():
+        raise ApiError(409, "change_run", "A change in place keeps no memory: propose the change and reply")
     if not keeps_memories(conn, principal):
         _log(conn, principal, getattr(request.state, "in_run", None), "remember", "refused")  # in the run's audit; not an ask: no cap
         raise ApiError(403, "memory_off", MEMORY_OFF)

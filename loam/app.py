@@ -75,6 +75,7 @@ def start_database(conn: sqlite3.Connection, public_url: str | None) -> int:
     share.purge(conn)
     memory.purge(conn)
     contact_merge.purge(conn)  # merges' snapshots past their 30 days (ADR 0065)
+    chat.purge(conn)  # changes in place's requests past their 30 days (#87)
     contact_merge.backfill(conn)  # loam's duplicate check over every contact, once (ADR 0065 §4)
     tags.backfill(conn)  # goals written before tags existed
     briefing_config.ensure(conn)  # the briefing's configuration: version 1, once; a current version in schema 1 or 2 upgraded to schema 3's sections, never failing; loam's replaced texts and task notes still an earlier text of loam's, today's

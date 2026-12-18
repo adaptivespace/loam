@@ -25,7 +25,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 
-from loam import attachments, backups, briefing_trial, contact_merge, gateway, goals, meetings, memory, refusals, releases, runs, search, secrets, share, targets, vault_index
+from loam import attachments, backups, briefing_trial, chat, contact_merge, gateway, goals, meetings, memory, refusals, releases, runs, search, secrets, share, targets, vault_index
 from loam.http import ApiError
 from loam.integrations import core, engine, store
 
@@ -169,6 +169,7 @@ class Scheduler:
             secrets.purge(conn)  # the secret store's audit after a year (ADR 0061)
             memory.purge(conn)  # memories Honcho didn't take within a week
             runs.purge(conn)  # transcripts after 30 days
+            chat.purge(conn)  # changes in place's requests after 30 days (#87)
             share.purge(conn)  # share links past their 14 days
             briefing_trial.purge(conn)  # Try it's results past a day, and trials past their time
             contact_merge.purge(conn)  # merges' snapshots past their 30 days, for an undo (ADR 0065)

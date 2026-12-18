@@ -78,6 +78,12 @@ Asked with nothing selected, the anchor is the whole note, with no range, and th
 message as a copy, exactly as one you added with @ (`_anchored`); each later message of yours reads it again and, when
 it has changed, moves the anchor to that version with a fresh copy (`_rewhole`).
 
+A change in place (#87, ADR 0046's amendment): a conversation marked `edit` (migration 0147), made by loam.passage's
+POST /chat/changes, is a request to your chief of staff to change a selected passage. It's no chat of yours: not in the
+list (`list_conversations`), search (the views) or the agent's memory (`_turn`), not cited as a note's source, and
+deleted after EDIT_DAYS (`purge`); the run log keeps its run. Its run reads up to the note's vault's level (`ceiling`),
+and a note above its vault's level (#private in a lower vault) isn't changed so (`create`).
+
 Archive (ADR 0020's amendment): `archived_at` takes a chat out of the list, whole, still found by search; your
 message or Retry brings it back (`_turn`, `retry`), and nothing else does. Only the list reads it: no turn, run, memory
 or agent. Archiving never moves `updated_at`, the chat's last activity, so a chat's place doesn't change for it.
@@ -100,7 +106,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import PurePosixPath
 from time import monotonic
 from typing import Annotated, BinaryIO, Literal, NamedTuple
@@ -226,10 +232,32 @@ def waiting(conn: sqlite3.Connection, agent_id: int) -> bool:
     return conn.execute("SELECT 1 FROM chat_message WHERE author_id = ? AND state = 'waiting' LIMIT 1", (agent_id,)).fetchone() is not None
 
 
+def next_turn(conn: sqlite3.Connection, agent_id: int) -> sqlite3.Row | None:
+    """The agent's oldest waiting turn: the one its next chat run takes (`take`)."""
+    return conn.execute("SELECT id, conversation_id FROM chat_message WHERE author_id = ? AND state = 'waiting' ORDER BY id LIMIT 1", (agent_id,)).fetchone()
+
+
+def is_edit(conn: sqlite3.Connection, conversation_id: str) -> bool:
+    """Whether the conversation is a change in place's request (#87)."""
+    row = conn.execute("SELECT edit FROM conversation WHERE id = ?", (conversation_id,)).fetchone()
+    return row is not None and bool(row[0])
+
+
+def ceiling(conn: sqlite3.Connection, conversation_id: str) -> int | None:
+    """The ceiling (a rank) of a run that answers this conversation: a change in place's is its note's vault's level now
+    (ADR 0066), so nothing above it is read and only then proposed; any other chat's none."""
+    row = conn.execute("SELECT a.vault_id FROM conversation c JOIN chat_anchor a ON a.conversation_id = c.id WHERE c.id = ? AND c.edit",
+                       (conversation_id,)).fetchone()
+    if row is None:
+        return None
+    found = agents.vault(conn, row["vault_id"])
+    return levels.rank(agents.vault_level_of(found)) if found is not None else 0  # a vault gone: the lowest, failing closed
+
+
 def take(conn: sqlite3.Connection, agent_id: int, run_id: int) -> tuple[int, str]:
     """The run takes the agent's oldest waiting turn; its conversation's level and why, as the run says it
     (`level_handed`). Inside the run's start (a write transaction)."""
-    turn = conn.execute("SELECT id, conversation_id FROM chat_message WHERE author_id = ? AND state = 'waiting' ORDER BY id LIMIT 1", (agent_id,)).fetchone()
+    turn = next_turn(conn, agent_id)
     conn.execute("UPDATE chat_message SET state = 'starting', run_id = ? WHERE id = ?", (run_id, turn["id"]))
     return level_handed(conn, turn["conversation_id"])
 
@@ -351,12 +379,18 @@ def stop(conn: sqlite3.Connection, message_id: str) -> str:
         state = _effective(row, now)[0]
         if state not in ON_ITS_WAY:
             raise ApiError(409, "not_stoppable", "Only a reply on its way can be stopped")
-        if state == "waiting":
-            conn.execute("UPDATE chat_message SET state = 'failed', error = ? WHERE id = ?", (STOPPED, row["id"]))
-            conn.execute("UPDATE conversation SET updated_at = ? WHERE id = ?", (now, row["conversation_id"]))
-        else:
-            _fail_run(conn, row["run_id"], STOPPED, now)
+        _halt(conn, row, state, now)
     return row["conversation_id"]
+
+
+def _halt(conn: sqlite3.Connection, row: sqlite3.Row, state: str, now: str) -> None:
+    """Stop the turn `row`, on its way in `state` (`_effective`'s): one that waits fails, one with a run fails its run.
+    Inside a write."""
+    if state == "waiting":
+        conn.execute("UPDATE chat_message SET state = 'failed', error = ? WHERE id = ?", (STOPPED, row["id"]))
+        conn.execute("UPDATE conversation SET updated_at = ? WHERE id = ?", (now, row["conversation_id"]))
+    else:
+        _fail_run(conn, row["run_id"], STOPPED, now)
 
 
 def _fail_run(conn: sqlite3.Connection, run_id: int, why: str, now: str) -> None:
@@ -719,6 +753,8 @@ def _turn(conn: sqlite3.Connection, conversation: sqlite3.Row, agent_id: int, te
     conn.execute("INSERT INTO chat_message (id, conversation_id, author_id, state, created_at) VALUES (?, ?, ?, 'waiting', ?)",
                  (goals.ulid_after(mine), conversation["id"], agent_id, now))
     conn.execute("UPDATE conversation SET updated_at = ?, archived_at = NULL WHERE id = ?", (now, conversation["id"]))  # yours unarchives
+    if conversation["edit"]:  # a change in place is no memory of the agent's
+        return
     memory.keep(conn, agent_id, "chat", f"Your owner said to you in a chat: {text}", level, conversation_id=conversation["id"])
 
 
@@ -730,10 +766,11 @@ def title_of(text: str) -> str:
 
 def create(conn: sqlite3.Connection, agent_id: int, text: str, tz: ZoneInfo, files: Iterable[Upload] = (),
            notes: list[NoteCopy] = (), anchor: Anchor | None = None, items: list[ItemCopy] = (), *,
-           built: frozenset[str] | None, group_id: int | None = None) -> sqlite3.Row:
+           built: frozenset[str] | None, group_id: int | None = None, edit: bool = False) -> sqlite3.Row:
     """A new chat with your first message, its `files`, the `notes` and `items` you added; with `anchor`, about
     that passage of a note, which the agent must be able to read (`_readable`), a private vault's restricting the
-    chat before your words become its memory. With `group_id`, in that group: 404, nothing stored, when it's gone."""
+    chat before your words become its memory. With `group_id`, in that group: 404, nothing stored, when it's gone.
+    `edit`: a change in place of the anchor's passage (`_changeable`), stopping any older one of the note's."""
     # The files are copied and hashed before the write, which holds the lock; should it fail, they go (attachments.staging).
     copies = [*notes, *items]
     with attachments.staging(conn, files) as staged, attachments.staging(conn, [c.upload() for c in copies]) as copied, db.write(conn):
@@ -742,15 +779,35 @@ def create(conn: sqlite3.Connection, agent_id: int, text: str, tz: ZoneInfo, fil
             _group(conn, group_id)
         _addressable(conn, agent_id, tz, None, built=built)
         level, why = _readable(conn, agent_id, [anchor]) if anchor is not None else (0, None)  # 409 before anything is stored
+        if edit:
+            _changeable(conn, anchor, level)
         conversation_id = goals.new_ulid()
-        conn.execute("INSERT INTO conversation (id, agent_id, title, level, level_why, group_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                     (conversation_id, agent_id, title_of(text), level, why, group_id, now, now))
+        conn.execute("INSERT INTO conversation (id, agent_id, title, level, level_why, group_id, created_at, updated_at, edit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (conversation_id, agent_id, title_of(text), level, why, group_id, now, now, int(edit)))
         if anchor is not None:
             conn.execute("INSERT INTO chat_anchor (conversation_id, vault_id, path, range_from, range_to, passage, etag) VALUES (?, ?, ?, ?, ?, ?, ?)",
                          (conversation_id, anchor.vault_id, anchor.path, anchor.range_from, anchor.range_to, anchor.passage, anchor.etag))
         conversation = _get(conn, conversation_id)
         _turn(conn, conversation, agent_id, text, now, staged, list(zip(copied, copies, strict=True)))
     return _get(conn, conversation_id)
+
+
+def _changeable(conn: sqlite3.Connection, anchor: Anchor, level: int) -> None:
+    """A change in place of `anchor`, at `level` (`_readable`'s): refused, nothing stored, for a note above its vault's
+    level (a #private one in a vault below `private`), which the run's ceiling would hide (ADR 0066). One at a time per
+    note, the newest: an older change to it still on its way is stopped, never a reason to refuse (a reload, another tab
+    or a chief of staff replaced since would leave nothing to stop it with)."""
+    if level > levels.rank(agents.vault_level_of(agents.vault(conn, anchor.vault_id))):
+        raise ApiError(409, "above_vault", f"“{anchor.title}” is #private in a vault below private, so it can't be changed in place:"
+                                           " ask an agent about it instead")
+    now = _iso(_now())
+    going = conn.execute("SELECT m.*, r.status AS run_status, r.expires_at AS run_expires, r.summary AS run_summary"
+                         " FROM conversation c JOIN chat_anchor a ON a.conversation_id = c.id JOIN chat_message m ON m.conversation_id = c.id"
+                         " LEFT JOIN agent_run r ON r.id = m.run_id WHERE c.edit AND a.vault_id = ? AND a.path = ? AND m.state IN ('waiting', 'starting', 'working')",
+                         (anchor.vault_id, anchor.path)).fetchall()
+    for row in going:
+        if (state := _effective(row, now)[0]) in ON_ITS_WAY:
+            _halt(conn, row, state, now)
 
 
 def post(conn: sqlite3.Connection, conversation_id: str, text: str, tz: ZoneInfo, agent_id: int | None = None,
@@ -843,6 +900,19 @@ def delete(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
     return gone
 
 
+EDIT_DAYS = 30  # a change in place's request is kept this long: its run stays in the run log, with its cost
+
+
+def purge(conn: sqlite3.Connection, now: datetime | None = None) -> int:
+    """Changes in place asked for more than EDIT_DAYS ago, deleted as you delete a chat (`delete`), DELETE_MAX at a
+    time: with the daily purge. Returns how many."""
+    before, gone = _iso((now or _now()) - timedelta(days=EDIT_DAYS)), 0
+    while ids := [r[0] for r in conn.execute("SELECT id FROM conversation WHERE edit AND created_at < ? LIMIT ?", (before, DELETE_MAX))]:
+        delete(conn, ids)
+        gone += len(ids)
+    return gone
+
+
 def unlink(conn: sqlite3.Connection, attachment_ids: Iterable[str]) -> None:
     """Deleted chats' files, once their rows are gone for good: a file nothing refers to is all a crash here leaves."""
     for attachment_id in attachment_ids:
@@ -881,7 +951,7 @@ def list_conversations(conn: sqlite3.Connection, limit: int = LIST_MAX, *, archi
                        group: int | Literal["ungrouped"] | None = None) -> list[sqlite3.Row]:
     """The list's chats, newest activity first: those in it, or with `archived` the archived ones; with `group`,
     that section's alone (a group's id, or "ungrouped")."""
-    where, args = ["archived_at IS NOT NULL" if archived else "archived_at IS NULL"], []
+    where, args = ["NOT edit", "archived_at IS NOT NULL" if archived else "archived_at IS NULL"], []
     if group == "ungrouped":
         where.append("group_id IS NULL")
     elif group is not None:

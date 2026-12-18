@@ -14,12 +14,15 @@ export type Vault = {
   obsidian_vault?: string | null; // the name Obsidian knows it by: what a link from another vault gives
   local?: boolean; // notes kept in loam (ADR 0072), with no git host
   agent_reads?: boolean; // an agent may read it now (yours alone): Ask an agent shows (#90)
+  chief_reads?: boolean | null; // your chief of staff may read it now, null with none (yours alone): Change… is on (#87)
+  generated_indexes?: string[]; // the index notes loam generates: no change in place
 };
 /** A note's link: a wikilink, or (with `vault`) a link into a vault by its Obsidian name, `vault_id` the vault
  *  in loam it reaches, or null. `path` the note it resolves to, or null. */
 export type Link = { target: string; path: string | null; vault?: string; vault_id?: number | null };
 export type Entry = {
   path: string; title: string; type: string | null; tags: string[]; aliases?: string[]; updated: string | null; etag: string; conflict: boolean; hidden?: boolean;
+  private?: boolean | null; // #private (yours alone; null for your hidden note's)
 };
 export type Note = Entry & {
   vault_id: number; frontmatter: Record<string, unknown>; frontmatter_invalid: boolean; truncated: boolean;
