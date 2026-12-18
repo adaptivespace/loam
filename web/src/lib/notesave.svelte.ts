@@ -40,8 +40,9 @@ export class NoteSave<N extends Saved = Note> {
   private sending: Promise<void> | null = null;
   private again = false;
   private left = false; // the note was left: no more waiting for a pause (what's pending was committed on leaving)
+  private paused = false; // a change in place waits for its Undo or Done (#87): no commit on a pause meanwhile
   private gone = false; // the note was deleted: nothing more to commit or keep
-  private readonly onOnline = () => this.state === 'offline' && void this.commit();
+  private readonly onOnline = () => this.state === 'offline' && !this.paused && void this.commit();
 
   /** `url`: where the note is saved (lib/knowledge `noteUrl` for a vault's); `key`: its draft's (lib/drafts `draftKey`). */
   constructor(private readonly url: string, private readonly key: string, note: N, private saved: (n: N) => void) {
@@ -95,7 +96,16 @@ export class NoteSave<N extends Saved = Note> {
 
   private schedule() {
     clearTimeout(this.idle);
-    if (!this.left && !this.held) this.idle = setTimeout(() => void this.commit(), IDLE_MS);
+    if (!this.left && !this.held && !this.paused) this.idle = setTimeout(() => void this.commit(), IDLE_MS);
+  }
+
+  /** A change in place put into the text, its Undo · Done bar untouched (#87): no commit on a pause while `on`, so
+   *  nothing an agent wrote is saved while you aren't looking; the draft is still kept. ⌘S, Done and leaving the note
+   *  commit as ever. Off (typing, Done, Undo): the pause's commit waits as usual again. */
+  pause(on: boolean) {
+    this.paused = on;
+    if (on) clearTimeout(this.idle);
+    else if (this.dirty && this.state !== 'saving' && this.state !== 'conflict') this.schedule();
   }
 
   /** Commit now (a pause, ⌘S, leaving): one at a time; what's typed while one is on its way goes in the next. */

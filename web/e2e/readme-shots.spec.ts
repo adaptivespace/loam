@@ -6,7 +6,7 @@ import { createGoal, ends, writeHeaders } from './helpers';
 // - horizons: the Horizons board, today beside the week, the month, the quarter and the year;
 // - reader-highlight: an article in the Reader, a passage just highlighted with the mouse;
 // - reader-add: its highlights at the article's end, and Add to knowledge with why it matters;
-// - notes-select: a note, a passage of it selected, and its menu's Ask an agent;
+// - notes-select: a note, a passage of it selected, and its menu's Change… and Ask an agent;
 // - notes-agent: the panel beside the note, a question about the passage and the agent's proposed change.
 // Only with README_SHOTS=<folder>. Name the file in full: a bare "readme-shots" also matches every spec under a
 // worktree whose path holds it.
@@ -184,7 +184,7 @@ test('notes', async ({ page, playwright, baseURL }) => {
   await page.goto('/');
   const s = await notes(page, playwright, baseURL);
 
-  // The passage selected: its menu, Ask an agent first.
+  // The passage selected: its menu, Change… and Ask an agent.
   await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(NOTE)}`);
   const editor = page.getByRole('region', { name: 'Note' }).getByRole('textbox', { name: 'The note' });
   await expect(editor).toContainText(SELECTED);

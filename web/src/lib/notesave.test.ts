@@ -35,6 +35,41 @@ afterEach(async () => {
 });
 
 describe('saving a note', () => {
+  it('holds a pause’s commit while a change in place waits for its Undo or Done, and commits on leaving (#87)', async () => {
+    const s = new NoteSave(URL, KEY, note('abc', 'e1'), () => {});
+    s.pause(true); // before the change goes in: its own edit doesn't start the timer
+    s.change('abc, changed');
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 4);
+    expect(puts).toHaveLength(0); // nothing saved while you aren't looking
+    expect(s.state).toBe('unsaved');
+    s.pause(false); // you typed, or pressed Done: the usual pause again
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+    expect(puts).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(puts.map((p) => p.body)).toEqual(['abc, changed']);
+    puts[0].answer(note('abc, changed', 'e2'));
+    await flush();
+    s.pause(true);
+    s.change('abc, changed again');
+    const left = s.leave(); // leaving saves it, held or not
+    await flush();
+    expect(puts.map((p) => p.body)).toEqual(['abc, changed', 'abc, changed again']);
+    puts[1].answer(note('abc, changed again', 'e3'));
+    await left;
+    expect(s.state).toBe('saved');
+  });
+
+  it('commits nothing when Undo put the text back as it was saved', async () => {
+    const s = new NoteSave(URL, KEY, note('abc', 'e1'), () => {});
+    s.pause(true);
+    s.change('xyz');
+    s.change('abc'); // Undo
+    s.pause(false);
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    expect(puts).toHaveLength(0);
+    expect(s.state).toBe('saved');
+  });
+
   it('commits once after a pause, whatever was typed before it', async () => {
     const s = new NoteSave(URL, KEY, note('abc', 'e1'), () => {});
     s.change('abcd');

@@ -44,7 +44,16 @@
   // article is shared (ShareLink): a copy made now, rendered for the page (lib/knowledge shareHtml), from a vault loam
   // may write or only reads. Never a note hidden from agents: the server refuses it.
   // Only while an agent may read the note (GET /vaults `agent_reads`, the server's own rule, and the note not hidden from
-  // agents): else no Ask an agent, no ⌘J and no selection's menu, which has nothing else in it (#90).
+  // agents): else no Ask an agent, no ⌘J and no selection's menu (#90).
+  // Change… (#87): the selection's menu's first item, which ⌘J focuses when text is selected in the editor. A field at
+  // the selection, "Describe your change", or a preset, asks your chief of staff (POST /chat/changes, a request kept out
+  // of Chat); the passage shimmers, with Stop, and the rest stays editable. The proposal replaces the passage as one step,
+  // the words it put in marked, with an Undo · Done bar: nothing is autosaved while the bar is untouched (lib/notesave
+  // `pause`); Done, leaving the note or typing saves it. Undo puts the original back, after any typing too, until you
+  // leave the note or switch to Markdown. A result for a passage that changed meanwhile isn't placed: it shows, with
+  // Copy. Typing inside the passage, leaving or Stop ends the request, changing nothing; one change at a time. No
+  // proposal: the agent's short answer, with Ask about this, which opens the panel. Off, saying why, while the note
+  // takes no change, without a chief of staff that reads its vault, or for a #private note in a lower vault.
   // With no vault yet, Start writing (#90): the notes base kept in loam (ADR 0072), made or the one there is (POST
   // /vaults/start: two tabs make one), and a first note in it, Untitled, the caret in it. While a base kept in loam is in
   // scope and loam has no backup folder (GET /backups), a warning says so. Its notes are worded as loam's own: no GitHub,
@@ -79,8 +88,8 @@
   import NoteForm from './NoteForm.svelte';
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
-  import type { Thread } from '../lib/chat';
-  import { blockedFor, ends, fromReading, PASSAGE_MAX, toBody, toDoc, type Anchor } from '../lib/passage';
+  import { needsPoll, onItsWay, type Thread } from '../lib/chat';
+  import { blockedFor, changedWords, changeOff, ends, fromReading, PASSAGE_MAX, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
   import '../mockups/fonts';
 
   type Tab = 'notes' | 'types' | 'changes';
@@ -128,6 +137,7 @@
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('pagehide', onHide);
+      endInline();
       void saver?.leave();
     };
   });
@@ -242,6 +252,7 @@
   }
 
   function leave() {
+    endInline(); // a change on its way stops; one put in is committed below, as all you typed
     void saver?.leave();
     saver = null;
     editor = undefined;
@@ -595,9 +606,10 @@
     }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'j' && route.view === 'note' && askable && !e.defaultPrevented
         && !(e.target instanceof Element && e.target.closest('[data-passage-panel]'))) { // typing in the panel: its chat and draft stay
-      e.preventDefault(); // ⌘J: ask an agent about the passage selected
+      e.preventDefault(); // ⌘J: the selection's menu, Change… focused, for text selected in the editor; else ask an agent
       held = null; // as it's selected now: what the menu kept is for a tap on Ask, and a click's selectionchange can come after this key
-      void ask();
+      if (editable && editor?.selected()) void menuByKeys();
+      else void ask();
       return;
     }
     if (listEl?.contains(document.activeElement)) onListKey(e);
@@ -749,15 +761,33 @@
     if (selMenu) placeMenu(); // measured now
   }
 
+  /** ⌘J with text selected in the editor: its menu, the focus on its first item, Change…. */
+  async function menuByKeys() {
+    changeBox = null;
+    placeMenu();
+    await tick();
+    if (!selMenu) return;
+    placeMenu();
+    selMenuRef?.focus();
+  }
+
   /** Closed; `back` (by the keys): the focus in the editor again, the selection as it was (no new one: no menu again). */
   function closeSelMenu(back: boolean) {
     selMenu = null;
     if (back) editor?.focus();
   }
 
-  /** In the editor while its menu is open: ↓ goes into the menu, Esc closes it. Tab is the editor's: it indents. */
+  /** In the editor while its menu is open: ↓ goes into the menu, Esc closes it. Tab is the editor's: it indents. With
+   *  a change in place's bar and no menu, Esc goes to the bar (Stop, or Undo · Done), as Tab can't. */
   function onEditorKey(e: KeyboardEvent) {
-    if (!selMenu || !(e.target instanceof Element) || !e.target.closest('.cm-editor')) return;
+    if (!(e.target instanceof Element) || !e.target.closest('.cm-editor')) return;
+    if (!selMenu && inline && e.key === 'Escape' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      barEl?.querySelector<HTMLElement>('button')?.focus();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (!selMenu) return;
     if (e.key === 'ArrowDown' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) selMenuRef?.focus();
     else if (e.key === 'Escape') closeSelMenu(true);
     else return;
@@ -768,6 +798,7 @@
   function onPagePress(e: PointerEvent) {
     pressedAsk = e.target instanceof Element && !!e.target.closest('[data-ask]');
     if (selMenu && !selMenuEl?.contains(e.target as Node)) selMenu = null;
+    if (changeBox && !changeEl?.contains(e.target as Node)) changeBox = null;
     if (bodyEl?.contains(e.target as Node)) pressing = true;
   }
 
@@ -804,6 +835,222 @@
     pressing = false;
     readingMoved(0); // after the browser has taken the pointer's last move
   }
+
+  // --- a change in place (#87) ------------------------------------------------------------------------------------
+
+  type Inline = {
+    id: number; key: string; mount: number; anchor: Anchor;
+    original: string; // the passage as the editor had it when asked: placed only where it's still exactly this
+    phase: 'waiting' | 'placed' | 'stale' | 'answer' | 'failed';
+    chat: string | null; turn: string | null; // the request and its reply, once made
+    text?: string; // the change that couldn't be placed (stale), the reply (answer), or why (failed)
+  };
+  let inline = $state.raw<Inline | null>(null); // replaced whole, never changed in place: compared by `id`
+  let inlineIds = 0;
+  let news = $state(''); // said to a screen reader as it happens
+  let changeBox = $state<{ x: number; y: number } | null>(null);
+  let changeEl = $state<HTMLElement>();
+  let changeInput = $state<HTMLInputElement>();
+  let changeWords = $state('');
+  let barEl = $state<HTMLElement>();
+  const keyOf = (n: Note) => `${n.vault_id}:${n.path}`;
+  const changeWhy = $derived(note ? changeOff({
+    editable, generated: under(note.path, vaultNow?.generated_indexes ?? []), chief: vaultNow?.chief_reads,
+    privateNote: !!note.private && vaultNow?.source_level !== 'private', waiting: inline?.phase === 'waiting',
+  }) : null);
+
+  /** Change… in the menu: the field at the selection, or why not. */
+  async function openChange() {
+    if (changeWhy) return toast(changeWhy, { tone: 'error' });
+    const at = selMenu;
+    selMenu = null;
+    if (!at || !editor?.selected()) return toast('Select the text to change', { tone: 'error' });
+    changeWords = '';
+    changeBox = at;
+    await tick();
+    changeInput?.focus();
+  }
+
+  /** The field closed; `back` (Esc): the focus in the editor again, the selection as it was. */
+  function closeChange(back: boolean) {
+    changeBox = null;
+    if (back) editor?.focus();
+  }
+
+  /** Ask your chief of staff for this change to the selected passage: the note committed first, so the passage is the
+   *  note's as it's saved (its version in the vault's history), then the request; the passage shimmers meanwhile. */
+  async function submitChange(words: string) {
+    const said = words.trim();
+    if (!said) return;
+    changeBox = null;
+    editor?.focus(); // the field is gone: back to the text, which stays editable; Esc reaches the bar
+    if (inline?.phase === 'placed') doneChange();
+    else if (inline) dismissChange();
+    if (changeWhy) return toast(changeWhy, { tone: 'error' });
+    const n = note, ed = editor, s = saver, m = mount;
+    if (!n || !ed || !s) return;
+    await s.commit();
+    const sel = ed.selected();
+    if (note !== n || editor !== ed || s.state !== 'saved' || !sel) {
+      return toast('Save your changes first: the passage has to be in the note as it’s saved', { tone: 'error' });
+    }
+    const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to), null);
+    if (typeof a === 'string') return toast(a, { tone: 'error' });
+    ed.startChange(sel.from, sel.to);
+    const mine: Inline = { id: ++inlineIds, key: keyOf(n), mount: m, anchor: a, original: sel.doc.slice(sel.from, sel.to), phase: 'waiting', chat: null, turn: null };
+    inline = mine;
+    news = 'Changing the selected text. Escape in the note goes to Stop.';
+    try {
+      const t = await api.post<Thread>('/chat/changes', { text: said, anchor: { vault_id: a.vault_id, path: a.path, from: a.from, to: a.to, passage: a.passage, etag: a.etag } });
+      const turn = t.messages.at(-1)?.id ?? null;
+      if (inline?.id !== mine.id) return void (turn && api.post(`/chat/messages/${turn}/stop`).catch(() => {})); // stopped or left meanwhile
+      inline = { ...mine, chat: t.id, turn };
+    } catch (err) {
+      if (inline?.id !== mine.id) return;
+      ed.endChange();
+      inline = null;
+      news = '';
+      toast(err instanceof Error ? err.message : 'Couldn’t ask for the change', { tone: 'error' });
+    }
+  }
+
+  // While a change is on its way, its request's events stream, as the panel follows a chat; asked every few seconds when
+  // that's silent.
+  const following = $derived(inline?.phase === 'waiting' ? inline.chat : null);
+  $effect(() => {
+    const id = following;
+    if (!id) return;
+    const stream = typeof EventSource === 'undefined' ? null : new EventSource(`/ui/api/chat/conversations/${id}/events`);
+    let heard = Date.now() - 15_000;
+    stream?.addEventListener('message', (e) => {
+      heard = Date.now();
+      arrived(id, JSON.parse(e.data) as Thread);
+    });
+    stream?.addEventListener('ping', () => (heard = Date.now()));
+    stream?.addEventListener('end', () => stream.close());
+    const timer = setInterval(() => {
+      if (needsPoll(stream?.readyState ?? null, heard, Date.now())) void api.get<Thread>(`/chat/conversations/${id}`).then((t) => arrived(id, t), () => {});
+    }, 2500);
+    return () => {
+      clearInterval(timer);
+      stream?.close();
+    };
+  });
+
+  /** The request as it is now: once its reply is in, the change placed (the passage still exactly as asked, in this
+   *  note's editor), or shown with Copy (it changed meanwhile), or the reply that proposed none, or why it failed. */
+  function arrived(id: string, t: Thread) {
+    const c = inline, reply = t.messages.at(-1);
+    if (!c || c.chat !== id || c.phase !== 'waiting' || !reply || reply.author_id === t.messages[0]?.author_id || onItsWay(reply)) return;
+    const ed = editor;
+    if (reply.state === 'failed') {
+      ed?.endChange();
+      inline = { ...c, phase: 'failed', text: reply.error ?? 'The agent couldn’t answer' };
+      news = `Couldn’t change it: ${inline.text}`;
+      return;
+    }
+    if (!reply.proposal) {
+      ed?.stillChange(); // the passage kept in view, unmarked, for Ask about this
+      inline = { ...c, phase: 'answer', text: reply.text };
+      news = `No change proposed: ${reply.text}`;
+      return;
+    }
+    const text = reply.proposal.text.replace(/\r\n?/g, '\n'); // the editor's line breaks
+    const at = ed?.changeRange();
+    if (!ed || !note || keyOf(note) !== c.key || mount !== c.mount || !at || at.text !== c.original) {
+      ed?.endChange();
+      inline = { ...c, phase: 'stale', text };
+      news = 'The passage changed while the agent worked, so nothing was put in: copy the new text instead.';
+      return;
+    }
+    saver?.pause(true); // before it goes in: its own edit mustn't start the pause's commit
+    ed.place(text, changedWords(c.original, text));
+    inline = { ...c, phase: 'placed' };
+    news = 'Changed. Undo puts the text back; Done keeps it. Escape in the note goes to them.';
+  }
+
+  /** You typed in the editor while a change was on its way (inside the passage: it stops) or put in (the usual
+   *  pause's commit again). */
+  function onEditorChange(what: 'inside' | 'typed') {
+    const c = inline;
+    if (c?.phase === 'waiting' && what === 'inside') void stopChange('Stopped: you changed the passage, so nothing was changed.');
+    else if (c?.phase === 'placed') saver?.pause(false);
+  }
+
+  /** Stop: the request ends (its turn stopped), and nothing is changed. */
+  async function stopChange(said = 'Stopped: nothing was changed.') {
+    const c = inline;
+    if (c?.phase !== 'waiting') return;
+    editor?.endChange();
+    inline = null;
+    news = said;
+    if (c.turn) await api.post(`/chat/messages/${c.turn}/stop`).catch(() => {}); // over already: nothing to stop
+  }
+
+  function undoChange() {
+    const c = inline;
+    if (c?.phase !== 'placed') return;
+    editor?.restore(c.original);
+    saver?.pause(false);
+    inline = null;
+    news = 'Undone: the text is as it was.';
+    editor?.focus();
+  }
+
+  function doneChange() {
+    if (inline?.phase !== 'placed') return;
+    editor?.endChange();
+    saver?.pause(false);
+    void saver?.commit();
+    inline = null;
+    news = 'Kept.';
+    editor?.focus();
+  }
+
+  function dismissChange() {
+    editor?.endChange();
+    inline = null;
+    news = '';
+    editor?.focus();
+  }
+
+  /** No change proposed: the panel about the same passage, where it is now. */
+  function askAbout() {
+    const r = editor?.changeRange();
+    dismissChange();
+    if (!r) return;
+    editor?.select(r.from, r.to);
+    void ask();
+  }
+
+  async function copyChange() {
+    if (inline?.text) await navigator.clipboard.writeText(inline.text).then(() => toast('Copied'), () => toast('Couldn’t copy', { tone: 'error' }));
+  }
+
+  /** Leaving the note (or the page): a change on its way stops; one put in is committed with the rest (saver.leave). */
+  function endInline() {
+    changeBox = null;
+    if (inline?.phase === 'waiting') void stopChange();
+    inline = null;
+  }
+
+  // A new editor (Markdown switched, a draft taken up): Undo ends, the change put in committed as Done would; one on its
+  // way stops, as its passage is no longer where it was asked from.
+  $effect(() => {
+    const m = mount;
+    untrack(() => {
+      const c = inline;
+      if (!c || c.mount === m) return;
+      if (c.phase === 'waiting') void stopChange('Stopped: the editor changed, so nothing was changed.');
+      else {
+        if (c.phase === 'placed') {
+          saver?.pause(false);
+          void saver?.commit();
+        }
+        inline = null;
+      }
+    });
+  });
 
   /** Before a change is applied: what you typed is committed, so applying it never loses it. A reason not to, or null. */
   async function readyToApply(): Promise<string | null> {
@@ -1174,7 +1421,25 @@
                   { label: 'Merge by hand', run: () => { handMerge = true; show(note?.body ?? '', true); } },
                 ]} />
             {:else if editable}
-              {#if Editor}{#key mount}<Editor bind:this={editor} {doc} {raw} {hooks} {mark} onsettle={onSettle} />{/key}{:else}<p class="empty">Opening the editor…</p>{/if}
+              {#if Editor}{#key mount}<Editor bind:this={editor} {doc} {raw} {hooks} {mark} onsettle={onSettle} onchange={onEditorChange} />{/key}{:else}<p class="empty">Opening the editor…</p>{/if}
+              {#if inline}
+                {@const c = inline}
+                <!-- A change in place: kept in view at the pane's foot, as long as it's there. -->
+                <div class="ink change-bar" role="group" aria-label="Change in place" bind:this={barEl}>
+                  {#if c.phase === 'waiting'}
+                    <span class="what">Changing…</span><button onclick={() => stopChange()}>Stop</button>
+                  {:else if c.phase === 'placed'}
+                    <span class="what">Changed</span><button onclick={undoChange}>Undo</button><span aria-hidden="true">·</span><button onclick={doneChange}>Done</button>
+                  {:else if c.phase === 'answer'}
+                    <p class="what said">{c.text || 'The agent proposed no change.'}</p><button onclick={askAbout}>Ask about this</button><button onclick={dismissChange}>Close</button>
+                  {:else if c.phase === 'stale'}
+                    <p class="what">The passage changed while the agent worked, so nothing was put in.</p>
+                    <blockquote class="said">{c.text}</blockquote><button onclick={copyChange}>Copy</button><button onclick={dismissChange}>Close</button>
+                  {:else}
+                    <p class="what">Couldn’t change it: {c.text}</p><button onclick={dismissChange}>Close</button>
+                  {/if}
+                </div>
+              {/if}
               <div class="phone-tools" role="toolbar" aria-label="Formatting">
                 {#each [['bold', 'B', 'Bold'], ['link', '🔗', 'Link'], ['wikilink', '[[ ]]', 'Link a note'], ['checkbox', '☐', 'To-do'], ['heading', 'H', 'Heading']] as const as [cmd, glyph, name] (cmd)}
                   <!-- pointerdown keeps the focus (and the phone's keyboard) in the editor; the tap itself is the click -->
@@ -1237,13 +1502,31 @@
     </div>
     <!-- Said once when the menu opens, as it doesn't take the focus: how to reach it from the keyboard. -->
     <p class="sr-only" aria-live="polite">{selMenu && route.view === 'note' ? `A menu for the selected text is open: ${editable ? 'the down arrow moves into it' : 'Ctrl or Command J asks an agent about it'}` : ''}</p>
+    <p class="sr-only" role="status">{news}</p>
     {#if selMenu && route.view === 'note'}
       <!-- Its own query container, the pane's size: the sheet's width at a phone's, without making the pane one. -->
       <div class="menu-room">
         <InkMenu label="Selected text" x={selMenu.x} y={selMenu.y} bind:el={selMenuEl} bind:this={selMenuRef} onclose={closeSelMenu}>
-          <!-- pointerdown: a press here keeps the reading view's selection where the browser lets it -->
-          <button role="menuitem" tabindex="-1" aria-keyshortcuts="Meta+J Control+J" data-ask onpointerdown={(e) => e.preventDefault()} onclick={ask}>Ask an agent <kbd aria-hidden="true">⌘J</kbd></button>
+          <!-- pointerdown: a press here keeps the reading view's selection where the browser lets it. Change… off stays
+               focusable (aria-disabled), saying why, so ⌘J and the arrows still reach it. -->
+          <button role="menuitem" tabindex="-1" aria-disabled={changeWhy ? 'true' : undefined} aria-describedby={changeWhy ? 'change-why' : undefined}
+            aria-keyshortcuts={editable ? 'Meta+J Control+J' : undefined} onpointerdown={(e) => e.preventDefault()} onclick={openChange}>Change…{#if editable}{' '}<kbd aria-hidden="true">⌘J</kbd>{/if}</button>
+          <button role="menuitem" tabindex="-1" aria-keyshortcuts={editable ? undefined : 'Meta+J Control+J'} data-ask onpointerdown={(e) => e.preventDefault()} onclick={ask}>Ask an agent{#if !editable}{' '}<kbd aria-hidden="true">⌘J</kbd>{/if}</button>
+          {#if changeWhy}<p id="change-why" class="why">{changeWhy}</p>{/if}
         </InkMenu>
+      </div>
+    {/if}
+    {#if changeBox && route.view === 'note'}
+      <div class="menu-room">
+        <div class="ink change-box" role="dialog" aria-label="Change the selected text" tabindex="-1" bind:this={changeEl} style:--x="{changeBox.x}px" style:--y="{changeBox.y}px"
+          onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeChange(true); } }}>
+          <form onsubmit={(e) => { e.preventDefault(); void submitChange(changeWords); }}>
+            <input class="change-input" bind:this={changeInput} bind:value={changeWords} aria-label="Describe your change" placeholder="Describe your change" maxlength="20000" />
+          </form>
+          <div class="presets">
+            {#each PRESETS as p (p)}<button type="button" onclick={() => submitChange(p)}>{p}</button>{/each}
+          </div>
+        </div>
       </div>
     {/if}
     {#if asking && note && route.view === 'note'}
@@ -1272,7 +1555,7 @@
 <!-- After the page, in the tab and reading order. Not while a passage's panel is open (it takes the pane's right edge, its
      composer in the overlay's corner; a sheet over the page on a phone), nor while the selection's menu shows (a sheet at
      the pane's foot on a phone, its Ask an agent under the +). -->
-{#if writable.length && !asking && !selMenu}<ActionOverlay label="Quick actions" create={{ label: 'New note', onclick: newForm }} />{/if}
+{#if writable.length && !asking && !selMenu && !changeBox}<ActionOverlay label="Quick actions" create={{ label: 'New note', onclick: newForm }} />{/if}
 
 <style>
   /* The frame is ListPane's (docs/UI.md rules 8, 9): the list's column, its fold into a strip, its title. */
@@ -1350,6 +1633,27 @@
   .scroll:focus { outline: none; }
   .menu-room { position: absolute; inset: 0; z-index: 3; pointer-events: none; container-type: inline-size; }
   .menu-room :global([role=menu]) { pointer-events: auto; }
+  .menu-room .why { margin: var(--s1) var(--s2) var(--s1); max-width: 30ch; font-size: var(--fs-xs, 12px); opacity: 0.8; line-height: 1.35; }
+  .menu-room :global([role=menuitem][aria-disabled=true]) { opacity: 0.6; }
+  /* Change…'s field: at the selection, as the menu was; a sheet at the pane's foot in a narrow pane. */
+  .change-box { position: absolute; left: var(--x); top: var(--y); display: grid; gap: var(--s2); width: min(360px, calc(100% - 16px)); padding: var(--s2);
+    pointer-events: auto; }
+  .change-box form { display: grid; }
+  .change-input { height: 32px; padding: 0 var(--s2); border: 1px solid rgb(127 127 127 / 0.5); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+  .change-input::placeholder { color: inherit; opacity: 0.7; }
+  .presets { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  .presets button, .change-bar button { height: 28px; padding: 0 var(--s2); border: 1px solid rgb(127 127 127 / 0.5); border-radius: 6px; background: none;
+    color: inherit; font: 500 var(--fs-sm) / 1 var(--font); }
+  .presets button:is(:hover, :focus-visible), .change-bar button:is(:hover, :focus-visible) { background: rgb(127 127 127 / 0.25); }
+  @container (max-width: 600px) {
+    .change-box { left: var(--s2); right: var(--s2); top: auto; bottom: var(--s2); width: auto; }
+    .change-input, .presets button { height: 44px; }
+  }
+  /* The change's bar: kept in view at the foot of the note as it scrolls, over the phone's formatting bar. */
+  .change-bar { position: sticky; bottom: var(--s3); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); width: fit-content;
+    max-width: 100%; margin: var(--s3) auto 0; padding: var(--s2) var(--s3); }
+  .change-bar .what { margin: 0; }
+  .change-bar .said { flex-basis: 100%; max-height: 8em; margin: 0; overflow: auto; white-space: pre-wrap; }
   .menu-room kbd { margin-left: auto; background: transparent; color: inherit; border-color: rgb(127 127 127 / 0.5); border-bottom-width: 1px; }
   .pick { margin: 30vh auto 0; text-align: center; font: italic 400 var(--read-fs) / 1.6 var(--serif); color: var(--paper-muted); }
   .reading { display: flex; justify-content: center; gap: var(--s6); padding: var(--read-pad); }
@@ -1433,5 +1737,7 @@
       background: var(--paper); border-top: 1px solid var(--paper-line); font: 600 var(--fs-md) / 1 var(--font); }
     .phone-tools button { flex: 1; height: 40px; border: 0; border-radius: var(--radius); background: none; color: var(--paper-ink); }
     .phone-tools button:active { background: var(--hover); }
+    .change-bar { bottom: 56px; } /* above the formatting bar */
+    .change-bar button { height: 40px; }
   }
 </style>

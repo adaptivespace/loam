@@ -137,7 +137,10 @@ test('Ask an agent shows once an agent may read the notes, and goes with its gra
   await editor.click();
   await select(editor, 'thought');
   await expect(page.getByRole('menu', { name: 'Selected text' }).getByRole('menuitem', { name: /Ask an agent/ })).toBeVisible();
-  await page.keyboard.press('ControlOrMeta+j');
+  await page.keyboard.press('ControlOrMeta+j'); // the menu, Change… focused (#87): ↓ to Ask an agent
+  await expect(page.getByRole('menuitem', { name: /^Change…/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
   await expect(page.getByRole('complementary', { name: 'About this passage' })).toBeVisible();
 
   expect((await page.request.patch(`/ui/api/agents/${agent}`, { headers, data: { vault_grants: [] } })).status()).toBe(200);

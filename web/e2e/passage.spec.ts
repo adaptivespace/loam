@@ -76,14 +76,19 @@ async function select(editor: Locator, text: string) {
 /** The panel: beside the note on a desktop; a modal sheet, a dialog, on a phone. */
 const passagePanel = (page: Page, label: string) => page.getByRole(label === 'phone' ? 'dialog' : 'complementary', { name: 'About this passage' });
 
-/** Select the passage and ask: Ctrl/Cmd+J on a desktop, the formatting bar's Ask on a phone. */
+/** Select the passage and ask: Ctrl/Cmd+J on a desktop (its menu, Change… focused: ↓ to Ask an agent, #87), the
+ *  formatting bar's Ask on a phone. */
 async function ask(page: Page, label: string, s: Setup): Promise<Locator> {
   await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(s.path)}`);
   const editor = page.getByRole('region', { name: 'Note' }).getByRole('textbox', { name: 'The note' });
   await expect(editor).toContainText(PASSAGE);
   await select(editor, PASSAGE);
-  if (label === 'desktop') await page.keyboard.press('ControlOrMeta+j');
-  else await page.getByRole('toolbar', { name: 'Formatting' }).getByRole('button', { name: 'Ask an agent' }).click();
+  if (label === 'desktop') {
+    await page.keyboard.press('ControlOrMeta+j');
+    await expect(page.getByRole('menuitem', { name: /^Change…/ })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+  } else await page.getByRole('toolbar', { name: 'Formatting' }).getByRole('button', { name: 'Ask an agent' }).click();
   const panel = passagePanel(page, label);
   await expect(panel).toBeVisible();
   await expect(panel.locator('blockquote')).toContainText(PASSAGE);
@@ -299,8 +304,8 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       const menu = selectionMenu(page);
       await expect(menu).toBeVisible();
       expect(await page.evaluate(() => getSelection()?.toString())).toBe(PASSAGE);
-      const item = menu.getByRole('menuitem');
-      await expect(item).toHaveText(['Ask an agent ⌘J']);
+      await expect(menu.getByRole('menuitem')).toHaveText(['Change… ⌘J', 'Ask an agent']); // Change… first (#87)
+      const item = menu.getByRole('menuitem').nth(1);
       await expect(item).toHaveAccessibleName('Ask an agent');
       // The Reader's link menu's look: the app's ink, rounded; 32 px items, or a sheet at the pane's foot with 44 px ones.
       const look = await menu.evaluate((el) => {
@@ -347,13 +352,16 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await page.keyboard.press('Shift+Home'); // selected with the keys: the menu after a pause
       const menu = selectionMenu(page);
       const ask = menu.getByRole('menuitem', { name: 'Ask an agent' });
+      const change = menu.getByRole('menuitem', { name: 'Change…' });
       await expect(menu).toBeVisible();
       await expect(editor).toBeFocused(); // it doesn't take the focus by itself
       await expect(page.locator('[aria-live=polite]').filter({ hasText: 'A menu for the selected text is open: the down arrow moves into it' })).toHaveCount(1);
       await page.keyboard.press('ArrowDown');
+      await expect(change).toBeFocused(); // its first item
+      await page.keyboard.press('ArrowDown');
       await expect(ask).toBeFocused();
-      await page.keyboard.press('ArrowDown'); // round: its one item
-      await expect(ask).toBeFocused();
+      await page.keyboard.press('ArrowDown'); // round
+      await expect(change).toBeFocused();
       await page.keyboard.press('ArrowUp');
       await expect(ask).toBeFocused();
       await page.keyboard.press('Escape');
@@ -385,6 +393,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await expect(editor).toBeFocused();
       await expect.poll(() => line.evaluate((el) => el.textContent ?? '')).toMatch(/^The log only pays off/);
       await expect(menu).toBeVisible();
+      await page.keyboard.press('ArrowDown');
       await page.keyboard.press('ArrowDown');
       await expect(ask).toBeFocused();
       await page.keyboard.press('Enter');

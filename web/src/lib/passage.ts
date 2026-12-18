@@ -188,3 +188,55 @@ export function ends(root: Element, range: Range): { start: Spot; end: Spot; sel
     .map((n) => n.data.slice(n === first ? part(n)[0] : 0, n === last ? part(n)[1] : n.data.length)).join('');
   return { start: { node: first, offset: part(first)[0] }, end: { node: last, offset: part(last)[1] }, selected };
 }
+
+// --- a change in place (#87) -----------------------------------------------------------------------------------------
+// Select text in the editor, Change…, and your chief of staff's proposal replaces it in one step, kept unless you undo it
+// (components/Knowledge.svelte, NoteEditor.svelte). loam/passage.py `post_change` makes the request.
+
+/** The presets of the Change… field: each is sent as the request's words. */
+export const PRESETS = ['Fix spelling and grammar', 'Make shorter', 'Make clearer'] as const;
+
+/** Why Change… is off for this note, or null when it's on: the note takes no change here, no chief of staff or one that
+ *  can't read the vault (GET /vaults `chief_reads`: null with none), a #private note in a vault below `private` (its run
+ *  couldn't read it: asked about only), or a change on its way already (one at a time). */
+export function changeOff(o: { editable: boolean; generated: boolean; chief: boolean | null | undefined; privateNote: boolean; waiting: boolean }): string | null {
+  if (!o.editable || o.generated) return 'This note takes no changes here';
+  if (o.chief == null) return 'Pick a chief of staff in Settings → Agents: it makes the change';
+  if (!o.chief) return 'Your chief of staff can’t read this vault: grant it on its Access tab';
+  if (o.privateNote) return 'This note is #private and its vault isn’t: ask an agent about it instead';
+  if (o.waiting) return 'A change to this note is on its way';
+  return null;
+}
+
+/** The words of `after` that a change put in, as ranges [from, to) of `after`, to highlight: a diff by words (LCS), each
+ *  run of new words one range, the spaces around it left out. A change that only takes words out has none. */
+export function changedWords(before: string, after: string): { from: number; to: number }[] {
+  const words = (s: string) => s.match(/\s+|\S+/g) ?? [];
+  const a = words(before), b = words(after), n = a.length, m = b.length;
+  // staff-engineer: an n×m table. A passage is at most PASSAGE_MAX characters, so this is at most a few million cells;
+  // past the cap it's one range from the first changed word to the last (changeOf), which is still true, only coarser.
+  if (n * m > 4_000_000) {
+    const c = changeOf(before, after), from = c.head.length + (c.in.length - c.in.trimStart().length);
+    return c.in.trim() ? [{ from, to: from + c.in.trim().length }] : [];
+  }
+  const lcs = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const kept = new Array<boolean>(m).fill(false);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) {
+      kept[j] = true;
+      i++;
+      j++;
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+    else j++;
+  }
+  const out: { from: number; to: number }[] = [];
+  let cur: { from: number; to: number } | null = null;
+  for (let j = 0, at = 0; j < m; at += b[j++].length) {
+    if (!/\S/.test(b[j])) continue; // spaces neither start nor end a range
+    if (kept[j]) cur = null;
+    else if (cur) cur.to = at + b[j].length;
+    else out.push(cur = { from: at, to: at + b[j].length });
+  }
+  return out;
+}
