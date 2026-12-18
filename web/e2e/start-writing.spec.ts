@@ -153,6 +153,38 @@ test('Ask an agent shows once an agent may read the notes, and goes with its gra
   await expect(page.getByRole('button', { name: 'Ask an agent' })).toHaveCount(0);
 });
 
+for (const phone of [false, true]) test(`an agent's note says so, and an agent only adds to yours (#92)${phone ? ' at 360 px' : ''}`, async ({ page, fresh }) => {
+  const { secret } = await firstRun(page, fresh.token);
+  if (phone) await page.setViewportSize({ width: 360, height: 780 });
+  await startWriting(page);
+  await page.keyboard.type('My own words.');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(pane(page).getByRole('status')).toHaveText('Saved');
+  const at = page.url();
+  const headers = await writeHeaders(page);
+  const [{ id: vault }] = (await (await page.request.get('/ui/api/vaults')).json()).vaults;
+  const made = await page.request.post('/ui/api/agents', { headers, data: { name: 'curator', scopes: ['write'], clearance: 'restricted',
+    vault_grants: [{ vault_id: vault, level: 'write' }], code: await authenticator(secret)() } });
+  expect(made.status(), await made.text()).toBe(201);
+  const { token } = await (await page.request.post(`/ui/api/agents/${(await made.json()).id}/tokens`, { headers })).json();
+  const auth = { Authorization: `Bearer ${token}` };
+  const note = (path: string) => `/api/v1/vaults/${vault}/notes/${encodeURIComponent(path)}`;
+  expect((await page.request.put(note('Filed.md'), { headers: auth, data: { body: '---\ntitle: Filed\n---\nFiled by an agent.\n' } })).status()).toBe(201);
+  const { etag } = await (await page.request.get(note('Untitled.md'), { headers: auth })).json();
+  const changed = await page.request.put(note('Untitled.md'), { headers: auth, data: { body: 'Its words instead.\n', etag } });
+  expect([changed.status(), (await changed.json()).error.code]).toEqual([403, 'add_only']);
+  expect((await page.request.patch(note('Untitled.md'), { headers: auth, data: { append: '\n\nAdded by an agent.' } })).status()).toBe(200);
+
+  await page.goto('/#/settings'); // away and back: the note as the agent left it
+  await page.goto(at);
+  await expect(pane(page).getByText('My own words.')).toBeVisible();
+  await expect(pane(page).getByText('Added by an agent.')).toBeVisible();
+  await expect(pane(page).getByText('Written by an agent')).toHaveCount(0); // yours
+  await page.goto(at.replace('Untitled.md', 'Filed.md'));
+  await expect(pane(page).getByRole('heading', { name: 'Filed', level: 1 })).toBeVisible();
+  await expect(pane(page).getByText('Written by an agent')).toBeVisible();
+});
+
 test('a first sync slower than the first note’s write: Start writing says so and opens nothing; pressed again, it does', async ({ page, fresh }) => {
   await firstRun(page, fresh.token);
   const busy = '**/ui/api/vaults/*/notes/Untitled.md';

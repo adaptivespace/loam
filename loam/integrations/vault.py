@@ -82,6 +82,7 @@ NOTE_MAX = 2 * 1024 * 1024  # a note larger than this is indexed by its name onl
 MARK_MAX = 20 * 1024 * 1024
 BATCH = 32 * 1024 * 1024  # bytes of notes read from git at a time
 FRONTMATTER_MAX = 64 * 1024
+FRONTMATTER_END = re.compile(r"^(?:---|\.\.\.)[ \t]*\r?$", re.MULTILINE)  # the line that ends a frontmatter, after its first
 EXCERPT = 300  # characters of the body after the frontmatter
 LINKS_MAX = 500
 TITLE_MAX = 500
@@ -359,7 +360,7 @@ def frontmatter(text: str) -> tuple[dict, str, bool]:
     first, sep, rest = text.partition("\n")
     if first.rstrip("\r") != "---" or not sep:
         return {}, text, True
-    end = re.search(r"^(?:---|\.\.\.)[ \t]*\r?$", rest, re.MULTILINE)
+    end = FRONTMATTER_END.search(rest)
     if end is None:
         return {}, text, False
     raw, body = rest[:end.start()], rest[end.end():].lstrip("\r\n")
@@ -1435,7 +1436,9 @@ class Vault:
         """Create, replace or delete one note, or rename it (an update with `rename`: one commit that also rewrites the
         links to it in every note). `op.fields`: `path` (a create's), `body` (the note's text), `rename` (the new path),
         `owner` (you: your hidden paths may be written, never git's or Obsidian's), and who it's for the commit, `author`
-        ("me", an agent's name, "Granola"), `author_email` (loam@localhost unless given) and `run_id`. `data` (bytes) instead of `body` creates a file a note embeds, yours alone
+        ("me", an agent's name, "Granola"), `author_email` (loam@localhost unless given) and `run_id`. `check`: called, for a
+        replace or an append, with the note's blob, its bytes and the bytes it would have, before anything is committed;
+        what it raises refuses the write (loam.notes: what an agent may change in your note). `data` (bytes) instead of `body` creates a file a note embeds, yours alone
         (an image pasted into a note): it's never an item. The ETag is the blob sha. What's answered is what GitHub
         has: a write that can't be pushed is dropped. A base kept in loam has no push: the commit is the write."""
         repo = Repo(ctx)
@@ -1483,10 +1486,14 @@ class Vault:
                 raise Refused(f"{blocking} is a {'folder' if blocking == path else 'note'} there already, so nothing can be written at {path}")
             if op.action != "create" and current is None:
                 raise Conflict(path, op.etag, None, gone=True)
+            check = op.fields.get("check")
             if append is not None:  # added to whatever the note has now, as bytes: a retry after a refused push adds to GitHub's
                 old = repo.blob(current)
                 sep = b"\n" if old and not old.endswith(b"\n") and not append.startswith("\n") else b""
-                return current, {path: old + sep + append.encode("utf-8")}
+                added = old + sep + append.encode("utf-8")
+                if check is not None:
+                    check(current, old, added)
+                return current, {path: added}
             if op.action != "create" and op.etag != current:
                 raise Conflict(path, current, self._stored(repo, path, current))
             if renamed is not None:
@@ -1497,6 +1504,8 @@ class Vault:
                 old = repo.blob(current) if current else b""
                 if op.action == "delete" or not new.startswith(old):
                     raise Refused(f"{path} is append-only: a write may only add to its end")
+            if check is not None and op.action == "update":
+                check(current, repo.blob(current), new)
             return current, {path: None if op.action == "delete" else new}
 
         verb = "Rename" if renamed else {"create": "Create", "update": "Update", "delete": "Delete"}[op.action]

@@ -23,6 +23,7 @@ from pathlib import PurePosixPath
 from loam.integrations import vault
 
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t#]*$")
+SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")  # under a line of text, it makes that line a heading
 
 
 def _folder(prefix: str) -> str:
@@ -133,12 +134,15 @@ def header(text: str, parsed: bool | None = None) -> str | None:
     return None if (vault.frontmatter(text)[2] if parsed is None else parsed) else "Its frontmatter doesn't read as YAML"
 
 
-def problems(path: str, text: str, notes: dict[str, dict], prefixes=(), memo: dict | None = None, summary_paths=()) -> list[dict]:
+def problems(path: str, text: str, notes: dict[str, dict], prefixes=(), memo: dict | None = None, summary_paths=(),
+             closing: bool = True) -> list[dict]:
     """What's wrong with the note at `path` whose whole text is `text`, as [{"rule", "message"}]: `notes` is the vault's
     index as the caller may see it (path → entry with its `type`), which the type, folder and link rules are checked
     against; `prefixes`, the vault's lint paths (empty: every note in a folder is a peer). `memo`: a dict the caller keeps
     while it checks many notes against the same `notes` (the vault lint), so what's read from all of them is read
-    once, not once a note. `summary_paths`: where the vault asks for a `summary:` (none, nowhere)."""
+    once, not once a note. `summary_paths`: where the vault asks for a `summary:` (none, nowhere). `closing` False: not
+    asked for its closing sections (Related to, Tags, Source), as your note in a base kept in loam isn't
+    (loam.notes.yours): it's yours to shape, and an agent only adds to it."""
     out: list[dict] = []
     memo = {} if memo is None else memo
 
@@ -174,6 +178,8 @@ def problems(path: str, text: str, notes: dict[str, dict], prefixes=(), memo: di
     if (problem := summary_problem(path, fm, summary_paths)) is not None:
         flag("summary", problem)
 
+    if not closing:
+        return out
     sections = _sections(body)
     related = sections.get("related to")
     if related is None:
