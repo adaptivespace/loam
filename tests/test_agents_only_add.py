@@ -83,6 +83,8 @@ def test_what_an_agent_may_add_to_your_note(before, after):
     ("Text.\n", "Text.\nJoined.\n", "would join its last paragraph: leave a blank line"),
     ("- An item of theirs\n", "- An item of theirs\njoined to it\n", "would join its last paragraph"),
     ("Text.\n", "Text.\n#tag\n", "would join its last paragraph"),
+    ("Text.\n\n> his quote\n", "Text.\n\n> his quote\n> theirs\n", "would join its last paragraph"),  # a quote of theirs goes on
+    ("> [!note] His callout\n> his line\n", "> [!note] His callout\n> his line\n> theirs\n", "would join its last paragraph"),
     (YOURS, YOURS.replace("A second thought.\n", "A second thought.\nJoined.\n"), "would join its last paragraph"),
     (YOURS, YOURS + "===\n", 'right under their line "#decisions" would make it a heading'),
     (YOURS, YOURS.replace("A second thought.\n", "A second thought.\n\n```\n"), 'opens a fence or an HTML comment it doesn\'t close'),

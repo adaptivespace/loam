@@ -1106,9 +1106,11 @@ def _properties(had: dict, old: list[str], has: dict, new: list[str]) -> str | N
 def _renders(new: list[str], mine: list[bool], k: int) -> str | None:
     """Why the lines added to your note (`new` where `mine` is False) would change how your text reads, or None. The
     first line added after your text (the lines before the sections it ends with, `k`) is blank, or starts a block of
-    its own (`OWN_BLOCK`: a log's heading, an index's bullet), so nothing added joins your last paragraph; no line of = or - goes right under a line of yours, which would make it a heading; and a block
+    its own (`OWN_BLOCK`: a log's heading, an index's bullet; a quote not after a quote or callout of yours), so nothing
+    added joins your last paragraph; no line of = or - goes right under a line of yours, which would make it a heading; and a block
     added above a line of yours closes every fence and HTML comment it opens, which would hide what follows."""
-    if 0 < k < len(new) and not mine[k] and new[k - 1].strip() and new[k].strip() and not OWN_BLOCK.match(new[k]):  # new[:k] is yours
+    quoted = new[k - 1].lstrip().startswith(">") and new[k].lstrip().startswith(">") if 0 < k < len(new) else False  # his quote goes on
+    if 0 < k < len(new) and not mine[k] and new[k - 1].strip() and new[k].strip() and (quoted or not OWN_BLOCK.match(new[k])):  # new[:k] is yours
         return "what you add after their text would join its last paragraph: leave a blank line between their text and yours"
     run: list[str] = []
     for j, line in enumerate(new):
