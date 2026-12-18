@@ -59,6 +59,27 @@ describe('saving a note', () => {
     expect(s.state).toBe('saved');
   });
 
+  it('while a change in place waits, the connection’s return commits nothing and no draft is kept of it (#87)', async () => {
+    const s = new NoteSave(URL, KEY, note('abc', 'e1'), () => {});
+    s.change('abc typed');
+    void s.commit();
+    puts[0].answer(new HttpError(0, 'offline', 'Server unreachable'));
+    await flush();
+    expect(s.state).toBe('offline');
+    s.pause(true);
+    s.change('abc typed, changed'); // the agent's text put in
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await drafts.get(KEY))?.text).toBe('abc typed'); // another tab takes up only what you typed
+    listeners.get('online')!();
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    expect(puts).toHaveLength(1); // nothing saved while you aren't looking
+    s.pause(false); // seen now: kept and committed as ever
+    await flush();
+    expect((await drafts.get(KEY))?.text).toBe('abc typed, changed');
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    expect(puts.map((p) => p.body)).toEqual(['abc typed', 'abc typed, changed']);
+  });
+
   it('commits nothing when Undo put the text back as it was saved', async () => {
     const s = new NoteSave(URL, KEY, note('abc', 'e1'), () => {});
     s.pause(true);

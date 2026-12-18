@@ -131,7 +131,7 @@
     // Closing the page: what you typed is in its draft already, and goes now if it can, else when you're back
     // (lib/notesave). A delete whose Undo hadn't run out goes too (lib/knowledge.svelte).
     const onHide = () => {
-      void stopChange(); // a change on its way: stopped if the request gets out; nothing is placed without this page anyway
+      void stopChange(undefined, true); // a change on its way: stopped, the request outliving the page; nothing is placed without it anyway
       void saver?.commit();
     };
     window.addEventListener('hashchange', onHash);
@@ -853,6 +853,14 @@
   let inline = $state.raw<Inline | null>(null); // replaced whole, never changed in place: compared by `id`
   let inlineIds = 0;
   let news = $state(''); // said to a screen reader as it happens
+  /** Said to a screen reader: the region emptied first, so the same words said again are read out again. */
+  function say(words: string) {
+    news = '';
+    void tick().then(() => (news = words));
+  }
+  /** Whether the focus is on the change's bar (or nowhere): its buttons change with its state, so it's put on the new
+   *  ones, never dropped to the page, where Esc would leave the note. */
+  const onBar = () => !document.activeElement || document.activeElement === document.body || !!barEl?.contains(document.activeElement);
   let changeBox = $state<{ x: number; y: number } | null>(null);
   let changeEl = $state<HTMLElement>();
   let changeInput = $state<HTMLInputElement>();
@@ -894,6 +902,7 @@
     if (changeWhy) return toast(changeWhy, { tone: 'error' });
     const key = note && keyOf(note), ed = editor, s = saver, m = mount;
     if (!key || !ed || !s) return;
+    if (s.held) return toast('Take the conflict markers out first: the passage has to be in the note as it’s saved', { tone: 'error' });
     await s.commit(); // what you typed lands first: `note` is then the version saved, which the anchor is of
     const n = note, sel = ed.selected();
     if (!n || keyOf(n) !== key || editor !== ed || saver !== s || s.state !== 'saved' || !sel) {
@@ -905,7 +914,7 @@
     ed.select(sel.to, sel.to); // the caret after it: no selection, so no menu on it while it shimmers
     const mine: Inline = { id: ++inlineIds, key: keyOf(n), mount: m, anchor: a, original: sel.doc.slice(sel.from, sel.to), phase: 'waiting', chat: null, turn: null };
     inline = mine;
-    news = 'Changing the selected text. Escape in the note goes to Stop.';
+    say('Changing the selected text. Escape in the note goes to Stop.');
     try {
       const t = await api.post<Thread>('/chat/changes', { text: said, anchor: { vault_id: a.vault_id, path: a.path, from: a.from, to: a.to, passage: a.passage, etag: a.etag } });
       const turn = t.messages.at(-1)?.id ?? null;
@@ -949,16 +958,17 @@
     const c = inline, reply = t.messages.at(-1);
     if (!c || c.chat !== id || c.phase !== 'waiting' || !reply || reply.author_id === t.messages[0]?.author_id || onItsWay(reply)) return;
     const ed = editor;
+    if (onBar()) void tick().then(() => barEl?.querySelector<HTMLElement>('button')?.focus()); // Stop gone: Undo, or Close
     if (reply.state === 'failed') {
       ed?.endChange();
       inline = { ...c, phase: 'failed', text: reply.error ?? 'The agent couldn’t answer' };
-      news = `Couldn’t change it: ${inline.text}`;
+      say(`Couldn’t change it: ${inline.text}`);
       return;
     }
     if (!reply.proposal) {
       ed?.stillChange(); // the passage kept in view, unmarked, for Ask about this
       inline = { ...c, phase: 'answer', text: reply.text };
-      news = `No change proposed: ${reply.text}`;
+      say(`No change proposed: ${reply.text}`);
       return;
     }
     const text = reply.proposal.text.replace(/\r\n?/g, '\n'); // the editor's line breaks
@@ -966,36 +976,44 @@
     if (!ed || !placeable(c.original, at?.text ?? null, !!note && keyOf(note) === c.key && mount === c.mount)) {
       ed?.endChange();
       inline = { ...c, phase: 'stale', text };
-      news = 'The passage changed while the agent worked, so nothing was put in: copy the new text instead.';
+      say('The passage changed while the agent worked, so nothing was put in: copy the new text instead.');
       return;
     }
     saver?.pause(true); // before it goes in: its own edit mustn't start the pause's commit
     ed.place(text, changedWords(c.original, text));
     inline = { ...c, phase: 'placed' };
-    news = 'Changed. Undo puts the text back; Done keeps it. Escape in the note goes to them.';
+    say('Changed. Undo puts the text back; Done keeps it. Escape in the note goes to them.');
   }
 
   /** You typed in the editor while a change was on its way (inside the passage: it stops) or put in (the usual
    *  pause's commit again). */
-  function onEditorChange(what: 'inside' | 'typed' | 'undone') {
+  function onEditorChange(what: 'inside' | 'typed' | 'undone' | 'across') {
     const c = inline;
-    if (c?.phase === 'waiting' && what === 'inside') void stopChange('Stopped: you changed the passage, so nothing was changed.');
-    else if (c?.phase === 'placed' && what === 'undone' && editor?.changeRange()?.text === c.original) { // ⌘Z took the change back: as Undo, its bar gone
+    if (c?.phase === 'waiting' && what === 'inside') return void stopChange('Stopped: you changed the passage, so nothing was changed.');
+    if (c?.phase !== 'placed') return;
+    const r = editor?.changeRange();
+    saver?.pause(false);
+    if (what === 'undone' && r?.text === c.original) { // ⌘Z took the change back: as Undo, its bar gone
       editor?.endChange();
-      saver?.pause(false);
       inline = null;
-      news = 'Undone: the text is as it was.';
-    } else if (c?.phase === 'placed') saver?.pause(false);
+      say('Undone: the text is as it was.');
+    } else if (what === 'across') { // edited across its edge, or emptied it: Undo couldn't put back the original exactly
+      editor?.endChange();
+      inline = null;
+      say('Kept: you edited across the changed text, so its Undo is gone. ⌘Z still takes it back.');
+    }
   }
 
-  /** Stop: the request ends (its turn stopped), and nothing is changed. */
-  async function stopChange(said = 'Stopped: nothing was changed.') {
+  /** Stop: the request ends (its turn stopped), and nothing is changed. `keepalive`: as the page closes, so it gets out. */
+  async function stopChange(said = 'Stopped: nothing was changed.', keepalive = false) {
     const c = inline;
     if (c?.phase !== 'waiting') return;
+    const back = !!barEl?.contains(document.activeElement);
     editor?.endChange();
     inline = null;
-    news = said;
-    if (c.turn) await api.post(`/chat/messages/${c.turn}/stop`).catch(() => {}); // over already: nothing to stop
+    say(said);
+    if (back) editor?.focus(); // its bar gone: the text, never the page
+    if (c.turn) await api.post(`/chat/messages/${c.turn}/stop`, undefined, { keepalive }).catch(() => {}); // over already: nothing to stop
   }
 
   function undoChange() {
@@ -1004,7 +1022,7 @@
     editor?.restore(c.original);
     saver?.pause(false);
     inline = null;
-    news = 'Undone: the text is as it was.';
+    say('Undone: the text is as it was.');
     editor?.focus();
   }
 
@@ -1012,9 +1030,9 @@
     if (inline?.phase !== 'placed') return;
     editor?.endChange();
     saver?.pause(false);
-    void saver?.commit();
+    if (!saver?.held) void saver?.commit(); // conflict markers: on ⌘S only, as ever
     inline = null;
-    news = 'Kept.';
+    say('Kept.');
     editor?.focus();
   }
 
@@ -1056,7 +1074,7 @@
       else {
         if (c.phase === 'placed') {
           saver?.pause(false);
-          void saver?.commit();
+          if (!saver?.held) void saver?.commit(); // a merge by hand's conflict markers: on ⌘S only, as ever
         }
         inline = null;
       }

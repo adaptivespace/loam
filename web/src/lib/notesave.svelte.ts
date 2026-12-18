@@ -90,8 +90,10 @@ export class NoteSave<N extends Saved = Note> {
     this.schedule();
   }
 
-  private store() {
-    if (this.dirty && !this.gone) void drafts.put({ key: this.key, text: this.text, etag: this.etag, base: this.base, pending: this.pending, at: new Date().toISOString() } satisfies Draft);
+  /** The draft, kept: not while a change in place waits for its Undo or Done (another tab would take up the agent's text
+   *  and commit it on a pause), unless `now`, as a commit goes. */
+  private store(now = false) {
+    if (this.dirty && !this.gone && (now || !this.paused)) void drafts.put({ key: this.key, text: this.text, etag: this.etag, base: this.base, pending: this.pending, at: new Date().toISOString() } satisfies Draft);
   }
 
   private schedule() {
@@ -99,13 +101,20 @@ export class NoteSave<N extends Saved = Note> {
     if (!this.left && !this.held && !this.paused) this.idle = setTimeout(() => void this.commit(), IDLE_MS);
   }
 
-  /** A change in place put into the text, its Undo · Done bar untouched (#87): no commit on a pause while `on`, so
-   *  nothing an agent wrote is saved while you aren't looking; the draft is still kept. ⌘S, Done and leaving the note
-   *  commit as ever. Off (typing, Done, Undo): the pause's commit waits as usual again. */
+  /** A change in place put into the text, its Undo · Done bar untouched (#87): no commit on a pause, or on the
+   *  connection's return, while `on`, nor a draft of it (what you typed before is kept as one now), so nothing an agent
+   *  wrote is saved while you aren't looking, here or in another tab. ⌘S, Done and leaving the note commit as ever. Off
+   *  (typing, Done, Undo): the draft and the pause's commit as usual again. */
   pause(on: boolean) {
+    if (on) {
+      clearTimeout(this.idle);
+      clearTimeout(this.keep);
+      this.store();
+    }
     this.paused = on;
-    if (on) clearTimeout(this.idle);
-    else if (this.dirty && this.state !== 'saving' && this.state !== 'conflict') this.schedule();
+    if (on || !this.dirty || this.state === 'conflict') return;
+    this.store();
+    if (this.state !== 'saving') this.schedule();
   }
 
   /** Commit now (a pause, ⌘S, leaving): one at a time; what's typed while one is on its way goes in the next. */
@@ -116,7 +125,7 @@ export class NoteSave<N extends Saved = Note> {
     if (!this.sending && this.dirty && !this.pending.includes(this.text)) this.pending = [...this.pending, this.text].slice(-PENDING);
     // Kept now, with the save about to go, whatever becomes of it: leaving the page (pagehide) gives the draft's timer
     // no time, and the save's answer may never come.
-    this.store();
+    this.store(true);
     if (this.sending) {
       this.again = true;
       return this.sending;

@@ -160,7 +160,7 @@ def test_a_note_tagged_private_after_the_request_is_never_handed_to_its_run(owne
     assert error(propose(app, run["run_token"], "Changed.")) == (404, "no_passage")
 
 
-def test_what_refuses_a_change_and_one_at_a_time_per_note(owner, agent, conn, team):
+def test_what_refuses_a_change(owner, agent, conn, team):
     anchor = anchor_of(owner, team, NOTE)
     assert error(change(owner, anchor)) == (409, "no_chief_of_staff")
     chief(owner, agent, name="nobody")  # no grant on Team
@@ -169,10 +169,34 @@ def test_what_refuses_a_change_and_one_at_a_time_per_note(owner, agent, conn, te
     whole = {k: anchor[k] for k in ("vault_id", "path", "etag")}
     assert error(change(owner, whole)) == (422, "no_passage")  # the whole note: select all of it
     assert rows(conn, "conversation") == 0
-    c = change(owner, anchor).json()
-    assert error(change(owner, anchor)) == (409, "change_on_its_way")
-    assert owner.post(f"{CHAT}/messages/{c['messages'][-1]['id']}/stop").status_code == 200  # stopped: another may be asked for
-    assert change(owner, anchor).status_code == 201
+
+
+def test_a_new_change_stops_an_older_one_still_on_its_way_even_with_its_chief_of_staff_replaced(owner, orchestrator, agent, app, conn, team):
+    """One at a time per note, the newest: a reload or another tab never leaves the note locked with nothing to stop."""
+    last = lambda c: owner.get(f"{CHAT}/conversations/{c['id']}").json()["messages"][-1]  # noqa: E731
+    first = chief(owner, agent, team)
+    a = change(owner, anchor_of(owner, team, NOTE)).json()
+    run = working(app, orchestrator, first["id"])  # its run under way
+    second = chief(owner, agent, team, name="second")  # the chief of staff replaced meanwhile
+    b = change(owner, anchor_of(owner, team, NOTE))
+    assert b.status_code == 201, b.text
+    assert (last(a)["state"], last(a)["error"]) == ("failed", chat.STOPPED)
+    assert conn.execute("SELECT status FROM agent_run WHERE id = ?", (run["run_id"],)).fetchone()[0] == "failed"
+    assert propose(app, run["run_token"], "Late.").status_code == 401  # its token stopped: nothing of it is placed
+    c = change(owner, anchor_of(owner, team, NOTE)).json()  # b still waits for its run: stopped too
+    assert (last(b.json())["state"], last(c)["state"]) == ("failed", "waiting")
+    assert chat.next_turn(conn, second["id"])["conversation_id"] == c["id"]
+
+
+def test_a_change_run_keeps_no_memory(owner, orchestrator, agent, app, team):
+    cos = chief(owner, agent, team)
+    change(owner, anchor_of(owner, team, NOTE))
+    run = working(app, orchestrator, cos["id"])
+    assert error(bearer(app, run["run_token"]).post(f"{API}/memory", json={"text": "The owner keeps a decision log."})) == (409, "change_run")
+    finish(orchestrator, run["run_id"], reply="Done.")
+    ask(owner, cos["id"], anchor_of(owner, team, NOTE))  # the panel's run: memory as ever (none set up here)
+    run = working(app, orchestrator, cos["id"])
+    assert error(bearer(app, run["run_token"]).post(f"{API}/memory", json={"text": "The owner keeps a decision log."}))[1] != "change_run"
 
 
 def test_a_note_that_takes_no_change_is_refused(owner, agent, monkeypatch, app):

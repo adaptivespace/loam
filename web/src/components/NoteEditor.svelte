@@ -24,8 +24,9 @@
     /** A selection settled (true), or the selection went or is moving (false). */
     onsettle?: (settled: boolean) => void;
     /** A change in place (#87): you typed inside the passage on its way ('inside'), or anywhere once it's in ('typed'),
-     *  or took it back with ⌘Z ('undone'). */
-    onchange?: (what: 'inside' | 'typed' | 'undone') => void;
+     *  or took it back with ⌘Z ('undone'), or edited across an edge of the text put in, or emptied it ('across'): its
+     *  Undo could no longer put back the original exactly. */
+    onchange?: (what: 'inside' | 'typed' | 'undone' | 'across') => void;
   } = $props();
   const SETTLE_MS = 400; // a pause after Shift+arrows: the selection is where you wanted it
   let host: HTMLDivElement;
@@ -123,9 +124,14 @@
     const c = u.startState.field(changing);
     for (const tr of u.transactions) {
       if (!c || !tr.docChanged || tr.annotation(ours)) continue;
-      let inside = false;
-      tr.changes.iterChangedRanges((a, b) => { if (a < c.to && b > c.from) inside = true; });
-      if (c.placed && inside && tr.isUserEvent('undo')) return onchange?.('undone');
+      let inside = false, across = false;
+      tr.changes.iterChangedRanges((a, b) => {
+        if (a < c.to && b > c.from) inside = true;
+        if ((a < c.from && b > c.from) || (a < c.to && b > c.to)) across = true;
+      });
+      const now = tr.state.field(changing);
+      if (c.placed && inside && tr.isUserEvent('undo')) return onchange?.('undone'); // the page checks it's the original
+      if (c.placed && (across || (inside && (!now || now.from >= now.to)))) return onchange?.('across');
       if (c.placed) return onchange?.('typed');
       if (inside) return onchange?.('inside');
     }

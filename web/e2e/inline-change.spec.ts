@@ -273,6 +273,62 @@ test('Stop, typing inside the passage and leaving the note each end the request 
   }
 });
 
+test('never saved unseen: the focus kept on the bar, another tab, an edit across the change, a merge by hand', async ({ page, playwright, baseURL }) => {
+  test.setTimeout(90_000);
+  const s = await setUp(page, playwright, baseURL, 'unseen');
+  try {
+    // Esc to Stop, then the result: the focus on Undo, never dropped to the page, where Esc would leave the note (saving).
+    await askChange(page, s, 'Make shorter');
+    const editor = editorOf(page);
+    await page.keyboard.press('Escape');
+    await expect(bar(page).getByRole('button', { name: 'Stop' })).toBeFocused();
+    await run(s, 'Shortened it.', SHORT);
+    await expect(editor).toContainText(SHORT);
+    await expect(bar(page).getByRole('button', { name: 'Undo' })).toBeFocused();
+
+    // Another tab opening the note meanwhile reads it as saved: no draft of the agent's text to take up and commit.
+    await page.waitForTimeout(1000); // a draft is kept 400 ms after an edit
+    const other = await page.context().newPage();
+    await other.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(s.path)}`);
+    await expect(editorOf(other)).toContainText(PASSAGE);
+    await other.waitForTimeout(1000); // a draft is taken up once the note is read
+    await expect(editorOf(other)).not.toContainText(SHORT);
+    await other.close();
+
+    // An edit from before the new text into it: Undo couldn't put the original back exactly, so the bar goes, the edit yours.
+    await select(editor, 'something. A decision');
+    await page.keyboard.type('X');
+    await expect(bar(page)).toHaveCount(0);
+    await expect(editor).toContainText('they decided X log keeps the reasons.');
+    await expect(said(page).filter({ hasText: 'Kept: you edited across the changed text' })).toHaveCount(1);
+    await page.keyboard.press('ControlOrMeta+s');
+    const mine = BODY.replace(`something. ${PASSAGE}`, 'X log keeps the reasons.');
+    await expect.poll(() => saved(page, s)).toBe(mine);
+
+    // The change met another writer's, merged by hand: its conflict markers wait for ⌘S, never saved on the way.
+    await select(editor, OTHER);
+    await page.keyboard.press('ControlOrMeta+j');
+    await page.keyboard.press('Enter');
+    const made = answered(page, 'changes');
+    await page.getByRole('dialog', { name: 'Change the selected text' }).getByRole('button', { name: 'Make clearer' }).click();
+    expect((await made).status()).toBe(201);
+    await run(s, 'Clearer.', 'People have to read the log.', OTHER);
+    await expect(editor).toContainText('People have to read the log.');
+    const theirs = mine.replace(OTHER, 'Nobody reads it.');
+    const etag = (await (await page.request.get(at(s.vault, s.path))).json()).etag as string;
+    expect((await page.request.put(at(s.vault, s.path), { headers: s.headers, data: { body: theirs, etag } })).status()).toBe(200);
+    await page.keyboard.press('ControlOrMeta+s');
+    const clash = page.getByRole('region', { name: 'Changed elsewhere while you edited' });
+    await expect(clash).toBeVisible();
+    await clash.getByRole('button', { name: 'Merge by hand' }).click();
+    await expect(clash).toHaveCount(0);
+    await page.waitForTimeout(1500); // time for a commit to have gone
+    expect(await saved(page, s)).toBe(theirs);
+  } finally {
+    await tearDown(page, s);
+  }
+});
+
 test('Change… is off, saying why, without a chief of staff', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'off');

@@ -379,12 +379,18 @@ def stop(conn: sqlite3.Connection, message_id: str) -> str:
         state = _effective(row, now)[0]
         if state not in ON_ITS_WAY:
             raise ApiError(409, "not_stoppable", "Only a reply on its way can be stopped")
-        if state == "waiting":
-            conn.execute("UPDATE chat_message SET state = 'failed', error = ? WHERE id = ?", (STOPPED, row["id"]))
-            conn.execute("UPDATE conversation SET updated_at = ? WHERE id = ?", (now, row["conversation_id"]))
-        else:
-            _fail_run(conn, row["run_id"], STOPPED, now)
+        _halt(conn, row, state, now)
     return row["conversation_id"]
+
+
+def _halt(conn: sqlite3.Connection, row: sqlite3.Row, state: str, now: str) -> None:
+    """Stop the turn `row`, on its way in `state` (`_effective`'s): one that waits fails, one with a run fails its run.
+    Inside a write."""
+    if state == "waiting":
+        conn.execute("UPDATE chat_message SET state = 'failed', error = ? WHERE id = ?", (STOPPED, row["id"]))
+        conn.execute("UPDATE conversation SET updated_at = ? WHERE id = ?", (now, row["conversation_id"]))
+    else:
+        _fail_run(conn, row["run_id"], STOPPED, now)
 
 
 def _fail_run(conn: sqlite3.Connection, run_id: int, why: str, now: str) -> None:
@@ -764,7 +770,7 @@ def create(conn: sqlite3.Connection, agent_id: int, text: str, tz: ZoneInfo, fil
     """A new chat with your first message, its `files`, the `notes` and `items` you added; with `anchor`, about
     that passage of a note, which the agent must be able to read (`_readable`), a private vault's restricting the
     chat before your words become its memory. With `group_id`, in that group: 404, nothing stored, when it's gone.
-    `edit`: a change in place of the anchor's passage (`_changeable`)."""
+    `edit`: a change in place of the anchor's passage (`_changeable`), stopping any older one of the note's."""
     # The files are copied and hashed before the write, which holds the lock; should it fail, they go (attachments.staging).
     copies = [*notes, *items]
     with attachments.staging(conn, files) as staged, attachments.staging(conn, [c.upload() for c in copies]) as copied, db.write(conn):
@@ -788,18 +794,20 @@ def create(conn: sqlite3.Connection, agent_id: int, text: str, tz: ZoneInfo, fil
 
 def _changeable(conn: sqlite3.Connection, anchor: Anchor, level: int) -> None:
     """A change in place of `anchor`, at `level` (`_readable`'s): refused, nothing stored, for a note above its vault's
-    level (a #private one in a vault below `private`), which the run's ceiling would hide (ADR 0066); and while another
-    change to the note is on its way: one at a time per note."""
+    level (a #private one in a vault below `private`), which the run's ceiling would hide (ADR 0066). One at a time per
+    note, the newest: an older change to it still on its way is stopped, never a reason to refuse (a reload, another tab
+    or a chief of staff replaced since would leave nothing to stop it with)."""
     if level > levels.rank(agents.vault_level_of(agents.vault(conn, anchor.vault_id))):
         raise ApiError(409, "above_vault", f"“{anchor.title}” is #private in a vault below private, so it can't be changed in place:"
                                            " ask an agent about it instead")
     now = _iso(_now())
-    going = conn.execute("SELECT m.state, m.error, r.status AS run_status, r.expires_at AS run_expires, r.summary AS run_summary"
+    going = conn.execute("SELECT m.*, r.status AS run_status, r.expires_at AS run_expires, r.summary AS run_summary"
                          " FROM conversation c JOIN chat_anchor a ON a.conversation_id = c.id JOIN chat_message m ON m.conversation_id = c.id"
                          " LEFT JOIN agent_run r ON r.id = m.run_id WHERE c.edit AND a.vault_id = ? AND a.path = ? AND m.state IN ('waiting', 'starting', 'working')",
-                         (anchor.vault_id, anchor.path))
-    if any(_effective(row, now)[0] in ON_ITS_WAY for row in going):
-        raise ApiError(409, "change_on_its_way", "A change to this note is on its way: wait for it, or stop it, first")
+                         (anchor.vault_id, anchor.path)).fetchall()
+    for row in going:
+        if (state := _effective(row, now)[0]) in ON_ITS_WAY:
+            _halt(conn, row, state, now)
 
 
 def post(conn: sqlite3.Connection, conversation_id: str, text: str, tz: ZoneInfo, agent_id: int | None = None,

@@ -333,8 +333,8 @@ def post_change(request: Request, conn: Conn, tasks: BackgroundTasks, body: Chan
     """A change in place (#87): your chief of staff asked to change the selected passage, in a conversation marked
     `edit` (loam.chat). The conversation as POST /chat/conversations answers it, followed by the same routes. `409
     no_chief_of_staff`, `422 no_passage` for the whole note, `403` for a note that takes no change, `409 above_vault` for a
-    #private note in a vault below `private`, `409 change_on_its_way` while another change to the note is, and the
-    chat's own refusals (`409 note_not_readable` when your chief of staff can't read the note)."""
+    #private note in a vault below `private`, and the chat's own refusals (`409 note_not_readable` when your chief of
+    staff can't read the note). An older change to the note still on its way is stopped: the newest is the one."""
     chief = agents.chief_of_staff(conn)
     if chief is None:
         raise ApiError(409, "no_chief_of_staff", "Pick your chief of staff in Settings → Agents: it makes the change")
@@ -346,6 +346,7 @@ def post_change(request: Request, conn: Conn, tasks: BackgroundTasks, body: Chan
     tz, built = chat._tz(request), chat._built(request)
     row = chat.create(conn, chief["id"], body.text, tz, anchor=anchor, built=built, edit=True)
     wake.later(request, tasks)
+    wake.chat(request)  # an older change it stopped: its page hears so
     return chat._conversation(conn, row["id"], tz, built=built)
 
 
