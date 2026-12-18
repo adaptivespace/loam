@@ -41,8 +41,6 @@ EXCEPTIONS = {
         "cssselect": ("BSD", "BSD-3-Clause: its LICENSE is the three-clause text"),
         "defusedxml": ("PSFL", "PSF-2.0: its LICENSE is the Python Software Foundation License 2"),
         "dkimpy": ("BSD-like", "Zlib: its LICENSE is the zlib licence's text"),
-        "libpass": ("BSD", "BSD-3-Clause (passlib's) plus Beerware, ISC-style and CC-BY (EFF wordlists) parts; a dev "
-                            "dependency, Radicale's, never in the image"),
         "pyspf": ("Python Software Foundation License", "PSF-2.0, as its metadata and classifier say; no licence file"),
         "python-dateutil": ("Dual License", "Apache-2.0 AND BSD-3-Clause: its LICENSE says both apply"),
         "radicale": ("GNU GPL v3", "GPL-3.0-or-later: its COPYING.md is the GPL 3; a dev dependency, the tests' CalDAV server"),
