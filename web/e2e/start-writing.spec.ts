@@ -3,12 +3,13 @@
 // that isn't there offers to make it, into a new folder; both are there after a reload, linked. No agent can read the
 // notes, so nothing offers to ask one; once one may, Ask an agent, ⌘J and the selection's menu are there, and they go
 // again with its grant. Two tabs pressing at once make one base. Setup's "Your notes" offers the same, and is done.
-// While loam has no backup folder, the page says the notes aren't backed up. Nothing names GitHub or Obsidian.
+// While loam has no backup folder, the page says the notes aren't backed up. Switched off, the notes say so, and Activate
+// the notes here switches them on. Nothing names GitHub or Obsidian.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { expect, test } from './fresh';
+import { audit, expect, fits, test } from './fresh';
 import { writeHeaders } from './helpers';
 import { firstRun } from './loam';
 import { authenticator } from './totp';
@@ -216,6 +217,57 @@ test('Setup’s Start writing on notes switched off says so, links to them, and 
   await page.getByRole('link', { name: 'See them in Settings → Sources' }).click();
   await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
   expect(page.url()).toContain(`#/settings/sources/${id}`);
+});
+
+for (const phone of [false, true]) test(`notes switched off say so on the Notes page, and Activate the notes here switches them on${phone ? ' at 360 px' : ''}`, async ({ page, fresh }) => {
+  await firstRun(page, fresh.token);
+  if (phone) await page.setViewportSize({ width: 360, height: 780 });
+  await startWriting(page);
+  await page.keyboard.type('Plans.');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(pane(page).getByRole('status')).toHaveText('Saved');
+  const [{ id }] = (await (await page.request.get('/ui/api/vaults')).json()).vaults;
+  expect((await page.request.patch(`/ui/api/integrations/${id}`, { headers: await writeHeaders(page), data: { enabled: false } })).status()).toBe(200);
+
+  await page.goto('/#/settings/sources'); // switched off there, then back to Notes, which reads its vaults again
+  await page.goto('/#/knowledge');
+  const list = page.getByRole('complementary', { name: 'Notes' });
+  const off = list.getByRole('status').filter({ hasText: 'Your notes in loam are switched off.' });
+  await expect(off).toBeVisible();
+  await expect(list.getByRole('link', { name: /Untitled/ })).toBeVisible(); // yours still listed while off
+  await expect(list.getByRole('button', { name: 'Make it intelligent' })).toHaveCount(0); // it would only say they're off
+  await fits(page);
+  await audit(page);
+  // refused: said, and the focus stays on the button
+  const patch = `**/ui/api/integrations/${id}`;
+  await page.route(patch, (r) => r.request().method() === 'PATCH'
+    ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unavailable', message: 'loam is busy' } }) })
+    : r.fallback());
+  const activate = off.getByRole('button', { name: 'Activate the notes here' });
+  await activate.click();
+  await expect(page.getByText('Couldn’t switch them on: loam is busy')).toBeVisible();
+  await expect(activate).toBeFocused();
+  await page.unroute(patch);
+  await activate.click();
+  await expect(off).toHaveCount(0);
+  await expect(page.getByText('Your notes are switched on')).toBeVisible();
+  await expect(list).toBeFocused(); // the button gone: the list, as ListPane gives it
+  await expect(list.getByRole('link', { name: /Untitled/ })).toBeVisible();
+  expect((await (await page.request.get(`/ui/api/integrations/${id}`)).json()).enabled).toBe(true);
+
+  // Make it intelligent as ever: its setup no longer says the notes are off
+  const setup = await (await page.request.get(`/ui/api/reading/knowledge/setup?base_id=${id}`)).json();
+  expect(JSON.stringify(setup)).not.toContain('notes_off');
+  await list.getByRole('button', { name: 'Make it intelligent' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Make it intelligent' });
+  await expect(dialog.getByRole('heading', { name: /^Agents on this computer/ })).toBeFocused();
+  await expect(dialog).not.toContainText('switched off');
+  await page.keyboard.press('Escape');
+  // and Start writing: the base there is, on, so Setup's Your notes is done
+  const base = await (await page.request.post('/ui/api/vaults/start', { headers: await writeHeaders(page), data: {} })).json();
+  expect([base.id, base.enabled, base.health]).toEqual([id, true, 'ok']);
+  await page.goto('/#/settings/setup');
+  await expect(page.getByRole('list', { name: 'Finish setting up loam' }).getByRole('listitem').filter({ hasText: /^Your notes/ })).toContainText('Done');
 });
 
 test.describe('with a backup folder', () => {
