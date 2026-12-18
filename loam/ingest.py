@@ -264,14 +264,13 @@ def _dealt(settled: Callable[[str], bool], path: str, sha: str, added: dict[tupl
 
 
 def _material(acc: notes.Access, path: str, entry: dict, filed: frozenset[str]) -> bool:
-    """Whether a note can be new material at all: never agents' instructions (AGENTS.md) or one of the vault's index notes,
-    which list the others; and in a base kept in loam only your writing, never a note an agent wrote (`written_by:
-    agent`) nor a meeting loam filed from Granola there (`filed`: meeting_file), so the curator never files its own
-    output or loam's (#93)."""
-    if vault.nfc(PurePosixPath(path).name).casefold() in vault.INSTRUCTIONS or vault.nfc(path).casefold() in {
-            vault.nfc(p).casefold() for p in acc.config.index_paths}:
-        return False
-    return not (acc.config.local and (notes.by_agent(entry["_frontmatter"]) or path in filed))
+    """Whether a note can be new material: in a base kept in loam only your writing, never agents' instructions
+    (AGENTS.md), one of its index notes (they list the others), a note an agent wrote (`written_by: agent`) or a meeting
+    loam filed from Granola there (`filed`: meeting_file), so the curator never files its own output or loam's (#93)."""
+    if not acc.config.local:  # a git vault keeps its rules (#92)
+        return True
+    return not (vault.nfc(PurePosixPath(path).name).casefold() in vault.INSTRUCTIONS or vault.nfc(path).casefold() in {
+        vault.nfc(p).casefold() for p in acc.config.index_paths} or notes.by_agent(entry["_frontmatter"]) or path in filed)
 
 
 # The ledger's run for the notes a base had when it was made intelligent (#93): no run has it (ids start at 1; the e2e
@@ -283,8 +282,9 @@ BEFORE_REASON = "There before the curator started on these notes: left where it 
 
 def dealt_before(conn: sqlite3.Connection, job_id: int, agent_id: int, vault_id: int) -> int:
     """Every note in the vault now, by its version now (its blob), in the job's ledger as dealt with (`BEFORE`), inside the
-    caller's write: so the job files only what's written or changed after, wherever a note is later moved to (a move is a
-    new path, and a new date, so `since` couldn't say it). How many."""
+    caller's write: so the job files only what's written or changed after. `pending` takes these rows by blob, whatever
+    the path, so a note moved or renamed later stays dealt with (a move is a new path, and a new date, so neither the
+    ledger's path nor `since` could say it). How many."""
     acc = notes.access_for(conn, agents.OWNER_ID, vault_id)
     at = goals.now_iso()
     rows = [(job_id, BEFORE, agent_id, vault_id, path, entry["etag"], "skipped", BEFORE_REASON, at) for path, entry in notes.index(conn, acc).items()]
@@ -299,7 +299,9 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
     (`Held`, `CLEARANCE`). Raises no run: a source raises it once it's served (`inputs`), so a held one never does. A
     vault the agent has no grant on is `404`, as before. Only what `_material` says is a source; agents' additions to one
     dealt with leave it so (`_dealt`)."""
-    done = {(r["vault_id"], r["path"], r["sha"]) for r in conn.execute("SELECT vault_id, path, sha FROM ingest WHERE job_id = ?", (job["id"],))}
+    rows = conn.execute("SELECT vault_id, path, sha, run_id FROM ingest WHERE job_id = ?", (job["id"],)).fetchall()
+    done = {(r["vault_id"], r["path"], r["sha"]) for r in rows}
+    before = {(r["vault_id"], r["sha"]) for r in rows if r["run_id"] == BEFORE}  # a note from before, by its blob: moved or renamed too
     found: dict[tuple[int, str], tuple] = {}
     above: dict[Held, int] = {}
     by_vault = _by_vault(job)
@@ -319,7 +321,7 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
         filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (vault_id,))) if acc.config.local else frozenset()
         for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and _material(acc, path, entry, filed) and not _dealt(lambda sha: (vault_id, path, sha) in done, path, entry["etag"], added) \
+            if source and _material(acc, path, entry, filed) and not _dealt(lambda sha: (vault_id, path, sha) in done or (vault_id, sha) in before, path, entry["etag"], added) \
                     and (entry["updated"] or "")[:10] >= (job["since"] or ""):
                 if dormant is None:
                     found[(vault_id, path)] = (acc, source, entry)

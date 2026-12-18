@@ -142,12 +142,17 @@ def test_your_notes_from_before_are_dealt_with_unchanged_and_only_what_you_write
     conn.execute("INSERT INTO meeting_file (item_id, vault_id, path, content_hash, region_sha, state, at) VALUES (?, ?, ?, 'x', 'x', 'written', 'x')",
                  (item, ready, "Meetings/Standup.md"))
     conn.commit()
+    write(owner, ready, "Top level.md", "A note at the top of the base.\n")  # `**` takes these too
     found, _ = ingest.pending(conn, curator, job)
-    assert [e["path"] for _, _, e in found] == ["Ideas/Compost.md"]
+    assert sorted(e["path"] for _, _, e in found) == ["Ideas/Compost.md", "Top level.md"]
+    # a note from before, renamed: still dealt with, by its blob
+    moved = owner.patch(f"{UI}/vaults/{ready}/notes/{MINE}", json={"rename": "Archive/Garden.md"})
+    assert moved.status_code == 200, moved.text
+    assert "Archive/Garden.md" not in [e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]]
     # edited, a note from before is a source again: dealt with by its version, not its date
-    r = put(owner, ready, MINE, "Met a friend about the garden plan.\nAnd the shed.\n", etag)
+    r = put(owner, ready, "Archive/Garden.md", "Met a friend about the garden plan.\nAnd the shed.\n", moved.json()["etag"])
     assert r.status_code == 200, r.text
-    assert sorted(e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]) == [MINE, "Ideas/Compost.md"]
+    assert sorted(e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]) == ["Archive/Garden.md", "Ideas/Compost.md", "Top level.md"]
     # the changelog doesn't show the setup's ledger rows
     log = owner.get(f"{UI}/ingest/changelog").json()
     assert not [e for e in log["entries"] if e["kind"] == "source"]
@@ -262,3 +267,22 @@ def test_loam_keeps_the_index_of_the_wiki(owner, conn, ready):
     assert got.status_code == 200, got.text
     index = got.json()["body"]
     assert "[[Compost]]" in index and "Turning scraps into soil" in index
+    job, curator = ingest._reader_job(conn, there=False), conn.execute("SELECT * FROM agent WHERE name = 'Curator'").fetchone()
+    assert [e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]] == []  # neither the index, AGENTS.md nor its note
+
+
+@pytest.mark.parametrize("settings", [frozenset({"opencode"})], indirect=True)
+def test_on_an_openrouter_key_the_curator_runs_where_the_assistant_does(owner, app, conn, orchestrator, monkeypatch):
+    """Not Claude Code's defaults: the new curator takes the assistant's runtime, provider and model."""
+    from fake_openrouter import KEY, OpenRouter
+    from loam import secrets
+
+    monkeypatch.setenv(secrets.OPENROUTER_KEY, KEY)
+    app.state.integrations.transport = OpenRouter().transport
+    done = press(owner, start(owner))
+    assert done.status_code == 200, done.text
+    names = {a["name"]: a for a in owner.get(f"{UI}/agents").json()["agents"]}
+    picked = ("opencode", "openrouter", names[agent_setup.ASSISTANT]["model"])
+    assert (names[agent_setup.ASSISTANT]["runtime"], names[agent_setup.ASSISTANT]["provider"]) == picked[:2] and picked[2]
+    assert (names["Curator"]["runtime"], names["Curator"]["provider"], names["Curator"]["model"]) == picked
+    assert names["Curator"]["max_cost_usd"] == 0  # uncapped, as the Reader's setup makes a curator: the summary says so
