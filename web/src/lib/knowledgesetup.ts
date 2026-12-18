@@ -3,6 +3,7 @@
 // server widens them, and what each answer says in words. Nothing here decides anything: the server judges the setup
 // again, all or nothing, and this mirrors it so each step can say first what it will do.
 import { aboveClearance, SOURCE_LEVELS, type Agent, type Runtime, type SourceLevel, type VaultGrant, type VaultTarget } from './agents';
+import { ago, exact } from './format';
 import type { Day } from './store.svelte';
 
 export type Item = { item: string; text: string; fixable: boolean; vault_id?: number; level?: SourceLevel };
@@ -146,4 +147,46 @@ export function changes(before: Status, now: Status): string[] {
   out.push(...now.missing.filter((i) => !was.has(i.text)).map((i) => i.text));
   out.push(...before.missing.filter((i) => !is.has(i.text)).map((i) => `Done meanwhile: ${i.text}`));
   return out.length ? out : ['Your knowledge setup changed in Settings meanwhile.'];
+}
+
+// --- Make it intelligent (#93): the notes base kept in loam, set up in one press (MakeIntelligent.svelte) ---------------
+
+export type Runs = { last_at: string | null; next_at: string | null };
+export type Base = { id: number; name: string; folder: string; index: string; agents_md: boolean };
+/** GET /reading/knowledge/setup?base_id=: the setup's status with the base's own. */
+export type Intelligent = Status & { base: Base; reading_to: { id: number; name: string } | null; runs: Runs | null };
+
+/** What only you can change, elsewhere, before the button can do anything: agents and what they run on are the flow's own
+ *  steps before it, so they aren't among them. */
+export const stoppers = (s: Status): Item[] => blockers(s).filter((i) => i.item !== 'runner' && i.item !== 'provider');
+
+export type Choices = {
+  chief: { id: number } | null; // your chief of staff, null with none
+  reads: boolean; // it reads the base already
+  soul: string; // a new curator's instructions
+  when: { filing: string; lintDay: Day; lint: string };
+  clearance: SourceLevel; // the curator's, as chosen under Change
+  start: SourceLevel; // its own: a new one's, or the one it has
+  move: boolean; // your articles filed in the base, where they go elsewhere now
+};
+
+/** The one body Make it intelligent sends: the base; your assistant made (no chief of staff) or let read it (named, so
+ *  nothing changes unsaid); the job's curator named, or a new one, Curator, with loam's skill; the times; a clearance
+ *  only when you raised it (the code is asked then); and the move of your articles, when you ticked it. */
+export function intelligentBody(s: Intelligent, c: Choices) {
+  return {
+    base_id: s.base.id,
+    ...(c.reads ? {} : { assistant: { vault_id: s.base.id, agent_id: c.chief?.id ?? null } }),
+    ...(s.agent ? { agent_id: s.agent.id } : { agent: { name: 'Curator', description: 'Files your new notes and reading into your knowledge base', soul_md: c.soul }, skills: ['curate-knowledge'] }),
+    filing_at: c.when.filing, lint_day: c.when.lintDay, lint_at: c.when.lint,
+    ...(c.clearance !== c.start ? { clearance: c.clearance } : {}),
+    ...(c.move ? { move_reading: true } : {}),
+  };
+}
+
+/** The Notes page's line once the base is intelligent: when the curator last ran and when it runs next. */
+export function runsLine(name: string, runs: Runs | null, now = Date.now()): string {
+  const next = runs?.next_at ? exact(runs.next_at, undefined, now) : null;
+  if (!runs?.last_at) return `${name} files your new notes. ${next ? `Its first run is ${next}.` : 'It has no run planned.'}`;
+  return `${name} files your new notes. It last ran ${ago(runs.last_at, now)}${next ? `; next ${next}` : ''}.`;
 }

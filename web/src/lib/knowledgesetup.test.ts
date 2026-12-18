@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Agent } from './agents';
 import { blockers, bodyOf, changes, clockIn, linterOf, madeAfter, needed, patternsOf, scheduled, stepsFor, tasksMade, widened,
-  leavable, raiseTo, waiting, type Draft, type Item, type Read, type Status } from './knowledgesetup';
+  leavable, raiseTo, waiting, type Draft, type Item, type Read, type Status,
+  intelligentBody, runsLine, type Intelligent } from './knowledgesetup';
 
 const item = (key: string, fixable = true): Item => ({ item: key, text: `${key} is missing.`, fixable });
 const status = (more: Partial<Status> = {}): Status => ({ agents_exist: true, complete: false, available: false, missing: [], job: null, agent: null, vault: null, lint_job: null, ...more });
@@ -148,5 +149,33 @@ describe('the body Set it up sends', () => {
   it('picks a chief of staff only when that step asked', () => {
     expect(bodyOf(status(), ['chief', 'check'], draft, 'doc', '')).toMatchObject({ chief_of_staff_id: 5 });
     expect(bodyOf(status(), ['check'], draft, 'doc', '')).not.toHaveProperty('chief_of_staff_id');
+  });
+});
+
+describe('Make it intelligent (#93)', () => {
+  const st = (agent: { id: number; name: string } | null) => ({ agents_exist: true, complete: false, available: false, missing: [], job: null, agent,
+    vault: null, lint_job: null, base: { id: 4, name: 'Notes', folder: 'knowledge/', index: 'knowledge/index.md', agents_md: false },
+    reading_to: null, runs: null }) as Intelligent;
+  const when = { filing: '21:00', lintDay: 'sun' as const, lint: '20:00' };
+
+  it('makes the assistant and a new curator, with no clearance and no move unless chosen', () => {
+    expect(intelligentBody(st(null), { chief: null, reads: false, soul: 'S', when, clearance: 'restricted', start: 'restricted', move: false })).toEqual({
+      base_id: 4, assistant: { vault_id: 4, agent_id: null },
+      agent: { name: 'Curator', description: 'Files your new notes and reading into your knowledge base', soul_md: 'S' }, skills: ['curate-knowledge'],
+      filing_at: '21:00', lint_day: 'sun', lint_at: '20:00' });
+  });
+
+  it('names your chief of staff and the curator you have, and leaves a chief that reads alone', () => {
+    const named = intelligentBody(st({ id: 7, name: 'Filer' }), { chief: { id: 3 }, reads: false, soul: '', when, clearance: 'private', start: 'restricted', move: true });
+    expect(named).toMatchObject({ assistant: { vault_id: 4, agent_id: 3 }, agent_id: 7, clearance: 'private', move_reading: true });
+    expect('agent' in named || 'skills' in named).toBe(false);
+    expect('assistant' in intelligentBody(st(null), { chief: { id: 3 }, reads: true, soul: '', when, clearance: 'restricted', start: 'restricted', move: false })).toBe(false);
+  });
+
+  it('says when the curator last ran and runs next', () => {
+    const now = Date.parse('2026-12-18T12:00:00Z');
+    expect(runsLine('Curator', { last_at: null, next_at: null }, now)).toBe('Curator files your new notes. It has no run planned.');
+    expect(runsLine('Curator', { last_at: null, next_at: '2026-12-18T20:00:00Z' }, now)).toMatch(/^Curator files your new notes\. Its first run is .+, \d\d:00\.$/);
+    expect(runsLine('Curator', { last_at: '2026-12-18T11:00:00Z', next_at: '2026-12-18T20:00:00Z' }, now)).toMatch(/It last ran 1h ago; next .+\.$/);
   });
 });

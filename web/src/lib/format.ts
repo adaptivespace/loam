@@ -161,7 +161,7 @@ export function ago(isoTimestamp: string, now = Date.now(), tz = loamZone): stri
 export const nextRun = (isoTimestamp: string, now = Date.now()) => (Date.parse(isoTimestamp) - now >= 60_000 ? `next ${ago(isoTimestamp, now)}` : 'due now');
 
 /** A moment never relative: its day and loam's clock, "Tue 24 Nov, 09:12", for a tooltip beside a relative one. */
-export const exact = (isoTimestamp: string, tz: string, now = Date.now()) =>
+export const exact = (isoTimestamp: string, tz = loamZone, now = Date.now()) =>
   `${dayLabel(dateIn(isoTimestamp, tz), loamToday(now, tz))}, ${timeIn(isoTimestamp, tz)}`;
 
 /** A moment with its time: relative within a day, else its day in `tz` and the clock, "Tue 24 Nov, 09:12". */

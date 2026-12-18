@@ -132,13 +132,15 @@ export const agentsCommand = (runtimes: string[] | null) => `bash install.sh --a
 /** What a new assistant would run on (GET /agent-setup/assistant): `kind` its provider's card, `model` "" Claude Code's own. */
 export type Plan = { kind: string; model: string; max_cost_usd: number };
 /** Where a new assistant runs, its model and what caps its spending, in words: on OpenCode loam can't stop a run at a
- *  cost, so on OpenRouter only the key's own credit limit does, if it has one. */
-export function runsOn(p: Plan) {
+ *  cost, so on OpenRouter only the key's own credit limit does, if it has one. `who`: the sentence's subject; with no
+ *  cap (`max_cost_usd` 0, a new curator's), it says so. */
+export function runsOn(p: Plan, who = 'It') {
   const cap = `$${p.max_cost_usd}`;
-  if (p.kind === 'openrouter') return `It runs on your OpenRouter key, with the model ${p.model}: the newest there that can use loam’s tools. loam can’t stop its runs at a cost there: only a credit limit you set on the key at openrouter.ai caps what it spends.`;
-  if (p.kind === 'chatgpt') return `It runs on your ChatGPT plan, with the model ${p.model}.`;
-  if (p.kind === 'anthropic') return `It runs on your Anthropic API key, with Claude Code’s own model, and stops a run once it costs ${cap}.`;
-  return `It runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses ${cap} of your plan.`;
+  const none = ', with no cap on what a run costs: set one on its page in Settings → Agents';
+  if (p.kind === 'openrouter') return `${who} runs on your OpenRouter key, with the model ${p.model}: the newest there that can use loam’s tools. loam can’t stop its runs at a cost there: only a credit limit you set on the key at openrouter.ai caps what it spends.`;
+  if (p.kind === 'chatgpt') return `${who} runs on your ChatGPT plan, with the model ${p.model}.`;
+  if (p.kind === 'anthropic') return `${who} runs on your Anthropic API key, with Claude Code’s own model${p.max_cost_usd ? `, and stops a run once it costs ${cap}` : none}.`;
+  return `${who} runs on your Claude plan, with Claude Code’s own model${p.max_cost_usd ? `, and stops a run once it uses ${cap} of your plan` : none}.`;
 }
 
 /** "14:32" left of a countdown, from milliseconds; never below 0:00. */

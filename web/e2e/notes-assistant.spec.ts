@@ -1,9 +1,9 @@
 // Make it intelligent (#91): from no agents to asking about a note, one step at a time, on the Notes page. The list is
-// agents on this computer, what they run on, your assistant; only the first missing step is open, the done ones ticked,
-// and it goes on where it was after a reload. Agents arrive without a reload (the orchestrator answering, as
-// install.sh --agents leaves it); ChatGPT is connected in the list, on Providers' own cards, and the assistant loam makes
-// runs on it, never on Claude Code. With a chief of staff already, no agent is made: it's asked to read the notes, saying
-// what changes. Notes keep working throughout. On a desktop by keyboard, and on a 360px phone by touch, each on a fresh
+// agents on this computer, what they run on, your knowledge base (#93, make-intelligent.spec.ts); only the first missing
+// step is open, the done ones ticked, and it goes on where it was after a reload. Agents arrive without a reload (the
+// orchestrator answering, as install.sh --agents leaves it); ChatGPT is connected in the list, on Providers' own cards,
+// and the assistant loam makes with Only the assistant runs on it, never on Claude Code. With a chief of staff already,
+// no agent is made: it's asked to read the notes, saying what changes. Notes keep working throughout. On a desktop by keyboard, and on a 360px phone by touch, each on a fresh
 // server (fresh.ts). Nothing runs an agent.
 import type { Page } from '@playwright/test';
 import { audit, expect, fits, test } from './fresh';
@@ -65,7 +65,7 @@ test.describe('desktop', () => {
     await expect(list(page).locator('code').filter({ hasText: /^bash install\.sh --agents claude-code,opencode$/ })).toBeVisible();
     await expect(list(page).getByRole('button', { name: 'Copy the command that adds agents' })).toBeVisible();
     await expect(list(page).getByRole('region', { name: /^ChatGPT/ })).toHaveCount(0);
-    await expect(list(page).getByRole('button', { name: /Make my assistant/ })).toHaveCount(0);
+    await expect(list(page).getByRole('button', { name: /Only the assistant/ })).toHaveCount(0);
     await expect(list(page)).not.toContainText(/GitHub|Obsidian/);
     await audit(page);
 
@@ -101,17 +101,16 @@ test.describe('desktop', () => {
     await page.keyboard.press('Tab');
     await expect(signIn.getByRole('button', { name: 'Done' })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(heading(page, 'Your assistant')).toBeFocused();
+    await expect(heading(page, 'Your knowledge base')).toBeFocused();
     await expect(step(page, 'What your agents run on')).toContainText('✓');
-    await expect(step(page, 'Your assistant')).toContainText('loam makes your assistant, called Assistant. It may:');
-    await expect(step(page, 'Your assistant')).toContainText('Nothing else: not your mail, calendar, contacts or reading.');
+    await expect(step(page, 'Your knowledge base')).toContainText('your assistant, called Assistant: it answers when you ask about your notes');
     // what it runs on, its model named, before the press
-    await expect(step(page, 'Your assistant')).toContainText(/It runs on your ChatGPT plan, with the model \S+\./);
-    const said = (await step(page, 'Your assistant').textContent())!.match(/with the model (\S+)\./)![1];
+    await expect(step(page, 'Your knowledge base')).toContainText(/Your assistant runs on your ChatGPT plan, with the model \S+\./);
+    const said = (await step(page, 'Your knowledge base').textContent())!.match(/with the model (\S+)\./)![1];
     await audit(page);
 
-    // One press makes it: on ChatGPT (OpenCode), never Claude Code; picked; reading the notes alone
-    await list(page).getByRole('button', { name: 'Make my assistant' }).focus();
+    // Only the assistant makes it alone: on ChatGPT (OpenCode), never Claude Code; picked; reading the notes alone
+    await list(page).getByRole('button', { name: 'Only the assistant' }).focus();
     await page.keyboard.press('Enter');
     await expect(list(page).getByRole('status').filter({ hasText: 'loam made Assistant, your assistant.' })).toBeFocused();
     await expect(list(page)).toContainText('Select text in a note and press ⌘J');
@@ -122,7 +121,7 @@ test.describe('desktop', () => {
     expect(now.agents[0].vault_grants.map((g) => g.level)).toEqual(['read']);
     await list(page).getByRole('button', { name: 'Done' }).press('Enter');
     await expect(list(page)).toHaveCount(0);
-    await expect(open(page)).toHaveCount(0); // done: no longer offered
+    await expect(open(page)).toBeVisible(); // the rest of the knowledge base is still offered
 
     // Asking is there at once: the note's Ask an agent, with no reload
     await page.locator('.list').getByRole('link', { name: /Untitled/ }).click();
@@ -159,19 +158,19 @@ test.describe('phone', () => {
     // Agents here and Claude's token there: the first two ticked, your chief of staff asked to read the notes
     await orchestratorAnswers(page);
     await open(page).tap();
-    await expect(heading(page, 'Your assistant')).toBeFocused();
+    await expect(heading(page, 'Your knowledge base')).toBeFocused();
     for (const done of ['Agents on this computer', 'What your agents run on']) await expect(step(page, done)).toContainText('✓');
-    await expect(step(page, 'Your assistant')).toContainText('Chief is your chief of staff: the agent that answers you. It can’t read your notes yet.');
-    await expect(step(page, 'Your assistant')).toContainText('Nothing else about Chief changes.');
-    await expect(list(page).getByRole('button', { name: 'Make my assistant' })).toHaveCount(0);
+    await expect(step(page, 'Your knowledge base')).toContainText('Chief, your chief of staff, may read every note in');
+    await expect(step(page, 'Your knowledge base')).toContainText('Nothing else about Chief changes');
+    await expect(step(page, 'Your knowledge base')).not.toContainText('your assistant, called Assistant');
     await fits(page);
     await audit(page);
-    await list(page).getByRole('button', { name: 'Let Chief read your notes' }).tap();
+    await list(page).getByRole('button', { name: 'Only the assistant' }).tap();
     await expect(list(page).getByRole('status').filter({ hasText: 'Chief reads your notes now.' })).toBeVisible();
     const now = await agents(page);
     expect(now.agents.map((a) => a.name)).toEqual(['Chief']); // no new agent
     expect(now.agents[0].vault_grants.map((g) => g.level)).toEqual(['read']);
     await list(page).getByRole('button', { name: 'Done' }).tap();
-    await expect(open(page)).toHaveCount(0);
+    await expect(open(page)).toBeVisible();
   });
 });

@@ -198,32 +198,40 @@ def get_assistant(conn: Conn, request: Request) -> dict:
     return _definition(conn, request) | {"max_cost_usd": ASSISTANT_COST}
 
 
+def assistant(conn: sqlite3.Connection, body: AssistantIn, made: dict | None) -> tuple[sqlite3.Row, bool]:
+    """Your assistant, inside the caller's write (this route's, or Make it intelligent's: loam.knowledge_setup): your chief
+    of staff as it reads the notes, and whether it was made now. `made`: `_definition`'s, asked before the write (the
+    network), or None when the page named your chief of staff."""
+    found = _base(conn, body.vault_id)  # switched off meanwhile: refused all the same
+    chief = agents.chief_of_staff(conn)
+    if chief is not None and agents.vault_level(conn, chief["id"], body.vault_id) and body.agent_id in (None, chief["id"]):
+        return chief, False  # it reads them already: pressed twice, or in another tab
+    if (chief["id"] if chief else None) != body.agent_id or (chief is None and made is None):
+        raise _changed(chief)
+    if chief is not None:  # no grant on them, or one above its clearance, which _clear says
+        _clear(found, chief)
+        grants = [g for g in agents.vault_grants(chief) if g["vault_id"] != body.vault_id] + [{"vault_id": body.vault_id, "level": "read"}]
+        return agents.update(conn, chief["id"], {"vault_grants_json": json.dumps(grants)}), False
+    _clear(found, None)
+    if conn.execute("SELECT 1 FROM agent WHERE name = ? AND deleted_at IS NULL", (ASSISTANT,)).fetchone():
+        raise ApiError(409, "name_taken", f"You have an agent called {ASSISTANT} already, who isn't your chief of staff: pick it as"
+                                          f" your chief of staff in Settings → Agents, or rename it, then try again")
+    fields = agents.AgentCreate(name=ASSISTANT, description="Answers about your notes, and tells you what needs you",
+                                soul_md=SOUL.read_text(encoding="utf-8"), vault_grants=[{"vault_id": body.vault_id, "level": "read"}],
+                                max_cost_usd=ASSISTANT_COST, **{k: v for k, v in made.items() if k != "kind"}).model_dump(exclude={"code"})
+    chief = agents.create(conn, agents._fields(fields))
+    agents.put_chief_of_staff(conn, agents.ChiefOfStaff(agent_id=chief["id"]))
+    return chief, True
+
+
 @owner_router.post("/agent-setup/assistant")
 def post_assistant(conn: Conn, request: Request, body: AssistantIn, response: Response) -> dict:
     """Your assistant (the module's docstring): made, picked and given Read on the notes in one write (`201`); or your
     chief of staff given Read on them, when the body names it (`200`); or nothing changed, when it reads them (`200`)."""
-    found = _base(conn, body.vault_id)
+    _base(conn, body.vault_id)
     made = _definition(conn, request) if body.agent_id is None and agents.chief_of_staff(conn) is None else None  # before the write lock
     with db.write(conn):
-        found = _base(conn, body.vault_id)  # switched off meanwhile: refused all the same
-        chief = agents.chief_of_staff(conn)
-        if chief is not None and agents.vault_level(conn, chief["id"], body.vault_id) and body.agent_id in (None, chief["id"]):
-            return {"agent": agents.to_json(chief), "made": False}  # it reads them already: pressed twice, or in another tab
-        if (chief["id"] if chief else None) != body.agent_id or (chief is None and made is None):
-            raise _changed(chief)
-        if chief is not None:  # no grant on them, or one above its clearance, which _clear says
-            _clear(found, chief)
-            grants = [g for g in agents.vault_grants(chief) if g["vault_id"] != body.vault_id] + [{"vault_id": body.vault_id, "level": "read"}]
-            chief = agents.update(conn, chief["id"], {"vault_grants_json": json.dumps(grants)})
-            return {"agent": agents.to_json(chief), "made": False}
-        _clear(found, None)
-        if conn.execute("SELECT 1 FROM agent WHERE name = ? AND deleted_at IS NULL", (ASSISTANT,)).fetchone():
-            raise ApiError(409, "name_taken", f"You have an agent called {ASSISTANT} already, who isn't your chief of staff: pick it as"
-                                              f" your chief of staff in Settings → Agents, or rename it, then try again")
-        fields = agents.AgentCreate(name=ASSISTANT, description="Answers about your notes, and tells you what needs you",
-                                    soul_md=SOUL.read_text(encoding="utf-8"), vault_grants=[{"vault_id": body.vault_id, "level": "read"}],
-                                    max_cost_usd=ASSISTANT_COST, **{k: v for k, v in made.items() if k != "kind"}).model_dump(exclude={"code"})
-        chief = agents.create(conn, agents._fields(fields))
-        agents.put_chief_of_staff(conn, agents.ChiefOfStaff(agent_id=chief["id"]))
-    response.status_code = 201
-    return {"agent": agents.to_json(chief), "made": True}
+        chief, new = assistant(conn, body, made)
+    if new:
+        response.status_code = 201
+    return {"agent": agents.to_json(chief), "made": new}
