@@ -489,7 +489,7 @@ def test_too_little_room_on_the_disk_refuses_the_import_before_the_branch_moves(
     upload = zipped({"New.md": "x" * 1000})
     plan = preview(owner, base, upload).json()["plan"]
     was_head, was = head(folder), files(folder)
-    monkeypatch.setattr(vault, "ROOM", shutil.disk_usage(folder).free)  # the room it keeps free is all there is: not the file's too
+    monkeypatch.setattr(vault, "ROOM", shutil.disk_usage(folder).free + 2**30)  # more room kept free than the disk has, however other tests change it
     r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
     assert r.status_code == 422 and "room" in r.json()["error"]["message"], r.text
     untouched(folder, was_head, was)

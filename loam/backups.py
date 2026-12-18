@@ -18,6 +18,9 @@ itself on a schedule (ADR 0005's amendment), with the same `backup` for the data
 - **Kept:** the newest `keep` (14 by default) of its own copies, by `NAME` alone, after a copy is in place. Nothing else
   in the folder is ever deleted: scripts/backup.sh's `loam-<date>.db`, update.sh's `…-before-<version>.db`, anything of
   yours, and attachments (copies of deleted ones stay, as scripts/backup.sh's do).
+- **Then** the notes kept in loam are tidied (loam.notes_backup.tidy), once the copy with them in it is made; an attachment
+  missing doesn't hold that up, as it would night after night. Without a folder there's no backup, and they're tidied at
+  `at` all the same (`night`), or loose objects would pile up for good (loam.integrations.scheduler).
 - **The outcome** is one row (`backup`, migration 127): when the last one ran, the copy it made, and what went wrong in
   plain words. Settings → Backups shows it, and Setup's Backups item is done while the last one worked.
 
@@ -139,6 +142,11 @@ def _row(conn: sqlite3.Connection) -> sqlite3.Row:
     return conn.execute("SELECT at, keep, ran_at, file, error FROM backup WHERE id = 1").fetchone()
 
 
+def night(conn: sqlite3.Connection, settings: Settings, now: datetime) -> datetime:
+    """The latest `at` at or before `now`: the night's backup's time."""
+    return store.last_daily(now, settings.timezone, _row(conn)["at"])
+
+
 def due(conn: sqlite3.Connection, settings: Settings, now: datetime) -> bool:
     if folder(settings) is None:
         return False
@@ -146,7 +154,7 @@ def due(conn: sqlite3.Connection, settings: Settings, now: datetime) -> bool:
     if row["ran_at"] is None:
         return True
     ran = datetime.fromisoformat(row["ran_at"])
-    return ran < store.last_daily(now, settings.timezone, row["at"]) or (row["file"] is None and now - ran >= RETRY)
+    return ran < night(conn, settings, now) or (row["file"] is None and now - ran >= RETRY)
 
 
 def _named(ids: list[str]) -> str:
@@ -224,11 +232,12 @@ def prune(into: Path, keep: int, made: str) -> list[str]:
     return gone
 
 
-def run(conn: sqlite3.Connection, settings: Settings, now: datetime) -> None:
-    """One scheduled backup into the folder, and its outcome kept. Never raises: what went wrong is kept, in plain words."""
+def run(conn: sqlite3.Connection, settings: Settings, now: datetime) -> bool:
+    """One scheduled backup into the folder, and its outcome kept. Never raises: what went wrong is kept, in plain words.
+    Returns whether the copy of the database, and so of the notes kept in loam, is in place."""
     into = folder(settings)
     if into is None:
-        return
+        return False
     keep = _row(conn)["keep"]
     name = f"loam-{now.astimezone(UTC):%Y-%m-%d-%H%M%S}Z-scheduled.db"
     file = error = None
@@ -260,6 +269,7 @@ def run(conn: sqlite3.Connection, settings: Settings, now: datetime) -> None:
         conn.execute("UPDATE backup SET ran_at = ?, file = ?, error = ? WHERE id = 1", (_iso(now), file, error))
     if error:
         log.warning("backup: %s", error)
+    return file is not None
 
 
 def state(conn: sqlite3.Connection, settings: Settings) -> str | None:
