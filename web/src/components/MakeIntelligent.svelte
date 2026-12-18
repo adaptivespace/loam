@@ -5,13 +5,13 @@
   // kept, so closing it anywhere and opening it again, after a reload too, goes on at the first step missing; the done ones
   // are ticked, and only the first missing one is open.
   // 1. Agents on this computer (GET /agent-setup `here`): loam can't start containers (ADR 0004), so it shows the one
-  //    command, install.sh --agents, with Copy, and asks again every few seconds while it's open, until they're here. A
+  //    command, install.sh --agents (which also starts them when they're installed but stopped: `runtimes` set), with Copy, and asks again every few seconds while it's open, until they're here. A
   //    request that fails meanwhile (loam restarts as the command finishes) is asked again, unsaid.
   // 2. What they run on: Settings → Agents → Providers' own cards (Providers.svelte, ADR 0071), as Setup's Agents step
   //    shows them; done once one works with a runtime the runner has (lib/providers `works`), and its flow's dialog is
   //    closed, so its last screen is seen.
   // 3. Your assistant (POST /agent-setup/assistant): with no chief of staff, loam makes one, Assistant, saying what it
-  //    may do; with one, it offers to let it read your notes, saying what changes. Done once it reads them (GET /vaults
+  //    may do, and what it runs on, its model and its spending cap (GET /agent-setup/assistant); with one, it offers to let it read your notes, saying what changes. Done once it reads them (GET /vaults
   //    `chief_reads`). Then ⌘J on a selection asks it.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
@@ -38,6 +38,8 @@ import type { Vault } from '../lib/knowledge';
   let error = $state('');
   let busy = $state(false);
   let made = $state<string | null>(null); // what Make my assistant made or changed, said once it's done
+  // What a new assistant would run on (GET /agent-setup/assistant), said before you press; null: not known (yet)
+  let plan = $state<{ kind: string; model: string; max_cost_usd: number } | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
@@ -92,6 +94,17 @@ import type { Vault } from '../lib/knowledge';
       api.get<{ vaults: Vault[] }>('/vaults')]);
     chief = a.agents.find((x) => x.id === a.chief_of_staff_id) ?? null;
     reads = !!v.vaults.find((x) => x.id === vault.id)?.chief_reads;
+    // It asks the provider for its models: not waited for, and the button works without it (the press says any refusal)
+    if (chief === null) api.get<NonNullable<typeof plan>>('/agent-setup/assistant').then((p) => (plan = p), () => (plan = null));
+  }
+
+  /** Where a new assistant runs, its model and what caps its spending, in words. */
+  function runsOn(p: NonNullable<typeof plan>) {
+    const cap = `$${p.max_cost_usd}`;
+    if (p.kind === 'openrouter') return `It runs on your OpenRouter key, with the model ${p.model}: the newest there that can use loam’s tools. Your key’s credit limit is what caps its spending.`;
+    if (p.kind === 'chatgpt') return `It runs on your ChatGPT plan, with the model ${p.model}.`;
+    if (p.kind === 'anthropic') return `It runs on your Anthropic API key, with Claude Code’s own model, and stops a run once it costs ${cap}.`;
+    return `It runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses ${cap} of your plan.`;
   }
 
   // The open step's heading takes the focus as it opens (the last line once all are done), so the keyboard and a screen
@@ -168,7 +181,11 @@ import type { Vault } from '../lib/knowledge';
           <span class="mark" aria-hidden="true">{loaded && done[i] ? '✓' : i + 1}</span>{title}{#if loaded && done[i]}<span class="sr-only"> (done)</span>{/if}
         </h3>
         {#if i === current && i === 0}
-          <p>Agents run on the computer loam runs on, and loam was installed without them. To add them, run this there, in the folder where you downloaded <code>install.sh</code>:</p>
+          {#if runtimes?.length}
+            <p>Agents run on the computer loam runs on. They’re installed there, but not running. To start them, run this there, in the folder where you downloaded <code>install.sh</code>:</p>
+          {:else}
+            <p>Agents run on the computer loam runs on, and loam was installed without them. To add them, run this there, in the folder where you downloaded <code>install.sh</code>:</p>
+          {/if}
           <div class="cmd"><code>{agentsCommand(runtimes)}</code><button type="button" class="btn" aria-label="Copy the command that adds agents" onclick={() => copy(agentsCommand(runtimes))}>Copy</button></div>
           <p class="hint">It takes a few minutes. If it asks which subscription your agents use, you can answer <code>none</code> and choose in the next step. Installed loam in another folder? Add <code>--dir FOLDER</code>.</p>
           <p class="hint" role="status">This list moves on by itself once it’s done.</p>
@@ -182,7 +199,8 @@ import type { Vault } from '../lib/knowledge';
             <li>change a passage when you ask it to: you see the change in the note, and keep it or undo it;</li>
             <li>read the tasks you and your other agents give it, and tell you what needs you.</li>
           </ul>
-          <p class="hint">Nothing else: not your mail, calendar, contacts or reading. Change what it may do in Settings → Agents.</p>
+          {#if plan}<p>{runsOn(plan)}</p>{/if}
+          <p class="hint">Nothing else: not your mail, calendar, contacts or reading. Change what it may do, or its model, in Settings → Agents.</p>
           <div class="row end"><button type="button" class="btn primary" disabled={busy} onclick={assistant}>{busy ? 'Making it…' : 'Make my assistant'}</button></div>
         {:else if i === current && i === 2 && chief}
           <p>{chief.name} is your chief of staff: the agent that answers you. It can’t read your notes yet.</p>

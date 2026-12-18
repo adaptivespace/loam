@@ -26,6 +26,8 @@ given to it, which it reports back on), Read on the notes base you name and noth
 staff, and runs it on the first provider in Providers' order that works and whose runtime the runner has (`runs_on`).
 With one picked, it gives it Read on that base, only when the body names it (`agent_id`): an agent you have is never
 changed unless the page said so. Pressed twice, the second finds a chief of staff that reads the base and changes nothing.
+A new one costs at most ASSISTANT_COST a run where that's enforced; `GET /agent-setup/assistant` says what it would run on,
+its model too, before you press. Notes switched off are refused (`409 notes_off`): no agent reads them.
 """
 
 import json
@@ -52,6 +54,10 @@ ORCHESTRATOR_SEEN = timedelta(minutes=5)
 CHATGPT = frozenset(providers.CHATGPT.runtimes)  # the runtimes that run on your ChatGPT login (loam.chatgpt)
 WORKS = frozenset({"connected", "expiring", "elsewhere"})  # a provider's card whose agents run now (lib/providers `works`)
 ASSISTANT = "Assistant"  # the chief of staff made for you
+# staff-engineer: a new agent's cost per run is 0, no limit (agents.AgentCreate); the assistant's answers and changes cost
+# cents, so $2 a run (API.md's own example) stops a runaway, on Claude Code (--max-budget-usd, loam.bundle). OpenCode doesn't enforce it
+# (ADR 0071): there an OpenRouter key's credit limit is the cap, which its card warns about when it has none.
+ASSISTANT_COST = 2.0
 SOUL = resources.files("loam") / "defaults" / "chief-of-staff" / "soul.md"  # its soul, generic: nothing of anyone's
 
 owner_router = APIRouter()
@@ -127,7 +133,7 @@ def runs_on(cards: list[dict], built: frozenset[str] | None) -> tuple[str, list[
 
 
 def _definition(conn: sqlite3.Connection, request: Request) -> dict:
-    """The new assistant's runtime, provider and model, asked before the write (`listing` asks Infisical; ChatGPT's and
+    """The new assistant's provider (`kind`, its card's), runtime, `provider` and model, asked before the write (`listing` asks Infisical; ChatGPT's and
     OpenRouter's models are asked of them, as the agent page asks): `409 no_provider` when nothing it could run on works.
     Its model is the provider's default, the first of its list (an agent page's preselection); empty for Claude's, which
     is Claude Code's own."""
@@ -138,7 +144,7 @@ def _definition(conn: sqlite3.Connection, request: Request) -> dict:
     kind, runtimes = found
     provider = kind if kind in providers.KEYED else ""
     if kind in ("claude", "anthropic"):
-        return {"runtime": runtimes[0], "provider": provider, "model": ""}
+        return {"kind": kind, "runtime": runtimes[0], "provider": provider, "model": ""}
     refused = None
     for runtime in runtimes:  # OpenCode first, as the agent page picks it; Codex when OpenCode can run none of the models
         try:
@@ -147,7 +153,7 @@ def _definition(conn: sqlite3.Connection, request: Request) -> dict:
             refused = exc
             continue
         if models:
-            return {"runtime": runtime, "provider": provider, "model": models[0]}
+            return {"kind": kind, "runtime": runtime, "provider": provider, "model": models[0]}
     raise refused or ApiError(409, "no_provider", "Your provider offers no model your assistant could run")
 
 
@@ -176,14 +182,30 @@ def _clear(found: sqlite3.Row, chief: sqlite3.Row | None) -> None:
                                      f" raise what {chief['name']} may read on its Access tab in Settings → Agents (it asks for your 6-digit code)")
 
 
+def _base(conn: sqlite3.Connection, vault_id: int) -> sqlite3.Row:
+    """The notes the assistant is to read: there, and switched on (a switched-off vault reads nothing, so it never would)."""
+    if (found := agents.vault(conn, vault_id)) is None:
+        raise NotFound("No such notes")
+    if not found["enabled"]:
+        raise ApiError(409, "notes_off", f"{found['name']} is switched off, so no agent can read it: switch it on in Settings → Sources first")
+    return found
+
+
+@owner_router.get("/agent-setup/assistant")
+def get_assistant(conn: Conn, request: Request) -> dict:
+    """What a new assistant would run on, for the page to say before you press (`_definition`, the network included):
+    `kind` (the provider's card), `runtime`, `provider`, `model` and `max_cost_usd`. `409 no_provider` when nothing works."""
+    return _definition(conn, request) | {"max_cost_usd": ASSISTANT_COST}
+
+
 @owner_router.post("/agent-setup/assistant")
 def post_assistant(conn: Conn, request: Request, body: AssistantIn, response: Response) -> dict:
     """Your assistant (the module's docstring): made, picked and given Read on the notes in one write (`201`); or your
     chief of staff given Read on them, when the body names it (`200`); or nothing changed, when it reads them (`200`)."""
-    if (found := agents.vault(conn, body.vault_id)) is None:
-        raise NotFound("No such notes")
+    found = _base(conn, body.vault_id)
     made = _definition(conn, request) if body.agent_id is None and agents.chief_of_staff(conn) is None else None  # before the write lock
     with db.write(conn):
+        found = _base(conn, body.vault_id)  # switched off meanwhile: refused all the same
         chief = agents.chief_of_staff(conn)
         if chief is not None and agents.vault_level(conn, chief["id"], body.vault_id) and body.agent_id in (None, chief["id"]):
             return {"agent": agents.to_json(chief), "made": False}  # it reads them already: pressed twice, or in another tab
@@ -200,7 +222,7 @@ def post_assistant(conn: Conn, request: Request, body: AssistantIn, response: Re
                                               f" your chief of staff in Settings → Agents, or rename it, then try again")
         fields = agents.AgentCreate(name=ASSISTANT, description="Answers about your notes, and tells you what needs you",
                                     soul_md=SOUL.read_text(encoding="utf-8"), vault_grants=[{"vault_id": body.vault_id, "level": "read"}],
-                                    **made).model_dump(exclude={"code"})
+                                    max_cost_usd=ASSISTANT_COST, **{k: v for k, v in made.items() if k != "kind"}).model_dump(exclude={"code"})
         chief = agents.create(conn, agents._fields(fields))
         agents.put_chief_of_staff(conn, agents.ChiefOfStaff(agent_id=chief["id"]))
     response.status_code = 201

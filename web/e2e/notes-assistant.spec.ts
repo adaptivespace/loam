@@ -39,7 +39,7 @@ async function orchestratorAnswers(page: Page) {
 }
 
 const agents = async (page: Page) => (await (await page.request.get('/ui/api/agents')).json()) as {
-  agents: { id: number; name: string; runtime: string; provider: string; scopes: string[]; vault_grants: { vault_id: number; level: string }[] }[];
+  agents: { id: number; name: string; runtime: string; provider: string; model: string; max_cost_usd: number; scopes: string[]; vault_grants: { vault_id: number; level: string }[] }[];
   chief_of_staff_id: number | null };
 
 test.describe('desktop', () => {
@@ -52,10 +52,16 @@ test.describe('desktop', () => {
     await page.goto('/#/knowledge');
 
     // Agents not here yet: the first step is open, with the command; nothing after it is
+    // Installed without agents (no runner built: loam says no runtimes), whatever this server's runner has
+    await page.route(/\/ui\/api\/agent-setup$/, async (route) => {
+      const real = await route.fetch();
+      await route.fulfill({ response: real, json: { ...(await real.json()), runtimes: [] } });
+    });
     await open(page).focus();
     await page.keyboard.press('Enter');
     await expect(list(page)).toBeVisible();
     await expect(heading(page, 'Agents on this computer')).toBeFocused();
+    await expect(step(page, 'Agents on this computer')).toContainText('loam was installed without them. To add them, run this there');
     await expect(list(page).locator('code').filter({ hasText: /^bash install\.sh --agents claude-code,opencode$/ })).toBeVisible();
     await expect(list(page).getByRole('button', { name: 'Copy the command that adds agents' })).toBeVisible();
     await expect(list(page).getByRole('region', { name: /^ChatGPT/ })).toHaveCount(0);
@@ -99,6 +105,9 @@ test.describe('desktop', () => {
     await expect(step(page, 'What your agents run on')).toContainText('✓');
     await expect(step(page, 'Your assistant')).toContainText('loam makes your assistant, called Assistant. It may:');
     await expect(step(page, 'Your assistant')).toContainText('Nothing else: not your mail, calendar, contacts or reading.');
+    // what it runs on, its model named, before the press
+    await expect(step(page, 'Your assistant')).toContainText(/It runs on your ChatGPT plan, with the model \S+\./);
+    const said = (await step(page, 'Your assistant').textContent())!.match(/with the model (\S+)\./)![1];
     await audit(page);
 
     // One press makes it: on ChatGPT (OpenCode), never Claude Code; picked; reading the notes alone
@@ -109,6 +118,7 @@ test.describe('desktop', () => {
     const now = await agents(page);
     expect(now.agents.map((a) => [a.name, a.runtime, a.provider, [...a.scopes].sort()])).toEqual([['Assistant', 'opencode', '', ['assigned', 'write']]]);
     expect(now.chief_of_staff_id).toBe(now.agents[0].id);
+    expect([now.agents[0].model, now.agents[0].max_cost_usd]).toEqual([said, 2]); // the model it said
     expect(now.agents[0].vault_grants.map((g) => g.level)).toEqual(['read']);
     await list(page).getByRole('button', { name: 'Done' }).press('Enter');
     await expect(list(page)).toHaveCount(0);
@@ -139,6 +149,8 @@ test.describe('phone', () => {
     await page.goto('/#/knowledge');
     await open(page).tap();
     await expect(heading(page, 'Agents on this computer')).toBeFocused();
+    // the runner is built and the orchestrator not running: started, not added
+    await expect(step(page, 'Agents on this computer')).toContainText('They’re installed there, but not running. To start them, run this there');
     await expect(list(page).locator('code').filter({ hasText: /^bash install\.sh --agents claude-code$/ })).toBeVisible();
     await fits(page);
     await audit(page);

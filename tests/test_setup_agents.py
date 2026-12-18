@@ -280,7 +280,7 @@ def test_the_assistant_is_made_picked_and_given_read_on_the_notes_in_one_write_a
     assert made.json()["made"] is True and a["name"] == "Assistant" and owner.get(f"{UI}/agents").json()["chief_of_staff_id"] == a["id"]
     assert sorted(a["scopes"]) == ["assigned", "write"] and a["vault_grants"] == [{"vault_id": base, "level": "read"}]
     assert a["grants"] == [] and a["github_grants"] == [] and a["builtin_tools"] == [] and a["skills"] == [] and a["clearance"] == "restricted"
-    assert (a["runtime"], a["provider"], a["model"]) == ("claude-code", "", "")
+    assert (a["runtime"], a["provider"], a["model"], a["max_cost_usd"]) == ("claude-code", "", "", agent_setup.ASSISTANT_COST)
     assert a["soul_md"] == (agent_setup.SOUL).read_text() and "{{" not in a["soul_md"]
     assert reads(owner, base) is True
     again = owner.post(ASSISTANT, json={"vault_id": base})
@@ -336,10 +336,13 @@ def test_on_a_key_or_on_codex_the_assistant_runs_on_that_providers_default(owner
         chatgpt._save(conn, auth.fernet(settings), a_login())
         if key == "no-opencode-model":
             monkeypatch.setattr(chatgpt, "OPENCODE_MODELS", frozenset())
+    said = owner.get(ASSISTANT)  # what the page says before you press
+    assert said.status_code == 200, said.text
+    assert (said.json()["runtime"], said.json()["provider"], said.json()["model"], said.json()["max_cost_usd"]) == (*picked, 2.0)
     made = owner.post(ASSISTANT, json={"vault_id": notes(owner)})
     assert made.status_code == 201, made.text
     a = made.json()["agent"]
-    assert (a["runtime"], a["provider"], a["model"]) == picked
+    assert (a["runtime"], a["provider"], a["model"], a["max_cost_usd"]) == (*picked, 2.0)
 
 
 def test_nothing_is_made_without_a_provider_that_works(owner, app, conn, orchestrator):
@@ -426,3 +429,33 @@ def test_the_assistants_scopes_are_the_narrowest_that_pass_a_curators_report_on(
     shown = mcp.visible(agents.api_scopes(agents.get(conn, a["id"])))
     named = set(re.findall(r"`([a-z_]+)`", a["soul_md"])) & {t.name for t in mcp.TOOLS}
     assert named and named <= set(shown), named - set(shown)
+
+
+def test_notes_switched_off_are_refused_and_nothing_is_made(owner, app, conn, orchestrator, monkeypatch):
+    """A vault switched off reads nothing, so an assistant made for it would never tick the step: said, nothing made."""
+    monkeypatch.setenv(NAME, FAKE)
+    base = notes(owner)
+    assert owner.patch(f"{UI}/integrations/{base}", json={"enabled": False}).status_code == 200
+    r = owner.post(ASSISTANT, json={"vault_id": base})
+    assert error(r) == (409, "notes_off") and "switch it on in Settings → Sources" in r.json()["error"]["message"]
+    assert live(conn) == [] and owner.get(f"{UI}/agents").json()["chief_of_staff_id"] is None
+    you = chief(owner)
+    assert error(owner.post(ASSISTANT, json={"vault_id": base, "agent_id": you})) == (409, "notes_off")
+    assert owner.get(f"{UI}/agents/{you}").json()["vault_grants"] == []
+
+
+def test_a_write_that_fails_halfway_leaves_no_agent_and_no_pick(owner, app, conn, orchestrator, monkeypatch):
+    """One write: the agent made, then the pick failing, rolls the agent back too."""
+    monkeypatch.setenv(NAME, FAKE)
+    base = notes(owner)
+
+    def fail(*_):
+        raise RuntimeError("the pick failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(agents, "put_chief_of_staff", fail)
+        with pytest.raises(RuntimeError):
+            owner.post(ASSISTANT, json={"vault_id": base})
+    assert live(conn) == [] and conn.execute("SELECT count(*) FROM agent_version").fetchone()[0] == 0
+    assert owner.get(f"{UI}/agents").json()["chief_of_staff_id"] is None
+    assert owner.post(ASSISTANT, json={"vault_id": base}).status_code == 201  # and pressed again, it's made
