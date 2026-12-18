@@ -7,12 +7,14 @@ review. No model call here: a duplicate or a stale note is a candidate, and judg
   to one is a link to nothing, as `get_note` already tells an agent). A #private note of a vault below `private`
   is left out too, but it's there: a link reaching it is never broken, as `get_note` says it's `withheld`. Each has a
   `rule`:
-  - `shape`: a typed note's own (`lint.problems`), all of them as one problem, since one edit fixes them;
+  - `shape`: a typed note's own (`lint.problems`), all of them as one problem, since one edit fixes them; your note in
+    a base kept in loam isn't asked for its closing sections;
   - `broken_link`: a wikilink in a typed note or a hub to no note, or to a name two notes have (neither, as in
     Obsidian), or to a heading the note doesn't have: by the Knowledge page's rule (the heading's anchor is one of the
     note's, web/src/lib/knowledge.ts), or by Obsidian's (`#A#B` is heading B). A block (`#^id`), an embed and a link to
     a file (`.pdf`) aren't checked, nor what neither renders as a link (code, an HTML or `%% %%` comment), nor an
-    append-only note (the log): nothing the curator may write could fix it there;
+    append-only note (the log): nothing the curator may write could fix it there. In your note in a base kept in loam
+    (loam.notes.yours) it's `yours`, for review: an agent only adds to it, so mending the link is yours;
   - `index_entry_gone`: such a link in one of the vault's named index notes, an entry whose note is gone; never in one
     loam generates (`generated_index_paths`, loam.vault_index), whose entries are its notes, so can't drift;
   - `not_in_index`: a typed note its index doesn't link to or embed. The index notes are the ones the vault names in its
@@ -69,6 +71,7 @@ from loam.http import ANSWER_MAX, ApiError, answer_size, fill, get_db, get_princ
 from loam.integrations import store, vault
 
 STALE_DAYS, RECENT_DAYS = 180, 90  # the defaults: a note this old, named by a source this new, is a candidate
+YOURS = ". It's in your owner's note, which agents only add to: report it review"  # a broken link there (`yours`)
 SOURCES_MAX = 5  # the newest sources named on a stale note; `named_by` counts them all
 # A problem too large to send alone: what finish_lint takes back. staff-engineer: its key is a link as written,
 # which finish_lint takes up to 2,000 characters; one longer than that can't be reported either way.
@@ -77,7 +80,7 @@ Rule = Literal["shape", "broken_link", "index_entry_gone", "not_in_index", "orph
 RULES = get_args(Rule)  # their order on one note
 FILE = re.compile(r"\.(?!md$)[a-z][a-z0-9]{1,4}$", re.IGNORECASE)  # a link to a file (`.pdf`), not a note
 ATX = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$")
-SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+SETEXT = lint.SETEXT
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")  # a Markdown link or image in a heading: its label, never its address
 QUOTE = re.compile(r"^(?: {0,3}>)+ ?")  # a blockquote's or a callout's markers
 ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)")  # a list item's marker
@@ -192,7 +195,7 @@ def _named(index: dict[str, dict], index_paths) -> dict[str, str]:
 
 
 def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(), append_only=(), index_paths=(), generated=(),
-          summary_paths=(), withheld: dict[str, list[str]] | None = None) -> list[dict]:
+          summary_paths=(), withheld: dict[str, list[str]] | None = None, yours: frozenset[str] = frozenset()) -> list[dict]:
     """Every problem in the notes linted under `prefixes` (the vault's lint paths), oldest change of their note first:
     `index` is the vault as the caller may see it (notes.index: path → entry, `_links` and `_embeds` its wikilinks' and
     embeds' targets), `read` a note's text, `sources` the recent sources ([{"vault_id", "path", "title", "updated",
@@ -201,6 +204,8 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
     `summary_paths` where a note is asked for a `summary:`. `withheld`: the #private notes left out of `index`,
     each with what it links to or embeds (its item's): links resolve among them too, as Obsidian resolves them, so a link
     to one is neither broken nor an entry gone, and a note one links to is no orphan; none is linted, read or named.
+    `yours`: your notes in a base kept in loam (loam.notes.yours), which agents only add to: never asked for closing
+    sections, and a link in one that's broken is `yours` too, for review, since mending it would change your line.
     Each is {"path", "sha", "title", "type", "updated", "rule", "key", "message"} and what its rule adds. Reads no
     clock: `today` says when it is."""
     named = _named(index, index_paths)
@@ -219,7 +224,7 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
 
     memo: dict = {"resolver": resolver}  # `related` counts a link to a withheld note too
     for p in typed:
-        if texts[p] is not None and p not in appended and (found := lint.problems(p, texts[p], index, prefixes, memo, summary_paths)):
+        if texts[p] is not None and p not in appended and (found := lint.problems(p, texts[p], index, prefixes, memo, summary_paths, p not in yours)):
             flag(p, "shape", "; ".join(f["message"] for f in found), problems=found)
 
     heads: dict[str, set[str] | None] = {}
@@ -235,12 +240,13 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
                 continue
             link = f"[[{target}{sub}]]"
             heading = sub[1:].strip() if sub.startswith("#") and not sub.startswith("#^") else ""  # a block isn't a heading
+            mine = {"yours": True} if p in yours else {}  # your line: mending it is yours, so it's for review
             if len(found) != 1:
                 why = f"names {len(found)} notes ({', '.join(sorted(found))}), so it reaches neither: give it the folder" if found else "links to no note"
                 if p in named:
-                    flag(p, "index_entry_gone", f"The index's entry {link} {why}", target + sub, target=target)
+                    flag(p, "index_entry_gone", f"The index's entry {link} {why}{YOURS if mine else ''}", target + sub, target=target, **mine)
                 else:
-                    flag(p, "broken_link", f"{link} {why}", target + sub, target=target, heading=heading or None)
+                    flag(p, "broken_link", f"{link} {why}{YOURS if mine else ''}", target + sub, target=target, heading=heading or None, **mine)
                 continue
             if not heading:
                 continue
@@ -249,7 +255,8 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
                 heads[found[0]] = None if text is None else anchors(vault.frontmatter(text)[1])
             ids = heads[found[0]]
             if ids is not None and slug(heading) not in ids and slug(heading.rsplit("#", 1)[-1]) not in ids:
-                flag(p, "broken_link", f"{link}: {found[0]} has no heading {heading!r}", target + sub, target=target, heading=heading, to=found[0])
+                flag(p, "broken_link", f"{link}: {found[0]} has no heading {heading!r}{YOURS if mine else ''}", target + sub, target=target,
+                     heading=heading, to=found[0], **mine)
 
     def links(p: str) -> list[str]:  # what a note links to or embeds: a linted note's read whole, any other's from its item
         if texts.get(p) is not None:
@@ -377,7 +384,8 @@ def inputs(conn: sqlite3.Connection, request: Request, acc: notes.Access, job: s
         return texts[path]
 
     found = check(index, read, prefixes, now.date(), _sources(conn, request, acc.id, store.now_iso(now - timedelta(days=RECENT_DAYS))),
-                  acc.config.append_only_paths, acc.config.index_paths, acc.config.generated_index_paths, acc.config.summary_paths, withheld)
+                  acc.config.append_only_paths, acc.config.index_paths, acc.config.generated_index_paths, acc.config.summary_paths, withheld,
+                  frozenset(p for p, e in index.items() if notes.yours(acc, e)))
     done = {tuple(r) for r in conn.execute("SELECT path, rule, key, sha FROM lint WHERE job_id = ? AND vault_id = ?", (job["id"], acc.id))}
     waiting = [x for x in found if (x["path"], x["rule"], x["key"], x["sha"]) not in done]
     batch = fill(waiting, 0, job["cap"], lambda page, after: {"job": {"id": job["id"], "vault_id": acc.id, "cap": job["cap"]}, "pending": len(waiting),

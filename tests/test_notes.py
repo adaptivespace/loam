@@ -219,11 +219,12 @@ def test_a_stale_etag_is_412_with_the_note_and_a_fresh_one_lands_as_one_commit(a
     assert mine.status_code == 412 and mine.json()["note"]["body"] == "Owner's edit.\n" and mine.json()["note"]["text"] == "Owner's edit.\n"
     assert mine.json()["error"]["message"] == "The note changed since you read it: here it is as it is now; write again with its etag"
     before = len(remote.log("--format=%H").split())
-    fresh = curator.put(f"{API}/vaults/{base}/notes/{RESULTING}", json={"body": "Owner's edit, and mine.\n", "etag": now["etag"]})
+    # only adding: in a base kept in loam (test_vault_local) the note is its owner's, which an agent only adds to
+    fresh = curator.put(f"{API}/vaults/{base}/notes/{RESULTING}", json={"body": "Owner's edit.\nAnd mine.\n", "etag": now["etag"]})
     assert fresh.status_code == 200 and note(curator, base, RESULTING).json()["provenance"] == "agent"
-    assert fresh.json() == {"path": RESULTING, "etag": note(curator, base, RESULTING).json()["etag"], "size": len(b"Owner's edit, and mine.\n"),
+    assert fresh.json() == {"path": RESULTING, "etag": note(curator, base, RESULTING).json()["etag"], "size": len(b"Owner's edit.\nAnd mine.\n"),
                             "updated": fresh.json()["updated"]}  # a receipt, not the note
-    assert remote.read(RESULTING) == "Owner's edit, and mine.\n" and len(remote.log("--format=%H").split()) == before + 1
+    assert remote.read(RESULTING) == "Owner's edit.\nAnd mine.\n" and len(remote.log("--format=%H").split()) == before + 1
     assert remote.log("-1", "--format=%an") == "loam (curator)\n"
 
 
@@ -1058,7 +1059,7 @@ def test_an_edit_racing_a_write_has_one_winner_and_the_loser_changes_nothing(own
     """Both made against the same etag: the edit has its text ready when the write lands; the vault's lock and the
     kind's etag check make it 412, never applied to the write's text."""
     curator, scribe = make("curator", {base: "write"}), make("scribe", {base: "write"})
-    etag = note(curator, base, RESULTING).json()["etag"]
+    etag, was = note(curator, base, RESULTING).json()["etag"], remote.read(RESULTING)
     ready, go, real = threading.Event(), threading.Event(), notes.applied
 
     def held(text, edits):
@@ -1071,11 +1072,12 @@ def test_an_edit_racing_a_write_has_one_winner_and_the_loser_changes_nothing(own
     with ThreadPoolExecutor(1) as pool:
         racing = pool.submit(edit, curator, base, RESULTING, etag, ("Judging a decision", "Judging a choice"))
         assert ready.wait(10)
-        wrote = scribe.put(f"{API}/vaults/{base}/notes/{RESULTING}", json={"body": "The scribe's.\n", "etag": etag})
+        # only adding: in a base kept in loam (test_vault_local) the note is its owner's
+        wrote = scribe.put(f"{API}/vaults/{base}/notes/{RESULTING}", json={"body": was + "The scribe's.\n", "etag": etag})
         go.set()
         lost = racing.result(30)
     assert wrote.status_code == 200 and lost.status_code == 412 and set(lost.json()["note"]) == {"path", "size", "updated"}
-    assert remote.read(RESULTING) == "The scribe's.\n"
+    assert remote.read(RESULTING) == was + "The scribe's.\n"
 
 
 def test_applied_replaces_each_old_where_it_is_and_a_refusal_fits_an_error():

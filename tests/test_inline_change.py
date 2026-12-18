@@ -278,3 +278,8 @@ def test_a_change_on_a_notes_base_kept_in_loam_runs_under_its_level(owner, orche
     vault_rank = levels.rank(agents.vault_level_of(agents.vault(conn, base)))
     assert conn.execute("SELECT ceiling FROM agent_run WHERE id = ?", (run["run_id"],)).fetchone()[0] == vault_rank
     assert propose(app, run["run_token"], "Write each decision down.").status_code == 200
+    # A change you accept is yours (#92): your editor saves it, though agents only add to a note of yours here.
+    finish(orchestrator, run["run_id"], reply="Done.")
+    now = owner.get(f"{UI}/vaults/{base}/notes/{path}").json()
+    saved = owner.put(f"{UI}/vaults/{base}/notes/{path}", json={"body": now["body"].replace(passage, "Write each decision down."), "etag": now["etag"]})
+    assert saved.status_code == 200 and "Write each decision down." in saved.json()["body"] and "written_by" not in saved.json()["frontmatter"]

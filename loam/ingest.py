@@ -238,11 +238,35 @@ def _target(conn: sqlite3.Connection, acc: notes.Access, source: dict, scope: li
     return found[0] if len(found) == 1 else source["target_vault_id"]
 
 
+def _added(conn: sqlite3.Connection, vault_id: int) -> dict[tuple[str, str], set[str]]:
+    """(path, blob) → the blobs agents' changes made it from (note_log), in a base kept in loam: changes that only add to
+    your note (loam.notes.agents_change), or to an agent's, which is never a source."""
+    out: dict[tuple[str, str], set[str]] = {}
+    for path, blob, before in conn.execute("SELECT path, blob, blob_before FROM note_log WHERE vault_id = ? AND blob_before IS NOT NULL", (vault_id,)):
+        out.setdefault((path, blob), set()).add(before)
+    return out
+
+
+def _dealt(done: set[tuple[int, str, str]], vault_id: int, path: str, sha: str, added: dict[tuple[str, str], set[str]]) -> bool:
+    """Whether the job has dealt with this version of a note: its ledger has it, or it's what agents' additions made of
+    one the ledger has, whichever came first (the curator's link to a note it filed, or to a source before it reports it)."""
+    todo, seen = [sha], {sha}
+    while todo:
+        sha = todo.pop()
+        if (vault_id, path, sha) in done:
+            return True
+        for before in added.get((path, sha), set()) - seen:
+            seen.add(before)
+            todo.append(before)
+    return False
+
+
 def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> tuple[list[tuple[notes.Access, dict, dict]], dict["Held", int]]:
     """Every source of the job not in its ledger, as its agent may read them, oldest change first (then vault and path):
     (access, job source, entry); and, never among them, those in a source vault above the agent's clearance, counted
     (`Held`, `CLEARANCE`). Raises no run: a source raises it once it's served (`inputs`), so a held one never does. A
-    vault the agent has no grant on is `404`, as before."""
+    vault the agent has no grant on is `404`, as before. In a base kept in loam only your writing is new material: an
+    agent's note (`written_by: agent`) is never a source, and agents' additions to one dealt with leave it so (`_dealt`)."""
     done = {(r["vault_id"], r["path"], r["sha"]) for r in conn.execute("SELECT vault_id, path, sha FROM ingest WHERE job_id = ?", (job["id"],))}
     found: dict[tuple[int, str], tuple] = {}
     above: dict[Held, int] = {}
@@ -259,9 +283,11 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
             acc = replace(notes.access_for(conn, agents.OWNER_ID, vault_id), owner=False, level="read", marked=notes.marked_paths(conn, vault_id),
                           sees_private=False)  # below the vault's level, so below `private`: never a #private note
             dormant = unread(conn, agent, vault_id, acc.vault["name"], acc.vault["name"], agents.vault_level_of(acc.vault))
+        added = _added(conn, vault_id) if acc.config.local else {}
         for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and (vault_id, path, entry["etag"]) not in done and (entry["updated"] or "")[:10] >= (job["since"] or ""):
+            if source and not (acc.config.local and notes.by_agent(entry["_frontmatter"])) and not _dealt(done, vault_id, path, entry["etag"], added) \
+                    and (entry["updated"] or "")[:10] >= (job["since"] or ""):
                 if dormant is None:
                     found[(vault_id, path)] = (acc, source, entry)
                 else:

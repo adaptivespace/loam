@@ -27,6 +27,10 @@ up to date by its syncs and by the writes made here, and their text is read from
   or a diff, it's handed, and the run is raised to `private` before the answer leaves (`saw`). No agent takes the tag
   off a note (`403 level`, `_keeps_marker`); you do, here or in Obsidian. In a vault others read, the tag hides the note
   from loam's agents only, never from those people.
+- **In a base kept in loam an agent only adds to your notes** (#92): a note it creates there is marked `written_by:
+  agent` (`with_mark`), which no agent adds or removes (`403 written_by`); to a note without the mark it adds
+  properties, and lines at the end or in the sections the note ends with (`only_adds`, `403 add_only`), checked by the
+  vault kind against what it would commit (`agents_change`). Yours are never checked. A git vault keeps its rules.
 - **An agent or run writes only to a vault at its level or above** (ADR 0066, `check_level`): a lower one is
   read by agents that may not read what it read. `403 level`, logged in the vault's log with the run; asked before
   anything is read and again just before the commit.
@@ -355,7 +359,7 @@ def linted(conn: sqlite3.Connection, acc: Access, path: str, text: str) -> list[
     notes = index(conn, acc)
     kept = {p: e for p, e in notes.items() if p not in acc.withheld}
     return lint.problems(path, text, kept, acc.config.lint_paths, {"resolver": vault.Resolver(notes.keys() | acc.withheld)},
-                         acc.config.summary_paths)
+                         acc.config.summary_paths, closing=not yours(acc, notes.get(path)))
 
 
 def _public(entry: dict) -> dict:
@@ -567,6 +571,14 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
     if writer is None:
         raise ApiError(403, "read_only", "loam only reads this vault (Settings → Sources)")
     acc = replace(acc, config=writer.ctx.config)  # as the vault is now: a sync it waited for may have changed its hidden paths
+    over: list[str] = []  # the blob an agent's change to a note kept in loam was made over, as the kind read it
+
+    def check(blob: str, old: bytes, new: bytes) -> None:  # by the kind, under the lock, before it commits
+        over.append(blob)
+        agents_change(old, new)
+
+    if principal is not None and principal > agents.OWNER_ID and acc.config.local and op.action == "update":
+        op = core.WriteOp(op.action, op.remote_key, op.etag, op.fields | {"check": check})
     try:
         written = writer(op)
     except core.Conflict as exc:
@@ -599,8 +611,9 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
                 store.store_item(conn, acc.source, kind, item, item.remote_key)
         store.store_cursor(conn, acc.source["id"], written)
         if action and not acc.owner:
-            conn.execute("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                         (store.now_iso(), principal, run_id, acc.id, written.remote_key, action, head))
+            conn.execute("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha, blob_before, blob)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (store.now_iso(), principal, run_id, acc.id, written.remote_key, action, head, over[-1] if over else None, written.etag))
         if then is not None:
             then(written)
     store.add_log(conn, acc.id, trigger="write", action="write", outcome="ok", message=f"{acc.source['name']}: {op.action} {written.remote_key}",
@@ -877,7 +890,8 @@ def put_note(conn: Conn, request: Request, vault_id: int, path: NotePath, body: 
     found, refusal = _lint(conn, acc, path, body.body)
     if refusal is not None:
         return refusal
-    op = core.WriteOp("update", path, body.etag, {"body": body.body}) if body.etag else core.WriteOp("create", fields={"path": path, "body": body.body})
+    text = with_mark(body.body) if not body.etag and not acc.owner and acc.config.local else body.body  # after its lint, as sent
+    op = core.WriteOp("update", path, body.etag, {"body": text}) if body.etag else core.WriteOp("create", fields={"path": path, "body": text})
     try:
         written = _land(request, conn, acc, op, "update" if body.etag else "create")
     except _Refusal as exc:
@@ -979,6 +993,127 @@ def _keeps_marker(request: Request, acc: Access, path: str, etag: str, after: st
             had = size is not None and _blob_marked(repo, etag, size)  # an unknown etag is the write's to refuse (412)
     if had and not _is_marked(after):
         raise ApiError(403, "level", UNMARK)
+
+
+# --- your notes and agents' in a base kept in loam (#92) ------------------------------------------------------------------
+
+WRITTEN_BY = "written_by"  # `written_by: agent`: a note an agent wrote, in a base kept in loam. Without it, a note is yours
+CLOSING = frozenset({"related to", "tags", "source", "sources"})  # the `###` sections a note ends with, as loam.lint names them
+ADD_ONLY = ("This note is your owner's, so you only add to it: properties at its top, and lines at its end or under the"
+            " ### Related to, ### Tags or ### Source sections it ends with. Nothing was written: {why}. Read it again and add only")
+MARK = ("loam marks the notes agents write with written_by: agent, and only your owner adds or removes it: keep it as it is."
+        " Nothing was written")
+
+
+def by_agent(fm: dict) -> bool:
+    """Whether a note's frontmatter marks it an agent's: `written_by: agent`, exactly. Anything else is yours, so a mistake
+    protects too much, never too little."""
+    return fm.get(WRITTEN_BY) == "agent"
+
+
+def yours(acc: Access, entry: dict | None) -> bool:
+    """Whether agents only add to this note: one that's there, in a base kept in loam, without the mark. A git vault
+    keeps its rules (ADR 0019)."""
+    return acc.config.local and entry is not None and not by_agent(entry["_frontmatter"])
+
+
+def _parts(text: str) -> tuple[dict | None, list[str]]:
+    """A note's properties (None: no frontmatter that reads, whose lines are text like the rest) and its lines after
+    them, each without its line end: `\\r\\n` or `\\n` aren't words. The last line break ends the last line."""
+    text = text.removeprefix("\ufeff")
+    fm, _, parsed = vault.frontmatter(text)
+    first, sep, rest = text.partition("\n")
+    end = vault.FRONTMATTER_END.search(rest) if parsed and sep and first.rstrip("\r") == "---" else None
+    lines = [line.removesuffix("\r") for line in (rest[end.end():].removeprefix("\n") if end else text).split("\n")]
+    if lines[-1] == "":
+        lines.pop()
+    return (fm if end else None), lines
+
+
+def _closing(lines: list[str]) -> int:
+    """Where the sections an agent adds to begin: the first `### Related to`, `### Tags` or `### Source(s)` heading
+    that only such headings follow to the note's end; `len(lines)` when it doesn't end with them. Fenced code holds no
+    heading; a setext heading (text over a line of = or -) is never one of them."""
+    start, fence, prev = len(lines), None, ""
+    for i, line in enumerate(lines):
+        stripped = line.lstrip()
+        if fence:
+            fence = None if stripped.startswith(fence) else fence
+        elif stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+        elif m := lint.HEADING.match(line):
+            start = min(start, i) if len(m[1]) == 3 and m[2].strip().casefold() in CLOSING else len(lines)
+        elif lint.SETEXT.match(line) and prev.strip():
+            start = len(lines)
+        prev = line
+    return start
+
+
+def _said(line: str) -> str:
+    return json.dumps(clip(line, QUOTED), ensure_ascii=False)
+
+
+def only_adds(before: str, after: str) -> str | None:
+    """Why `after` isn't `before` with only what an agent may add to your note, or None. Every line after its properties
+    is still there, in order. New lines come only at its end, or in the closing sections it ends with (`_closing`): the
+    lines before those are `after`'s first lines, as they were, and those are in what follows them, in order. Every
+    property keeps its value: `updated` aside, and one with no value may get one. A note may get properties when it has
+    none; a frontmatter that doesn't read is text like the rest."""
+    had, old = _parts(before)
+    has, new = _parts(after)
+    if had is not None and has is None:
+        return "its frontmatter would no longer read as YAML: keep its --- lines and its properties as they are"
+    for key, value in (had or {}).items():
+        if key != "updated" and value not in (None, "", [], {}) and (key not in has or has[key] != value):
+            return f"its property {key} would {'go' if key not in has else 'change'}: keep it as it is (updated may change, and a new property may be added)"
+    k = _closing(old)
+    for i in range(k):
+        if i >= len(new) or new[i] != old[i]:
+            if old[i] in new[i + 1:]:
+                return f"a line would come before {_said(old[i])}, inside their text: add it at the end"
+            return f"their line {_said(old[i])} would change or go"
+    at = k
+    for line in old[k:]:
+        while at < len(new) and new[at] != line:
+            at += 1
+        if at == len(new):
+            return f"their line {_said(line)} would change, go or move"
+        at += 1
+    return None
+
+
+def agents_change(old: bytes, new: bytes) -> None:
+    """An agent's replace or append of a note in a base kept in loam, checked by the vault kind under the vault's lock
+    against the bytes it would commit (`land_locked`): the mark stays as it was (`403 written_by`), and to a note without
+    it, only additions (`only_adds`, `403 add_only`). Its text as bytes, so a note that isn't UTF-8 is checked too."""
+    before, after = old.decode("utf-8", "surrogateescape"), new.decode("utf-8", "surrogateescape")
+    was = by_agent(vault.frontmatter(before)[0])
+    if was != by_agent(vault.frontmatter(after)[0]):
+        raise ApiError(403, "written_by", MARK)
+    if not was and (why := only_adds(before, after)) is not None:
+        raise ApiError(403, "add_only", ADD_ONLY.format(why=why))
+
+
+def with_mark(text: str) -> str:
+    """An agent's new note in a base kept in loam with `written_by: agent` among its properties: a line at the end of
+    its frontmatter, or a frontmatter of its own for a note with none. `422 written_by` when it names another writer, or
+    its frontmatter doesn't read, with the line or without: a block of `key: value` lines always takes it."""
+    fm, _, parsed = vault.frontmatter(text)
+    if by_agent(fm):
+        return text
+    if WRITTEN_BY in fm:
+        raise ApiError(422, "written_by", "loam sets written_by on the notes agents write: leave it out. Nothing was written")
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    first, sep, rest = text.removeprefix(bom).partition("\n")
+    if first.rstrip("\r") != "---" or not sep:
+        return f"{bom}---\n{WRITTEN_BY}: agent\n---\n{text.removeprefix(bom)}"
+    end = vault.FRONTMATTER_END.search(rest) if parsed else None
+    out = None if end is None else f"{bom}{first}\n{rest[:end.start()]}{WRITTEN_BY}: agent{'\r' if first.endswith('\r') else ''}\n{rest[end.start():]}"
+    now, _, read = vault.frontmatter(out or "")
+    if out is None or not read or not by_agent(now) or {k: v for k, v in now.items() if k != WRITTEN_BY} != fm:
+        raise ApiError(422, "written_by", "This note's frontmatter doesn't read as YAML, so loam can't mark it as an agent's: write it as"
+                                          " --- lines around key: value lines. Nothing was written")
+    return out
 
 
 def _not_generated(acc: Access, path: str) -> None:

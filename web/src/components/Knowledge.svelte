@@ -126,6 +126,7 @@
   const html = $derived(rendered?.html ?? '');
   const heads = $derived(note && rendered ? outlined(rendered.headings, note.title) : []);
   const sources = $derived(note ? plain(note.frontmatter.sources) : '');
+  const byAgent = $derived(note?.frontmatter.written_by === 'agent'); // loam marks an agent's note in a base kept in loam (#92)
 
   onMount(() => {
     const onHash = () => (hash = location.hash);
@@ -1378,8 +1379,9 @@
               </div>
             {/if}
             <h1>{note.title}</h1>
-            {#if note.tags.length || sources}
+            {#if note.tags.length || sources || byAgent}
               <p class="front">
+                {#if byAgent}<span class="by-agent">Written by an agent</span>{/if}
                 {#each [...new Set(note.tags)] as t (t)}<span class="tag" data-badge={tagStore.badgeOf(t)}>#{t}</span>{/each}
                 {#if sources}<span class="sources">Sources: {sources}</span>{/if}
               </p>
