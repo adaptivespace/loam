@@ -328,9 +328,11 @@ def test_a_follow_up_the_ingest_reports_is_an_entry_that_reaches_no_agent(app, c
     goal = place(owner, entry["id"], horizon="day")["goal"]
     unchanged()
     assert goal["assignee_id"] is None
-    from pathlib import Path  # and that handler and a hook (loam.integrations.push) are the only code that adds an entry
+    # and that handler, a hook (loam.integrations.push) and Organise my notes' ready proposal (loam.notes_organise, its
+    # title loam's own) are the only code that adds an entry
+    from pathlib import Path
     callers = sorted(p.name for p in (Path(__file__).resolve().parents[1] / "loam").rglob("*.py") if "unplanned.add(" in p.read_text())
-    assert callers == ["ingest.py", "push.py"]
+    assert callers == ["ingest.py", "notes_organise.py", "push.py"]
 
 
 # --- contact decisions (ADR 0065): a sibling of the entries, in the same list, under the same rule ----------------

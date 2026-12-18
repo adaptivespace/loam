@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, notes_backup, notes_transfer, passage, private_rules, providers, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
+from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, notes_backup, notes_organise, notes_transfer, passage, private_rules, providers, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
 from loam.config import Settings
 from loam.http import ApiError, install_error_handlers
 from loam.integrations import api as integrations_api, engine, push, scheduler, store as integration_store
@@ -135,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(contact_merge.router, prefix="/ui/api", dependencies=owner_only)  # merging and undoing (ADR 0065): never on /api/v1
     app.include_router(notes.owner_router, prefix="/ui/api", dependencies=owner_only)  # deleting a note
     app.include_router(notes_transfer.owner_router, prefix="/ui/api", dependencies=owner_only)  # export and import: yours alone
+    app.include_router(notes_organise.owner_router, prefix="/ui/api", dependencies=owner_only)  # Organise my notes: yours alone
     app.include_router(search.owner_router, prefix="/ui/api", dependencies=owner_only)
     app.include_router(reading.router, prefix="/ui/api", dependencies=owner_only)
     app.include_router(reading.owner_router, prefix="/ui/api", dependencies=owner_only)
@@ -196,6 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                    notes.router,  # vaults' notes: the notes scope, then each vault's own grant
                    ingest.router,  # the ingest: the notes scope, then each of the job's vaults' grants
                    vault_lint.router,  # the vault lint: the notes scope, then the vault's own grant
+                   notes_organise.router,  # a proposal of places for your notes: the notes scope, then the vault's own grant
                    github_read.router, github_read.api_router,  # GitHub: the github scope, then the repository's own grant
                    github_act.api_router,  # acting on GitHub: the github scope, then the policy (an act grant first)
                    desk.router,  # the Desk: an agent publishes a spark's page, with the reading scope

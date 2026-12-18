@@ -546,6 +546,10 @@ CALLS = [
     Call("ingest_inputs", {"job": "long"}, name="paged"),  # a 60 KB note: alone, in pages
     Call("finish_ingest", lambda w: {"job_id": w.ids["ingest"], "sources": [{"vault_id": w.vault, "path": HUB, "sha": w.etag(HUB), "outcome": "skipped"}]},
          error=True),
+    # Organise my notes (#94) is a base kept in loam's, never this git vault's: refused; its pages are measured in
+    # tests/test_notes_organise.py.
+    Call("organise_inputs", lambda w: {"vault_id": w.vault}, error=True),
+    Call("propose_places", lambda w: {"vault_id": w.vault, "places": [{"path": HUB, "sha": "0" * 40, "folder": "Notes", "summary": text(300)}]}, error=True),
     Call("lint_inputs", lambda w: {"vault_id": w.vault}),
     Call("finish_lint", lambda w: {"job_id": w.ids["lint"], "problems": [{"path": HUB, "sha": "0" * 40, "rule": "orphan", "outcome": "skipped"}]},
          error=True),
