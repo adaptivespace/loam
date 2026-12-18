@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { noteHtml } from './knowledge';
 import { frontOf } from './noteedit';
-import { applyBlocked, changedWords, changeOff, changeOf, fromReading, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc, trimmed, type Anchor } from './passage';
+import { applyBlocked, changedWords, changeOff, changeOf, fromReading, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc, trimmed, type Anchor } from './passage';
 
 const FRONT = '---\ntitle: Decision memory\n---\n';
 const REST = '🧩 Teams forget why. A decision log keeps the reasons. It costs five minutes.\n';
@@ -283,5 +283,14 @@ describe('a change in place', () => {
     expect(changeOff({ ...on, chief: false })).toMatch(/can’t read this vault/);
     expect(changeOff({ ...on, privateNote: true })).toMatch(/#private/);
     expect(changeOff({ ...on, waiting: true })).toBe('A change to this note is on its way');
+  });
+});
+
+describe('placing a change that arrived', () => {
+  it('only where the passage is exactly as asked, in the editor it was asked from', () => {
+    expect(placeable(PASSAGE, PASSAGE, true)).toBe(true);
+    expect(placeable(PASSAGE, `${PASSAGE} `, true)).toBe(false); // changed meanwhile: shown with Copy
+    expect(placeable(PASSAGE, null, true)).toBe(false); // gone
+    expect(placeable(PASSAGE, PASSAGE, false)).toBe(false); // another note, or a new editor (Markdown switched)
   });
 });

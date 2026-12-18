@@ -23,8 +23,9 @@
     mark?: Mark;
     /** A selection settled (true), or the selection went or is moving (false). */
     onsettle?: (settled: boolean) => void;
-    /** A change in place (#87): you typed inside the passage on its way ('inside'), or anywhere once it's in ('typed'). */
-    onchange?: (what: 'inside' | 'typed') => void;
+    /** A change in place (#87): you typed inside the passage on its way ('inside'), or anywhere once it's in ('typed'),
+     *  or took it back with ⌘Z ('undone'). */
+    onchange?: (what: 'inside' | 'typed' | 'undone') => void;
   } = $props();
   const SETTLE_MS = 400; // a pause after Shift+arrows: the selection is where you wanted it
   let host: HTMLDivElement;
@@ -124,6 +125,7 @@
       if (!c || !tr.docChanged || tr.annotation(ours)) continue;
       let inside = false;
       tr.changes.iterChangedRanges((a, b) => { if (a < c.to && b > c.from) inside = true; });
+      if (c.placed && inside && tr.isUserEvent('undo')) return onchange?.('undone');
       if (c.placed) return onchange?.('typed');
       if (inside) return onchange?.('inside');
     }

@@ -208,6 +208,11 @@ export function changeOff(o: { editable: boolean; generated: boolean; chief: boo
   return null;
 }
 
+/** Whether a change that arrived may go in: only in the editor it was asked from (`same`: the note and the editor it
+ *  was asked in), where the passage is still exactly as it was asked about (`now`: its text where it is now, null when
+ *  it's gone). Otherwise it's shown with Copy, and nothing is placed. */
+export const placeable = (original: string, now: string | null, same: boolean) => same && now === original;
+
 /** The words of `after` that a change put in, as ranges [from, to) of `after`, to highlight: a diff by words (LCS), each
  *  run of new words one range, the spaces around it left out. A change that only takes words out has none. */
 export function changedWords(before: string, after: string): { from: number; to: number }[] {

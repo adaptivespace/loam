@@ -52,6 +52,7 @@ async function tearDown(page: Page, s: Setup) {
 
 const editorOf = (page: Page) => page.getByRole('region', { name: 'Note' }).getByRole('textbox', { name: 'The note', exact: true });
 const bar = (page: Page) => page.getByRole('group', { name: 'Change in place' });
+const said = (page: Page) => page.locator('[data-change-news]'); // what a screen reader is told
 const saved = async (page: Page, s: Setup) => (await (await page.request.get(at(s.vault, s.path))).json()).body as string;
 /** The page's request for a change (POST /chat/changes), or its Stop of one (POST /chat/messages/…/stop), answered. */
 const answered = (page: Page, what: 'changes' | 'stop') => page.waitForResponse((r) => r.request().method() === 'POST'
@@ -77,11 +78,18 @@ async function select(editor: Locator, text: string) {
   await editor.page().waitForFunction((wanted) => getSelection()?.toString() === wanted, text);
 }
 
-/** Open the note, select the passage, and ask for `change`: ⌘J, Enter, and a preset or your words, by the keys alone. */
-async function askChange(page: Page, s: Setup, change: string, preset = true) {
+/** Open the note, select the passage, and ask for `change`: ⌘J, Enter, and a preset or your words, by the keys alone.
+ *  `typed`: typed at the end of the last paragraph first, and not saved yet when Change… is asked for. */
+async function askChange(page: Page, s: Setup, change: string, preset = true, typed = '') {
   await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(s.path)}`);
   const editor = editorOf(page);
   await expect(editor).toContainText(PASSAGE);
+  if (typed) {
+    await page.getByRole('region', { name: 'Note' }).locator('.cm-line').filter({ hasText: OTHER }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(typed);
+    await expect(page.getByRole('region', { name: 'Note' }).locator('.status')).toHaveText('Edited'); // not saved yet
+  }
   await select(editor, PASSAGE);
   await page.keyboard.press('ControlOrMeta+j');
   await expect(page.getByRole('menuitem', { name: 'Change…' })).toBeFocused();
@@ -126,7 +134,7 @@ test('⌘J, Enter, Make shorter: changed in place, nothing saved until Done; Und
     await expect(editor).toContainText(SHORT);
     await expect(editor).not.toContainText(PASSAGE);
     await expect(page.locator('.cm-changed')).toHaveText(['reasons.']); // the words it put in, marked
-    await expect(page.getByRole('status').filter({ hasText: 'Changed. Undo puts the text back; Done keeps it.' })).toHaveCount(1);
+    await expect(said(page).filter({ hasText: 'Changed. Undo puts the text back; Done keeps it.' })).toHaveCount(1);
     await expect(page.getByRole('complementary', { name: /^About this/ })).toHaveCount(0); // no panel
     await page.clock.fastForward(61_000); // a minute with the bar untouched: a pause's commit would be due twice over
     await page.waitForTimeout(1500); // time for one to have gone
@@ -169,7 +177,7 @@ test('typing elsewhere while waiting stays, and the change lands where the passa
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'elsewhere');
   try {
-    await askChange(page, s, 'Make it plainer', false);
+    await askChange(page, s, 'Make it plainer', false, ' Unsaved.'); // saved first, as the request's version
     const editor = editorOf(page);
     await page.getByRole('region', { name: 'Note' }).locator('.cm-line').filter({ hasText: 'Decision memory' }).first().click();
     await page.keyboard.press('End');
@@ -180,7 +188,8 @@ test('typing elsewhere while waiting stays, and the change lands where the passa
     await expect(editor).toContainText('Decision memory (draft)');
     await expect(editor).toContainText('Teams forget why they decided something. A decision log keeps the reasons. Written at the time');
     await bar(page).getByRole('button', { name: 'Done' }).click();
-    await expect.poll(() => saved(page, s)).toBe(BODY.replace(PASSAGE, SHORT).replace('# Decision memory', '# Decision memory (draft)'));
+    await expect.poll(() => saved(page, s)).toBe(BODY.replace(PASSAGE, SHORT).replace('# Decision memory', '# Decision memory (draft)')
+      .replace(OTHER, `${OTHER} Unsaved.`));
   } finally {
     await tearDown(page, s);
   }
@@ -201,7 +210,7 @@ test('Stop, typing inside the passage and leaving the note each end the request 
     await bar(page).getByRole('button', { name: 'Stop' }).click();
     await expect(page.locator('.cm-changing')).toHaveCount(0);
     await expect(bar(page)).toHaveCount(0);
-    await expect(page.getByRole('status').filter({ hasText: 'Stopped: nothing was changed.' })).toHaveCount(1);
+    await expect(said(page).filter({ hasText: 'Stopped: nothing was changed.' })).toHaveCount(1);
     expect((await stop).status()).toBe(200);
     await nothingDue();
     // Typing inside the passage.
@@ -210,7 +219,7 @@ test('Stop, typing inside the passage and leaving the note each end the request 
     await page.locator('.cm-changing').click();
     await page.keyboard.type('x');
     await expect(bar(page)).toHaveCount(0);
-    await expect(page.getByRole('status').filter({ hasText: 'Stopped: you changed the passage' })).toHaveCount(1);
+    await expect(said(page).filter({ hasText: 'Stopped: you changed the passage' })).toHaveCount(1);
     expect((await stop).status()).toBe(200);
     await nothingDue();
     await page.keyboard.press('Backspace');

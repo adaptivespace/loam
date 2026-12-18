@@ -89,7 +89,7 @@
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
-  import { blockedFor, changedWords, changeOff, ends, fromReading, PASSAGE_MAX, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
+  import { blockedFor, changedWords, changeOff, ends, fromReading, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
   import '../mockups/fonts';
 
   type Tab = 'notes' | 'types' | 'changes';
@@ -130,7 +130,10 @@
     const onHash = () => (hash = location.hash);
     // Closing the page: what you typed is in its draft already, and goes now if it can, else when you're back
     // (lib/notesave). A delete whose Undo hadn't run out goes too (lib/knowledge.svelte).
-    const onHide = () => void saver?.commit();
+    const onHide = () => {
+      void stopChange(); // a change on its way: stopped if the request gets out; nothing is placed without this page anyway
+      void saver?.commit();
+    };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('pagehide', onHide);
     void knowledge.load();
@@ -754,7 +757,7 @@
   }
 
   async function onSettle(on: boolean) {
-    if (!on || !askable) return void (selMenu = null); // its one item is Ask an agent
+    if (!on || !askable) return void (selMenu = null); // Change… and Ask an agent: no agent reads it, neither (#87)
     if (route.view !== 'note') return;
     placeMenu();
     await tick();
@@ -781,7 +784,8 @@
    *  a change in place's bar and no menu, Esc goes to the bar (Stop, or Undo · Done), as Tab can't. */
   function onEditorKey(e: KeyboardEvent) {
     if (!(e.target instanceof Element) || !e.target.closest('.cm-editor')) return;
-    if (!selMenu && inline && e.key === 'Escape' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+    if (!selMenu && inline && e.key === 'Escape' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey
+        && !e.target.closest('.cm-editor')?.querySelector('.cm-tooltip-autocomplete')) { // `[[`'s completion: Esc is its own
       barEl?.querySelector<HTMLElement>('button')?.focus();
       e.preventDefault();
       e.stopPropagation();
@@ -887,16 +891,17 @@
     if (inline?.phase === 'placed') doneChange();
     else if (inline) dismissChange();
     if (changeWhy) return toast(changeWhy, { tone: 'error' });
-    const n = note, ed = editor, s = saver, m = mount;
-    if (!n || !ed || !s) return;
-    await s.commit();
-    const sel = ed.selected();
-    if (note !== n || editor !== ed || s.state !== 'saved' || !sel) {
+    const key = note && keyOf(note), ed = editor, s = saver, m = mount;
+    if (!key || !ed || !s) return;
+    await s.commit(); // what you typed lands first: `note` is then the version saved, which the anchor is of
+    const n = note, sel = ed.selected();
+    if (!n || keyOf(n) !== key || editor !== ed || saver !== s || s.state !== 'saved' || !sel) {
       return toast('Save your changes first: the passage has to be in the note as it’s saved', { tone: 'error' });
     }
     const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to), null);
     if (typeof a === 'string') return toast(a, { tone: 'error' });
     ed.startChange(sel.from, sel.to);
+    ed.select(sel.to, sel.to); // the caret after it: no selection, so no menu on it while it shimmers
     const mine: Inline = { id: ++inlineIds, key: keyOf(n), mount: m, anchor: a, original: sel.doc.slice(sel.from, sel.to), phase: 'waiting', chat: null, turn: null };
     inline = mine;
     news = 'Changing the selected text. Escape in the note goes to Stop.';
@@ -957,7 +962,7 @@
     }
     const text = reply.proposal.text.replace(/\r\n?/g, '\n'); // the editor's line breaks
     const at = ed?.changeRange();
-    if (!ed || !note || keyOf(note) !== c.key || mount !== c.mount || !at || at.text !== c.original) {
+    if (!ed || !placeable(c.original, at?.text ?? null, !!note && keyOf(note) === c.key && mount === c.mount)) {
       ed?.endChange();
       inline = { ...c, phase: 'stale', text };
       news = 'The passage changed while the agent worked, so nothing was put in: copy the new text instead.';
@@ -971,10 +976,15 @@
 
   /** You typed in the editor while a change was on its way (inside the passage: it stops) or put in (the usual
    *  pause's commit again). */
-  function onEditorChange(what: 'inside' | 'typed') {
+  function onEditorChange(what: 'inside' | 'typed' | 'undone') {
     const c = inline;
     if (c?.phase === 'waiting' && what === 'inside') void stopChange('Stopped: you changed the passage, so nothing was changed.');
-    else if (c?.phase === 'placed') saver?.pause(false);
+    else if (c?.phase === 'placed' && what === 'undone') { // ⌘Z took the change back: as Undo, its bar gone
+      editor?.endChange();
+      saver?.pause(false);
+      inline = null;
+      news = 'Undone: the text is as it was.';
+    } else if (c?.phase === 'placed') saver?.pause(false);
   }
 
   /** Stop: the request ends (its turn stopped), and nothing is changed. */
@@ -1502,7 +1512,7 @@
     </div>
     <!-- Said once when the menu opens, as it doesn't take the focus: how to reach it from the keyboard. -->
     <p class="sr-only" aria-live="polite">{selMenu && route.view === 'note' ? `A menu for the selected text is open: ${editable ? 'the down arrow moves into it' : 'Ctrl or Command J asks an agent about it'}` : ''}</p>
-    <p class="sr-only" role="status">{news}</p>
+    <p class="sr-only" aria-live="polite" data-change-news>{news}</p>
     {#if selMenu && route.view === 'note'}
       <!-- Its own query container, the pane's size: the sheet's width at a phone's, without making the pane one. -->
       <div class="menu-room">
