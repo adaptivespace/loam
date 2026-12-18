@@ -5,6 +5,7 @@ left. Here, it says whether a subscription is there, where a Claude Code run's b
 (the owner, 2026-11-28: claude-token.sh does, ADR 0062). It's done once a subscription of a runtime the runner has is
 there and a chief of staff is picked (ADR 0039), read at each answer and never stored."""
 
+import re
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
@@ -16,7 +17,7 @@ from test_destination_gate import error
 from test_mcp import bearer
 from test_secrets import FakeInfisical
 from test_secrets_api import infisical
-from loam import agent_setup, auth, bundle, db, orchestrator as orchestrator_service, secrets, tokens
+from loam import agent_setup, agents, auth, bundle, chatgpt, db, orchestrator as orchestrator_service, secrets, tokens
 from loam.config import Settings
 
 UI = "/ui/api"
@@ -227,3 +228,172 @@ def test_a_working_orchestrator_never_reads_as_gone():
     item flicker between here and not here fails this."""
     gap = tokens.TOUCH_EVERY + timedelta(seconds=orchestrator_service.WAIT + orchestrator_service.TIMEOUT + orchestrator_service.BACKOFF_MAX)
     assert agent_setup.ORCHESTRATOR_SEEN > gap
+
+
+# --- Your assistant (#91): the Notes page's Make it intelligent ------------------------------------------------------
+
+ASSISTANT = f"{STATUS}/assistant"
+
+
+def notes(owner) -> int:
+    """The notes base kept in loam (ADR 0072), as Start writing makes it."""
+    r = owner.post(f"{UI}/vaults/start")
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def live(conn) -> list[str]:
+    return [r[0] for r in conn.execute("SELECT name FROM agent WHERE deleted_at IS NULL ORDER BY id")]
+
+
+def reads(owner, base: int):
+    return next(v["chief_reads"] for v in owner.get(f"{UI}/vaults").json()["vaults"] if v["id"] == base)
+
+
+def card(kind: str, state: str = "connected") -> dict:
+    return {"kind": kind, "state": state}
+
+
+@pytest.mark.parametrize(("cards", "built", "picked"), [
+    ([card("chatgpt"), card("claude"), card("anthropic"), card("openrouter")], frozenset({"claude-code", "opencode", "codex"}), ("chatgpt", ["opencode", "codex"])),
+    ([card("chatgpt"), card("claude", "not_connected")], frozenset({"claude-code", "codex"}), ("chatgpt", ["codex"])),  # ChatGPT alone: never Claude Code
+    ([card("chatgpt"), card("claude", "elsewhere")], frozenset({"claude-code"}), ("claude", ["claude-code"])),  # the runner can't run ChatGPT's
+    ([card("chatgpt", "needs_sign_in"), card("claude", "unavailable"), card("anthropic", "expiring")], frozenset({"claude-code", "opencode"}),
+     ("anthropic", ["claude-code"])),
+    ([card("chatgpt", "not_connected"), card("openrouter")], frozenset({"opencode"}), ("openrouter", ["opencode"])),
+    ([card("chatgpt", "failing"), card("anthropic", "failing")], frozenset({"claude-code", "opencode"}), None),
+    ([card("chatgpt")], None, None),  # loam doesn't know the runner's
+])
+def test_the_assistant_runs_on_the_first_provider_that_works_with_a_runtime_the_runner_has(cards, built, picked):
+    assert agent_setup.runs_on(cards, built) == picked
+
+
+def test_the_assistant_is_made_picked_and_given_read_on_the_notes_in_one_write_and_twice_is_once(owner, app, conn, orchestrator, monkeypatch):
+    """No chief of staff: one press makes Assistant from the soul loam ships, the narrowest agent (its own goals, and
+    Read on the notes alone), on Claude's subscription here, picks it, and Change… is on. Again, or three at once: one."""
+    monkeypatch.setenv(NAME, FAKE)
+    base = notes(owner)
+    assert reads(owner, base) is None
+    made = owner.post(ASSISTANT, json={"vault_id": base})
+    assert made.status_code == 201, made.text
+    a = made.json()["agent"]
+    assert made.json()["made"] is True and a["name"] == "Assistant" and owner.get(f"{UI}/agents").json()["chief_of_staff_id"] == a["id"]
+    assert sorted(a["scopes"]) == ["assigned", "write"] and a["vault_grants"] == [{"vault_id": base, "level": "read"}]
+    assert a["grants"] == [] and a["github_grants"] == [] and a["builtin_tools"] == [] and a["skills"] == [] and a["clearance"] == "restricted"
+    assert (a["runtime"], a["provider"], a["model"]) == ("claude-code", "", "")
+    assert a["soul_md"] == (agent_setup.SOUL).read_text() and "{{" not in a["soul_md"]
+    assert reads(owner, base) is True
+    again = owner.post(ASSISTANT, json={"vault_id": base})
+    assert again.status_code == 200 and again.json() == {"agent": a, "made": False}
+    assert live(conn) == ["Assistant"]
+
+
+def test_three_presses_at_once_make_one_assistant(owner, app, conn, orchestrator, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv(NAME, FAKE)
+    base = notes(owner)
+    with ThreadPoolExecutor(3) as pool:
+        answers = list(pool.map(lambda _: owner.post(ASSISTANT, json={"vault_id": base}), range(3)))
+    assert sorted(r.status_code for r in answers) == [200, 200, 201], [r.text for r in answers]
+    assert live(conn) == ["Assistant"] and len({r.json()["agent"]["id"] for r in answers}) == 1
+
+
+@pytest.mark.parametrize("settings", [frozenset({"claude-code", "opencode"})], indirect=True)
+def test_connected_to_chatgpt_alone_the_assistant_runs_on_it_with_its_default_model(owner, app, settings, conn, orchestrator):
+    """The issue's criterion 3: ChatGPT connected, the runner with Claude Code too: OpenCode, on a model the account offers."""
+    from fake_openai import Codex
+    from test_opencode import a_login
+
+    fake = Codex()
+    app.state.integrations.transport = fake.transport
+    chatgpt._save(conn, auth.fernet(settings), a_login())
+    made = owner.post(ASSISTANT, json={"vault_id": notes(owner)})
+    assert made.status_code == 201, made.text
+    a = made.json()["agent"]
+    offered = owner.get(f"{UI}/providers/chatgpt/models?runtime=opencode").json()["models"]
+    assert (a["runtime"], a["provider"], a["model"]) == ("opencode", "", offered[0])
+
+
+def test_nothing_is_made_without_a_provider_that_works(owner, app, conn, orchestrator):
+    r = owner.post(ASSISTANT, json={"vault_id": notes(owner)})
+    assert error(r) == (409, "no_provider") and live(conn) == []
+    assert owner.get(f"{UI}/agents").json()["chief_of_staff_id"] is None
+
+
+def test_your_chief_of_staff_is_given_read_on_the_notes_only_when_named_and_nothing_else_changes(owner, app, conn, orchestrator):
+    """An agent you have is never changed unless the page said so: unnamed, it's 409 with who's picked now; named, it
+    gets Read on the notes as a new version, and nothing else of it changes. No agent is made."""
+    you = chief(owner)
+    base = notes(owner)
+    before = owner.get(f"{UI}/agents/{you}").json()
+    r = owner.post(ASSISTANT, json={"vault_id": base})
+    assert error(r) == (409, "setup_changed") and r.json()["chief_of_staff_id"] == you
+    assert owner.post(ASSISTANT, json={"vault_id": base, "agent_id": you + 1}).status_code == 409
+    done = owner.post(ASSISTANT, json={"vault_id": base, "agent_id": you})
+    assert done.status_code == 200 and done.json()["made"] is False
+    after = done.json()["agent"]
+    assert after["vault_grants"] == [{"vault_id": base, "level": "read"}] and after["version"] == before["version"] + 1
+    assert {k: v for k, v in after.items() if k not in ("vault_grants", "version", "modified_at")} == \
+        {k: v for k, v in before.items() if k not in ("vault_grants", "version", "modified_at")}
+    assert live(conn) == ["Chief"] and reads(owner, base) is True
+    assert owner.post(ASSISTANT, json={"vault_id": base, "agent_id": you}).json()["agent"]["version"] == after["version"]  # again: nothing
+
+
+def test_a_clearance_below_the_notes_is_said_and_never_raised(owner, app, conn, orchestrator, monkeypatch):
+    monkeypatch.setenv(NAME, FAKE)
+    base = notes(owner)
+    low = owner.post(f"{UI}/agents", json={"name": "Low", "clearance": "standard", "code": owner.code()}).json()["id"]
+    assert owner.put(f"{UI}/agents/chief-of-staff", json={"agent_id": low}).status_code == 200
+    r = owner.post(ASSISTANT, json={"vault_id": base, "agent_id": low})
+    assert error(r) == (409, "clearance") and "Access tab" in r.json()["error"]["message"]
+    assert owner.get(f"{UI}/agents/{low}").json()["vault_grants"] == [] and reads(owner, base) is False
+    # No chief of staff, and notes above a new agent's clearance: said too, and nothing made
+    assert owner.put(f"{UI}/agents/chief-of-staff", json={"agent_id": None}).status_code == 200
+    assert owner.patch(f"{UI}/integrations/{base}", json={"config": {"local": True, "level": "private"}, "code": owner.code()}).status_code == 200
+    assert error(owner.post(ASSISTANT, json={"vault_id": base})) == (409, "clearance") and live(conn) == ["Low"]
+
+
+def test_an_agent_called_assistant_already_is_never_taken_over(owner, app, conn, orchestrator, monkeypatch):
+    monkeypatch.setenv(NAME, FAKE)
+    other = owner.post(f"{UI}/agents", json={"name": "assistant"}).json()
+    r = owner.post(ASSISTANT, json={"vault_id": notes(owner)})
+    assert error(r) == (409, "name_taken") and live(conn) == ["assistant"]
+    assert owner.get(f"{UI}/agents/{other['id']}").json() == other
+
+
+def test_the_assistants_scopes_are_the_narrowest_that_pass_a_curators_report_on(owner, app, conn, orchestrator, monkeypatch):
+    """To verify on #91: the curator reports to your chief of staff with one goal assigned to it (its soul's "Reporting
+    to your chief of staff"). With a new agent's scopes, `assigned` and `write`, the assistant reads that goal and its
+    inbox item, makes one goal for you, comments, marks the report done and takes the item off its inbox, as its soul
+    says. Write alone can't read the report; `assigned` alone isn't an agent loam makes (it can't report back); `read`
+    (every goal) isn't needed. Every tool its soul names is one these scopes show it."""
+    from loam import mcp
+
+    monkeypatch.setenv(NAME, FAKE)
+    base = notes(owner)
+    a = owner.post(ASSISTANT, json={"vault_id": base}).json()["agent"]
+    curator = owner.post(f"{UI}/agents", json={"name": "curator", "scopes": ["assigned", "write", "reading"],
+                                              "vault_grants": [{"vault_id": base, "level": "write"}]}).json()
+    token = lambda agent: bearer(app, owner.post(f"{UI}/agents/{agent['id']}/tokens").json()["token"])  # noqa: E731
+    report = token(curator).post("/api/v1/goals", json={"title": "Curator: 1 items need the owner", "horizon": "day",
+                                                        "date": datetime.now(UTC).date().isoformat(), "assignee": "Assistant",
+                                                        "notes_md": "- Notes/Plans.md: two notes say opposite things. Pick one."})
+    assert report.status_code == 201, report.text
+    goal = report.json()["id"]
+    you = token(a)
+    item = next(i for i in you.get("/api/v1/inbox").json()["items"] if i["goal_id"] == goal)
+    assert you.get(f"/api/v1/goals/{goal}").json()["notes_md"].startswith("- Notes/Plans.md")
+    told = you.post("/api/v1/goals", json={"title": "1 things need you", "horizon": "day", "date": datetime.now(UTC).date().isoformat(),
+                                           "notes_md": "- Two notes about your plans say opposite things: pick one."})
+    assert told.status_code == 201, told.text
+    assert conn.execute("SELECT assignee_id FROM goal WHERE id = ?", (told.json()["id"],)).fetchone()[0] is None  # yours
+    assert you.post(f"/api/v1/goals/{goal}/comments", json={"body_md": "Passed on."}).status_code == 201
+    assert you.patch(f"/api/v1/goals/{goal}", json={"done_date": datetime.now(UTC).date().isoformat()}).status_code == 200
+    assert you.post(f"/api/v1/inbox/{item['id']}/done").status_code in (200, 204)
+    writer = owner.post(f"{UI}/agents", json={"name": "writer", "scopes": ["write"]}).json()
+    assert token(writer).get(f"/api/v1/goals/{goal}").status_code == 403
+    assert owner.post(f"{UI}/agents", json={"name": "reader", "scopes": ["assigned"]}).status_code == 422
+    shown = mcp.visible(agents.api_scopes(agents.get(conn, a["id"])))
+    named = set(re.findall(r"`([a-z_]+)`", a["soul_md"])) & {t.name for t in mcp.TOOLS}
+    assert named and named <= set(shown), named - set(shown)
