@@ -457,12 +457,15 @@
     try {
       const { id } = await api.post<{ id: number }>('/vaults/start', {});
       // written first: the write waits for the base's first sync (its run lock), which a read of its notes doesn't
-      await knowledge.create(id, FIRST, '').catch((err) => { if (!(err instanceof HttpError && err.status === 409)) throw err; });
+      await knowledge.create(id, FIRST, '').catch((err) => { // there already (another tab's) is as good as made now
+        if (!(err instanceof HttpError && err.status === 409 && err.code === 'exists')) throw err;
+      });
       await knowledge.load();
       typeIn = true;
       location.hash = noteHref(id, FIRST);
     } catch (err) {
-      toast(`Couldn’t start: ${err instanceof Error ? err.message : 'try again'}`, { tone: 'error' });
+      const busy = err instanceof HttpError && (err.code === 'busy' || err.status === 502 || err.status === 503); // its first sync, still running
+      toast(busy ? 'loam is still setting your notes up: try again in a moment' : `Couldn’t start: ${err instanceof Error ? err.message : 'try again'}`, { tone: 'error' });
     } finally {
       starting = false;
     }
@@ -1115,7 +1118,7 @@
                         aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
                 {#if !note.hidden}{#key `${note.vault_id}:${note.path}`}<span class="sharing"><ShareLink note={toShare} /></span>{/key}{/if}
               </div>
-            {:else if !note.truncated && (askable || !note.hidden)}
+            {:else if !note.truncated && !note.hidden}
               <!-- Asked about only: the selection in the reading view, or the whole note. -->
               <div class="note-actions" role="toolbar" aria-label="Note">
                 {#if askable}<button class="btn quiet" data-ask onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"

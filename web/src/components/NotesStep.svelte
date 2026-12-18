@@ -9,19 +9,30 @@
   import { api, HttpError } from '../lib/api';
   import ConnectForm from './ConnectForm.svelte';
 
-  /** onConnected: connected, so the step is done. onSkip: Skip for now. onLogin: the session ended meanwhile (a 401). */
-  let { onConnected, onSkip, onLogin }: { onConnected: () => Promise<void>; onSkip: () => void; onLogin: () => void } = $props();
+  /** onConnected: connected, so the step is done. onSkip: Skip for now. onLogin: the session ended meanwhile (a 401).
+   *  onLeave: a link out of this screen followed (to the notes in Settings → Sources), the step left as it is. */
+  let { onConnected, onSkip, onLogin, onLeave }: {
+    onConnected: () => Promise<void>; onSkip: () => void; onLogin: () => void; onLeave: () => void;
+  } = $props();
 
   let git = $state(false);
   let fields = $state({ url: '', branch: '', token: '' });
   let error = $state('');
   let busy = $state(false);
+  // The base there is, switched off or needing attention: not done, and left as it is (switched off keeps agents out);
+  // said, with where it's changed.
+  let off = $state<{ id: number; said: string } | null>(null);
 
   async function start() {
     busy = true;
     error = '';
+    off = null;
     try {
-      await api.post('/vaults/start', {});
+      const base = await api.post<{ id: number; enabled: boolean; health: string }>('/vaults/start', {});
+      if (!base.enabled || base.health === 'needs_attention') {
+        off = { id: base.id, said: base.enabled ? 'Your notes in loam need attention.' : 'Your notes in loam are switched off.' };
+        return;
+      }
       await onConnected();
     } catch (err) {
       if (err instanceof HttpError && err.status === 401) return onLogin();
@@ -36,6 +47,7 @@
   <div class="choices">
     <p class="hint">Start writing keeps your notes in loam: nothing to connect, no code. They’re in Notes, ready to write in.</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if off}<p class="error" role="alert">{off.said} <a href="#/settings/sources/{off.id}" onclick={onLeave}>See them in Settings → Sources</a></p>{/if}
     <div class="row">
       <button type="button" class="btn quiet" disabled={busy} onclick={onSkip}>Skip for now</button>
       <!-- svelte-ignore a11y_autofocus -->

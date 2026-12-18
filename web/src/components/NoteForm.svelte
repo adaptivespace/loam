@@ -90,7 +90,7 @@
         <option value={NEW}>New folder…</option>
       </select>
     </label>
-    {#if folder === NEW}<label>New folder <input class="input" bind:value={made} required autocomplete="off" placeholder="Projects/Garden" /></label>{/if}
+    {#if folder === NEW}<label>New folder <input class="input" bind:value={made} required maxlength="200" autocomplete="off" placeholder="Projects/Garden" /></label>{/if}
     {#if fileTitle(title)}<p class="path">{path}</p>{/if}
     {#if mode === 'move'}<p class="hint">{local ? 'Every link to it is rewritten.' : 'Every link to it is rewritten, in the same commit.'}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}

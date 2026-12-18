@@ -185,6 +185,23 @@ def test_a_note_written_straight_after_start_writing_waits_for_the_first_sync(ap
     assert [n["path"] for n in owner.get(f"{UI}/vaults/{iid}/notes").json()["notes"]] == ["Untitled.md"]
 
 
+def test_start_writing_on_a_base_whose_first_sync_never_started_starts_it(app, owner, conn, offline, monkeypatch):
+    with monkeypatch.context() as m:  # made, its first sync not yet started (the press that made it hasn't got there)
+        m.setattr(app.state.scheduler, "spawn_from_thread", lambda *a: False)
+        iid = add(owner).json()["id"]
+    assert owner.post(f"{UI}/vaults/start").status_code == 200
+    assert put(owner, iid, "Untitled.md", "").status_code == 201  # it waited for the sync this press started
+
+
+def test_a_name_longer_than_the_disk_takes_is_refused_in_words(app, owner, conn, offline):
+    iid = owner.post(f"{UI}/vaults/start").json()["id"]
+    drive(app, app.state.scheduler.wait_idle())
+    for path in (f"{'é' * 128}/Note.md", f"{'x' * 253}.md"):
+        refused = put(owner, iid, path, "x")
+        assert refused.status_code == 422 and "at most 255 bytes" in refused.text, refused.text
+    assert put(owner, iid, f"{'x' * 252}.md", "x").status_code == 201
+
+
 def test_the_page_learns_whether_an_agent_may_read_it_now(app, owner, conn, offline, mint):
     iid = owner.post(f"{UI}/vaults/start").json()["id"]
     drive(app, app.state.scheduler.wait_idle())
@@ -201,6 +218,10 @@ def test_the_page_learns_whether_an_agent_may_read_it_now(app, owner, conn, offl
     assert owner.patch(f"{UI}/agents/{a}", json={"state": "paused"}).status_code == 200
     assert reads() is False  # the panel asks enabled agents only
     assert owner.patch(f"{UI}/agents/{a}", json={"state": "enabled"}).status_code == 200
+    assert reads() is True
+    assert owner.patch(f"{INT}/{iid}", json={"enabled": False}).status_code == 200
+    assert reads() is False  # switched off: no agent reads it
+    assert owner.patch(f"{INT}/{iid}", json={"enabled": True}).status_code == 200
     assert reads() is True
     with db.write(conn):  # a grant that reads nothing: the base above the agent's clearance (ADR 0066)
         conn.execute("UPDATE agent SET clearance = 'standard' WHERE id = ?", (a,))

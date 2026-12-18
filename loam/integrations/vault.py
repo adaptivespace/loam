@@ -64,6 +64,7 @@ SOURCE_ID = "notes"
 RULES = 5  # how a listing decides what's a note: 2, hidden paths whatever the case; 3, tool folders at any depth;
 # 4, links into a vault by name, which the notes listed before it don't have; 5, `private` (`marked`)
 GIT = "git"  # the binary, from PATH
+NAME_MAX = 255  # bytes in a file's or a folder's name, as Linux's and macOS's disks take it
 GIT_TIMEOUT = 100.0  # seconds a git command may take; a clone, CLONE_TIMEOUT
 CLONE_TIMEOUT = 780.0  # a first clone of a large vault (some are hundreds of MB on GitHub)
 RUN_TIMEOUT = 900.0  # the scheduler's limit for one of a vault's runs (Vault.run_timeout): a clone, then the rest
@@ -1452,6 +1453,8 @@ class Vault:
                                      and "/" in path and nfc(path.split("/", 1)[0]).casefold() == "attachments"):
             raise Refused("only your owner adds a file, and only a new one in Attachments/ that isn't a note")
         for p in (path, renamed):
+            if p is not None and any(len(part.encode()) > NAME_MAX for part in p.split("/")):  # the disk's limit: else an OSError
+                raise Refused(f"a note's or a folder's name is at most {NAME_MAX} bytes: give it a shorter one")
             if p is not None and not p.endswith(".md") and data is None:
                 raise Refused("only Markdown notes (.md) can be written")
             if p is not None and concealed(p, hidden):

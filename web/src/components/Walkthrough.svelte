@@ -222,7 +222,7 @@
     <ReaderInboxStep onConnected={() => run(() => leave('reader_inbox', 'done'))} onSkip={() => skip('reader_inbox')} {onLogin} />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   {:else if at === 'notes'}
-    <NotesStep onConnected={() => run(() => leave('notes', 'done'))} onSkip={() => skip('notes')} {onLogin} />
+    <NotesStep onConnected={() => run(() => leave('notes', 'done'))} onSkip={() => skip('notes')} {onLogin} onLeave={onDone} />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   {:else if at === 'agents'}
     <AgentsStep onDone={() => run(() => leave('agents', 'done'))} onSkip={() => skip('agents')} {onLogin} />

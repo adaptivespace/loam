@@ -147,6 +147,39 @@ test('Ask an agent shows once an agent may read the notes, and goes with its gra
   await expect(page.getByRole('button', { name: 'Ask an agent' })).toHaveCount(0);
 });
 
+test('a first sync slower than the first note’s write: Start writing says so and opens nothing; pressed again, it does', async ({ page, fresh }) => {
+  await firstRun(page, fresh.token);
+  const busy = '**/ui/api/vaults/*/notes/Untitled.md';
+  await page.route(busy, (r) => r.request().method() === 'PUT' // the run lock held past the write's wait (scheduler.WRITE_WAIT)
+    ? r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'busy', message: 'The vault is syncing; try again in a moment' } }) })
+    : r.fallback());
+  await page.goto('/#/knowledge');
+  await page.getByRole('button', { name: 'Start writing' }).click();
+  await expect(page.getByText('loam is still setting your notes up: try again in a moment')).toBeVisible();
+  expect(page.url()).not.toContain('/n/');
+  await expect(page.getByText('This note isn’t there any more, or is hidden.')).toHaveCount(0);
+  await page.unroute(busy);
+  await page.getByRole('button', { name: 'Start writing' }).click(); // the base there is, and its first note now
+  await expect(pane(page).getByRole('heading', { name: 'Untitled', level: 1 })).toBeVisible();
+});
+
+test('Setup’s Start writing on notes switched off says so, links to them, and leaves them off', async ({ page, fresh }) => {
+  await firstRun(page, fresh.token);
+  await startWriting(page);
+  const headers = await writeHeaders(page);
+  const [{ id }] = (await (await page.request.get('/ui/api/vaults')).json()).vaults;
+  expect((await page.request.patch(`/ui/api/integrations/${id}`, { headers, data: { enabled: false } })).status()).toBe(200);
+  await page.goto('/#/settings/setup');
+  await page.getByRole('button', { name: 'Do it now: Your notes' }).click();
+  await page.getByRole('button', { name: 'Start writing' }).click();
+  await expect(page.getByRole('alert')).toContainText('Your notes in loam are switched off.');
+  await expect(page.getByRole('heading', { name: 'Your notes' })).toBeVisible(); // not done: still here
+  expect((await (await page.request.get(`/ui/api/integrations/${id}`)).json()).enabled).toBe(false);
+  await page.getByRole('link', { name: 'See them in Settings → Sources' }).click();
+  await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+  expect(page.url()).toContain(`#/settings/sources/${id}`);
+});
+
 test.describe('with a backup folder', () => {
   const FOLDER = mkdtempSync(join(tmpdir(), 'loam-backups-'));
   test.use({ freshEnv: { LOAM_BACKUP_MOUNT: FOLDER, LOAM_BACKUP_DIR: '/home/sam/loam-backups' } });
