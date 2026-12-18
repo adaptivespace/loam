@@ -602,7 +602,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
         return written
     head = vault.Repo(writer.ctx).head()
     with db.write(conn):  # a note in a hidden path is never an item, whoever wrote it (ADR 0019); a file never is
-        if "data" not in op.fields:
+        if "data" not in op.fields and op.action != "batch":  # a batch's notes are all `also`
             store.store_item(conn, acc.source, kind, None if hidden(acc, written.remote_key) else written.item, written.remote_key)
         for key in written.removed:
             store.store_item(conn, acc.source, kind, None, key)
@@ -616,7 +616,8 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
                          (store.now_iso(), principal, run_id, acc.id, written.remote_key, action, head, over[-1] if over else None, written.etag))
         if then is not None:
             then(written)
-    store.add_log(conn, acc.id, trigger="write", action="write", outcome="ok", message=f"{acc.source['name']}: {op.action} {written.remote_key}",
+    what = written.remote_key if op.action == "batch" else f"{op.action} {written.remote_key}"  # a batch's: its commit message
+    store.add_log(conn, acc.id, trigger="write", action="write", outcome="ok", message=f"{acc.source['name']}: {what}",
                   details={"remote_key": written.remote_key, "commit": head}, by=principal)
     return written
 
@@ -1450,10 +1451,13 @@ def _file(request: Request, acc: Access, path: str) -> Response:
     headers = {"X-Content-Type-Options": "nosniff"}  # and loam's CSP (loam.auth): no script runs, even from a file opened directly
     if suffix in INLINE:
         return Response(repo.blob(sha), media_type=INLINE[suffix], headers=headers)
-    name = vault.PurePosixPath(path).name
+    return Response(repo.blob(sha), media_type="application/octet-stream", headers=headers | download(vault.PurePosixPath(path).name))
+
+
+def download(name: str) -> dict[str, str]:
+    """The header that makes a response a download named `name`."""
     plain = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in name)  # headers are Latin-1: the name itself goes as UTF-8
-    disposition = f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
-    return Response(repo.blob(sha), media_type="application/octet-stream", headers=headers | {"Content-Disposition": disposition})
+    return {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"}
 
 
 @owner_router.get("/vaults/{vault_id}/files")
