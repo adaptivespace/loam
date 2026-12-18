@@ -38,7 +38,7 @@ export const CHECKLIST: Record<StepName, Item> = {
     waiting: { said: 'Connected. loam reads nothing from it until you confirm there that its mails may be imported and deleted.',
                where: 'Confirm in the Reader’s settings', href: '#/reader/settings' },
   },
-  notes: { label: 'Your notes', what: 'A git repository of your Markdown notes, such as an Obsidian vault, that loam reads and writes.' },
+  notes: { label: 'Your notes', what: 'Notes you write in loam, or the git repository you keep them in already.' },
   agents: {
     label: 'Agents', what: 'Your Claude or ChatGPT subscription, and the agent your other agents report to.',
     // loam.agent_setup.here: the runner built on this computer and its orchestrator answering, set up there

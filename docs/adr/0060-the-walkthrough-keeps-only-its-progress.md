@@ -31,3 +31,11 @@
   - **An older instance's steps count as done though nobody did them:** its owner set the name and the zone their own way already (USER.md, `LOAM_TIMEZONE`), and a checklist item for them would be noise.
 
 Status: accepted; implemented in the third slice, part b; the checklist's own items in its fifth slice (ADR 0062), and agents in its sixth.
+
+**Amendment (#90): "Your notes" offers notes kept in loam first.**
+- **Context:** notes no longer need a git repository (ADR 0072), and someone who only wants to write shouldn't be asked for an address, a branch and a token.
+- **Facing:** nothing to type, no code; the checklist's rule unchanged; a git repository still connected as before.
+- **We decided for:** the item's screen (NotesStep.svelte) shows two choices, as the Notes page does. **Start writing** makes the notes base kept in loam (`POST /vaults/start`: the one there is, or one made now, called Notes, `restricted`), and the item is done. **"I keep my notes in a git repository"** opens the form it had (`POST /vaults/connect`). Done is read as before: a `vault` integration switched on that doesn't need attention (`instance.CHECKLIST_ONLY`), which the base kept in loam is from the moment it's made, so the rule doesn't change. Its words name neither GitHub nor Obsidian, but in the git form.
+- **And neglected:** making the base on install (the owner's decision, #97: at the first Start writing); a third state for "kept in loam" on the checklist (done is done).
+- **To achieve:** a fresh install's notes in one press, from Setup or the Notes page alike.
+- **Accepting that:** Setup's Start writing makes the base and leaves the first note to the Notes page; a git user who opened the screen goes one click further to the form.

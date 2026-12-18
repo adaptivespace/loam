@@ -35,7 +35,7 @@
   - **One pathological start:** a source made after such a restore may find a git vault's old clone in its folder. It needs attention rather than clearing it; deleted and added again, it gets a new folder.
   - **A write costs a few more git commands and disk syncs** than a git vault's, and no network.
 
-Status: accepted; implemented in #88; in loam's backup (#89, below). The easy way in from the Notes page is #90.
+Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is).
 
 **Amendment (#89): the notes are in loam's backup, and a restore takes them back.**
 - **Context:** the base is the only copy of someone's notes, and loam's backup left vaults out (ADR 0019). Every way loam is backed up and restored must hold them: the nightly backup, `scripts/backup.sh`, the backup before an update, `scripts/restore.sh` and its `--undo`, and `update.sh --restore`.

@@ -439,6 +439,13 @@ def vault_level(conn: sqlite3.Connection, agent_id: int, vault_id: int) -> str |
     return min(grant["level"], vault_ceiling(found), key=VAULT_LEVELS.index)
 
 
+def vault_read(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Whether an agent you can ask (live, not paused) may read the vault now: switched on, and the agent's grant
+    reading something there (`vault_level`). What the Notes page asks before it offers Ask an agent (ADR 0046)."""
+    return bool(row["enabled"]) and any(vault_level(conn, a["id"], row["id"]) for a in conn.execute(
+        "SELECT id FROM agent WHERE deleted_at IS NULL AND state = 'enabled'"))
+
+
 def vault_dormant(conn: sqlite3.Connection, agent_id: int, vault_id: int) -> bool:
     """Whether the live agent has a grant on the vault that reads nothing, the vault being above its clearance (ADR
     0066): loam.notes answers `403 clearance` for it, where no grant at all is `404`."""

@@ -1,10 +1,11 @@
 <script lang="ts">
   // A new note, or a note renamed or moved. A new one: its vault, its type (which picks the folder most notes of
   // that type are in, lib/noteedit `kinds`), its title and folder; it starts with its frontmatter. Renaming or moving:
-  // a new title or folder for the note, every link to it rewritten in the same commit (loam/notes.py).
+  // a new title or folder for the note, every link to it rewritten in the same commit (loam/notes.py). Either can go into a
+  // new folder (New folder…, #90): an empty base has none to offer.
   import { onMount, tick } from 'svelte';
   import type { Entry, Vault } from '../lib/knowledge';
-  import { fileTitle, folders, kinds, pathFor, type Submit } from '../lib/noteedit';
+  import { fileTitle, folderPath, folders, kinds, pathFor, type Submit } from '../lib/noteedit';
 
   let { mode, vaults, notesOf, start, onsubmit, onclose }: {
     mode: 'new' | 'move';
@@ -30,7 +31,10 @@
   const notes = $derived(notesOf(vault));
   const types = $derived(kinds(notes));
   const places = $derived(folders(notes));
-  const path = $derived(pathFor(folder, title));
+  const NEW = '\n'; // the folder list's New folder…: no folder's name has a line break
+  let made = $state(''); // the new folder, as typed
+  const path = $derived(pathFor(folder === NEW ? folderPath(made) : folder, title));
+  const local = $derived(!!vaults.find((v) => v.id === vault)?.local); // kept in loam: no commit to name
 
   // A type picked (a new note): the folder its notes are in, unless you chose one yourself.
   // svelte-ignore state_referenced_locally
@@ -46,6 +50,7 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (!fileTitle(title)) return void (error = 'Give it a title.');
+    if (folder === NEW && !folderPath(made)) return void (error = 'Give the new folder a name.');
     busy = true;
     error = (await onsubmit({ vault, path, title: title.trim(), type: type || null })) ?? '';
     busy = false;
@@ -81,11 +86,13 @@
     <label>Title <input class="input" bind:this={titleEl} bind:value={title} required autocomplete="off" /></label>
     <label>Folder
       <select class="input" bind:value={folder} onchange={() => (chose = true)}>
-        {#each places as f (f)}<option value={f}>{f || 'The vault’s top'}</option>{/each}
+        {#each places as f (f)}<option value={f}>{f || (local ? 'Top level' : 'The vault’s top')}</option>{/each}
+        <option value={NEW}>New folder…</option>
       </select>
     </label>
+    {#if folder === NEW}<label>New folder <input class="input" bind:value={made} required autocomplete="off" placeholder="Projects/Garden" /></label>{/if}
     {#if fileTitle(title)}<p class="path">{path}</p>{/if}
-    {#if mode === 'move'}<p class="hint">Every link to it is rewritten, in the same commit.</p>{/if}
+    {#if mode === 'move'}<p class="hint">{local ? 'Every link to it is rewritten.' : 'Every link to it is rewritten, in the same commit.'}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <button type="button" class="btn quiet" onclick={onclose}>Cancel</button>

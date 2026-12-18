@@ -74,8 +74,8 @@
     },
     notes: {
       title: 'Your notes',
-      sub: 'A git repository that holds your Markdown notes, e.g. an Obsidian vault. loam reads your notes from it, and writes the ones changed in loam back to it, each change a commit.',
-      meta: 'Takes five minutes · optional, so skip it if you like · remove it any time in Settings → Sources',
+      sub: 'Write your notes in loam, in Markdown, linked to each other. Or connect the git repository you keep them in already: loam reads them from it, and writes the ones changed in loam back to it.',
+      meta: 'Takes a moment · optional, so skip it if you like · a git repository can be removed any time in Settings → Sources',
     },
     agents: {
       title: 'Agents',

@@ -4,11 +4,12 @@
 import { expect, test } from './fixtures';
 import { openPage, themeTabs } from './helpers';
 
-test('Notes opens from Explore, and says how to connect a vault when there is none', async ({ page }) => {
+test('Notes opens from Explore, and offers Start writing or a git repository when there is no vault', async ({ page }) => {
   await page.goto('/');
   await openPage(page, 'Explore', 'Notes');
   await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
-  await expect(page.getByText('Connect a vault')).toBeVisible(); // none connected in this spec
+  await expect(page.getByRole('button', { name: 'Start writing' })).toBeVisible(); // none connected in this spec
+  await expect(page.getByRole('link', { name: 'I keep my notes in a git repository' })).toHaveAttribute('href', '#/settings/sources/new');
   await openPage(page, 'Plan', 'Horizons');
   await expect(page.getByRole('region', { name: 'Day' })).toBeVisible();
 });

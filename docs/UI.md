@@ -171,6 +171,12 @@ The one place for everything that waits for you, from every theme: nothing that 
 
 **Notes** (Explore), **Highlights** (Read) (list and detail) follow the same list title, fold, overlay and surface rules, with their own content and behaviour.
 
+**Notes** (#90)
+- With no vault, the list says in one line what Notes is, with **Start writing** and a quieter link, "I keep my notes in a git repository" (Settings → Sources → Add). Start writing makes the notes base kept in loam, called Notes (ADR 0072), or takes the one another tab made, and opens its first note, Untitled, the caret in it. Setup's "Your notes" offers the same two.
+- **New note** and Rename or move offer **New folder…** after the folders there are: an empty base has none.
+- **Ask an agent** (the toolbar's, the phone bar's ◎, ⌘J and the selection's menu) shows only while an agent may read the note (ADR 0046's amendment).
+- A base kept in loam is worded as loam's own: no GitHub or Obsidian ("Saved", "Top level"). While loam has no backup folder, the list says "Your notes aren’t backed up", linking to Settings → Backups.
+
 **Settings** (alone, beside the themes; its own layout: the menu on the left from 700 px, on a phone the menu as an index page, each page with its way back to it)
 - The menu, five groups, then **Log out** at its foot:
   - **loam**: About, Appearance, Backups, Setup (with its quiet "N left");

@@ -729,6 +729,9 @@ def _vault_json(conn: sqlite3.Connection, row: sqlite3.Row, level: str, owner: b
     return {"id": row["id"], "name": row["name"], "tag": tags[0] if tags else None, "branch": status.get("branch"), "head": status.get("head"),
             "note_count": count - len(withheld), "health": row["health"], "level": level,
             "source_level": agents.vault_level_of(row),  # the vault's own level (ADR 0066); `level` is what the caller may do
+            "local": bool(config.get("local")),  # notes kept in loam (ADR 0072), with no git host
+            # yours alone: whether an agent may read it now, so the page offers Ask an agent (ADR 0046)
+            **({"agent_reads": agents.vault_read(conn, row)} if owner else {}),
             "obsidian_vault": config.get("obsidian_vault") or None,  # the name links from other vaults reach it by
             # notes that only take additions at their end (log.md), filtered as `conflicts`: an agent never learns a hidden name,
             # nor a withheld #private one

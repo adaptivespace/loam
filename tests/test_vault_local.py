@@ -15,9 +15,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import BASE
+from conftest import BASE, cleared
 from fake_vault import APPEND_ONLY, HIDDEN, NOTES, REAL_GIT, VaultRemote, git
 from test_integrations import INT, detail, drive, sync
+from test_mcp import bearer
 from test_notes import (  # noqa: F401  (run here on a base kept in loam: `remote` and `base` below are this file's)
     make, setup, test_a_changes_file_shows_its_diff_and_nothing_hidden_or_off_the_branch,
     test_a_note_has_its_text_resolved_links_backlinks_and_provenance,
@@ -161,6 +162,48 @@ def test_theres_one_at_most(owner, conn, offline):
     again = add(owner, name="More")
     assert again.status_code == 422 and "you have it already: Notes" in again.text
     assert len(store.list_integrations(conn)) == 1
+
+
+def test_start_writing_makes_it_once_and_answers_the_same_one_again(app, owner, conn, offline):
+    with ThreadPoolExecutor(3) as pool:  # three presses at once, as from three tabs
+        answers = list(pool.map(lambda _: owner.post(f"{UI}/vaults/start"), range(3)))
+    drive(app, app.state.scheduler.wait_idle())
+    assert sorted(a.status_code for a in answers) == [200, 200, 201], [a.text for a in answers]
+    assert len({a.json()["id"] for a in answers}) == 1
+    [row] = store.list_integrations(conn)
+    d = detail(owner, row["id"])
+    assert (d["name"], d["enabled"], d["health"], d["config"]["local"], d["config"]["level"], d["secret_refs"]) == ("Notes", True, "ok", True, "restricted", {})
+    assert put(owner, row["id"], "Untitled.md", "").status_code == 201
+    again = owner.post(f"{UI}/vaults/start")
+    assert again.status_code == 200 and again.json()["id"] == row["id"] and len(store.list_integrations(conn)) == 1
+
+
+def test_the_page_learns_whether_an_agent_may_read_it_now(app, owner, conn, offline, mint):
+    iid = owner.post(f"{UI}/vaults/start").json()["id"]
+    drive(app, app.state.scheduler.wait_idle())
+
+    def reads() -> bool:
+        [v] = owner.get(f"{UI}/vaults").json()["vaults"]
+        return v["local"] and v["agent_reads"]
+
+    assert reads() is False
+    agent = owner.post(f"{UI}/agents", json=cleared(owner, {"name": "assistant", "scopes": ["write"], "vault_grants": [{"vault_id": iid, "level": "read"}]}))
+    assert agent.status_code == 201, agent.text
+    a = agent.json()["id"]
+    assert reads() is True
+    assert owner.patch(f"{UI}/agents/{a}", json={"state": "paused"}).status_code == 200
+    assert reads() is False  # the panel asks enabled agents only
+    assert owner.patch(f"{UI}/agents/{a}", json={"state": "enabled"}).status_code == 200
+    assert reads() is True
+    with db.write(conn):  # a grant that reads nothing: the base above the agent's clearance (ADR 0066)
+        conn.execute("UPDATE agent SET clearance = 'standard' WHERE id = ?", (a,))
+    assert reads() is False
+    with db.write(conn):
+        conn.execute("UPDATE agent SET clearance = 'restricted' WHERE id = ?", (a,))
+    issued = owner.post(f"{UI}/agents/{a}/tokens").json()["token"]
+    assert "agent_reads" not in bearer(app, issued).get("/api/v1/vaults").json()["vaults"][0]  # yours alone: no agent learns of another's grants
+    assert owner.patch(f"{UI}/agents/{a}", json={"vault_grants": []}).status_code == 200
+    assert reads() is False
 
 
 def test_a_git_vaults_config_is_checked_as_before_and_a_kept_one_has_no_address():
