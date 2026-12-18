@@ -49,6 +49,7 @@ from loam.integrations import core, store, vault
 # The wiki's folders (loam/defaults/curator/AGENTS.md), inside the curator's folder, and the type each note there has.
 FOLDERS = {"Concepts": "concept", "People": "person", "Sources": "source", "Journal": "journal", "Notes": "note"}
 PLACES_MAX = 200  # places in one propose_places
+CHANGED_SHOWN = 20  # paths of notes changed since, in its answer: changed_total counts them all
 TASK_TITLE = "Propose places for your owner's notes"
 TASK_NOTES = """Vault: {vault_id}
 
@@ -188,8 +189,9 @@ class PlacesIn(BaseModel):
 
 @router.post("/vaults/{vault_id}/organise/places")
 def post_places(conn: Conn, request: Request, vault_id: int, body: PlacesIn) -> dict:
-    """The caller's places for notes it was offered: each kept while the note is as it read it (`sha`); `{"placed",
-    "changed", "pending"}`, `changed` the paths of those that weren't. Moves nothing. A path not offered, or not one it may
+    """The caller's places for notes it was offered: each kept while the note is as it read it (`sha`) and has none yet
+    (a place given is final); `{"placed", "changed", "changed_total", "pending"}`, `changed` the first CHANGED_SHOWN
+    paths of those whose note changed. Moves nothing. A path not offered, or not one it may
     read, is `422`, nothing kept."""
     acc, row = _asked(conn, request, vault_id)
     with db.write(conn):
@@ -198,11 +200,14 @@ def post_places(conn: Conn, request: Request, vault_id: int, body: PlacesIn) -> 
         if bad := [p.path for p in body.places if p.path not in offered or not notes.listed(acc, p.path)]:
             raise ApiError(422, "not_offered", f"{bad[0]} wasn't offered to you: place only the notes organise_inputs gives")
         changed = [p.path for p in body.places if index.get(p.path, {}).get("etag") != p.sha]
-        conn.executemany("UPDATE note_organise_place SET blob = ?, folder = ?, summary = ? WHERE organise_id = ? AND path = ?",
-                         [(p.sha, p.folder, p.summary, row["id"], p.path) for p in body.places if p.path not in changed])
+        placed = 0
+        for p in body.places:  # a place given is final: what your preview shows never changes under it
+            if p.path not in changed:
+                placed += conn.execute("UPDATE note_organise_place SET blob = ?, folder = ?, summary = ? WHERE organise_id = ? AND path = ?"
+                                       " AND folder IS NULL", (p.sha, p.folder, p.summary, row["id"], p.path)).rowcount
         pending = sum(1 for (p,) in conn.execute("SELECT path FROM note_organise_place WHERE organise_id = ? AND folder IS NULL", (row["id"],))
                       if p in index and notes.listed(acc, p))
-    return {"placed": len(body.places) - len(changed), "changed": changed, "pending": pending}
+    return {"placed": placed, "changed": changed[:CHANGED_SHOWN], "changed_total": len(changed), "pending": pending}
 
 
 # --- the plan -----------------------------------------------------------------------------------------------------------
@@ -267,8 +272,6 @@ def plan(conn: sqlite3.Connection, acc: notes.Access, repo: vault.Repo, row: sql
                             (row["id"],)).fetchall()
     for r in proposed:
         path = r["path"]
-        if path in leave:
-            continue
         if path not in index or path not in tree:
             out.left.append({"path": path, "why": "It was moved or deleted after the curator proposed a place for it."})
         elif index[path]["etag"] != r["blob"] or tree[path] != r["blob"]:
@@ -280,8 +283,9 @@ def plan(conn: sqlite3.Connection, acc: notes.Access, repo: vault.Repo, row: sql
             if to != path and (taken := names.clash(to)):
                 out.left.append({"path": path, "why": f"A note is at {taken} already, so it stays where it is."})
                 continue
-            names.add(to)
-            out.places[path] = (to, r["folder"])
+            names.add(to)  # an unticked note keeps its place too: what the preview said stays, stays
+            if path not in leave:
+                out.places[path] = (to, r["folder"])
     texts = {p: repo.blob(tree[p]) for p in out.places}
     dates = _dates(repo, set(out.places), tz)
     summary = {r["path"]: r["summary"] for r in proposed}
@@ -419,7 +423,7 @@ def _write(conn: sqlite3.Connection, request: Request, acc: notes.Access, planne
     back = {new: old for old, new in planned.moves.items()}
     body = json.dumps({"moved": sorted([old, new] for old, new in planned.moves.items())}, ensure_ascii=False)
     files = {p: (None if c is None else (lambda c=c: c)) for p, c in planned.files.items()}
-    op = core.WriteOp("batch", fields={"files": files, "over": planned.over, "head": planned.head, "message": f"{message}\n\n{body}"})
+    op = core.WriteOp("batch", fields={"files": files, "over": planned.over, "head": planned.head, "message": message, "details": body})
 
     def then(written: core.Written) -> None:
         at = store.now_iso()

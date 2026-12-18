@@ -1762,8 +1762,9 @@ class Vault:
         and the folder last: stopped before the branch moves, the base is as it was, and after, the next settle finishes it.
         A folder that can't follow (`reset --hard` fails) takes the branch back: the cursor never moved, so nothing is lost.
         A new path is refused where anything is, in git (a link too) or in the folder, or where there isn't room for it all;
-        `over`, the paths of notes there it may write over (a note whose links a move rewrites, Organise my notes). Each
-        note keeps the date its history gives it (`Repo.committed`). `Written.remote_key` is the message, for the log."""
+        `over`, the paths of notes there it may write over (a note whose links a move rewrites, Organise my notes);
+        `details`, more of the commit's message after a blank line (Organise's moves). Each note keeps the date its history
+        gives it (`Repo.committed`). `Written.remote_key` is the message's first line, for the log."""
         files: dict[str, Any] = op.fields["files"]
         over = frozenset(op.fields.get("over", ()))
         head, message = repo.head(), op.fields["message"]
@@ -1806,8 +1807,9 @@ class Vault:
                     written.append((path, blob_sha(data), data if len(data) <= MARK_MAX else None, len(data)))
             repo.git("update-index", "-z", "--index-info", stdin="".join(f"{line}\0" for line in lines).encode("utf-8"), index=index)
             who = f"loam ({op.fields.get('author') or 'me'})"
-            commit = repo.git("commit-tree", repo.git("write-tree", index=index).stdout.decode().strip(), "-p", head, "-m", message,
-                              author=who).stdout.decode().strip()
+            text = message + (f"\n\n{op.fields['details']}" if op.fields.get("details") else "")  # on stdin: no argument's limit
+            commit = repo.git("commit-tree", repo.git("write-tree", index=index).stdout.decode().strip(), "-p", head, "-F", "-",
+                              author=who, stdin=text.encode("utf-8")).stdout.decode().strip()
             new = [p for p, r in files.items() if r is not None and p not in over]
             folders = {f for p in new for f in PurePosixPath(p).parents if str(f) != "." and not (repo.dir / f).exists()}
             if (free := shutil.disk_usage(repo.dir).free) < size + ROOM:  # the folder must take it all, or the base would stall

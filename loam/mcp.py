@@ -656,8 +656,9 @@ TOOLS: list[Tool] = [
          "Propose a place for notes organise_inputs gave you: for each, its path and sha as given, the folder it belongs in"
          " (one of organise_inputs' folders: Notes for anything else) and what it says in one line of your own words. This"
          " moves nothing: your owner looks at the places and decides, and loam moves them. Answers how many it kept"
-         " (`placed`), the paths of those that changed since you read them (`changed`: not kept, they come again) and how"
-         " many still wait (`pending`). A path you weren't given is a 422, and nothing is kept.",
+         " (`placed`; a note you placed already keeps its first place), the paths of those that changed since you read them"
+         " (`changed`, the first 20, `changed_total` all: not kept, they come again) and how many still wait (`pending`). A path"
+         " you weren't given is a 422, and nothing is kept.",
          {"vault_id": VAULT_ID, "places": {"type": "array", "minItems": 1, "maxItems": 200, "items": {
              "type": "object", "additionalProperties": False, "required": ["path", "sha", "folder", "summary"], "properties": {
                  "path": _s("The note's path, as organise_inputs gave it"), "sha": _s("Its sha, as organise_inputs gave it"),

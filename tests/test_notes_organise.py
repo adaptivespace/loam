@@ -4,11 +4,12 @@ that they lack; Put them back reverses it, keeping what you changed since. No no
 each keeps its own dates. Every note and name is made up."""
 
 import json
+import subprocess
 from contextlib import closing
 
 import pytest
 
-from fake_vault import git
+from fake_vault import REAL_GIT, git
 from test_integrations import drive, sync
 from test_make_intelligent import press, ready, write  # noqa: F401 (ready: a fixture)
 from test_mcp import bearer
@@ -20,6 +21,21 @@ from loam.integrations import vault
 UI = "/ui/api"
 API = "/api/v1"
 MINE = "Daily/2026-12-01.md"  # `ready`'s note, there before
+OLD = "2026-10-01"  # the day the notes committed by `backdated` last changed
+
+
+def backdated(app, settings, base: int, files: dict[str, str]) -> None:
+    """Notes committed in the base's folder as if on OLD, as a note of weeks ago is, then synced."""
+    folder = folder_of(settings, base)
+    for path, text in files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(text)
+    when = f"{OLD}T09:00:00+00:00"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(folder), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "loam (me)", "GIT_AUTHOR_EMAIL": "loam@localhost",
+           "GIT_COMMITTER_NAME": "loam (me)", "GIT_COMMITTER_EMAIL": "loam@localhost", "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+    for args in (("add", "-A"), ("commit", "-q", "-m", "Weeks ago")):
+        subprocess.run([REAL_GIT, *args], cwd=folder, check=True, capture_output=True, env=env)
+    sync(app, base)
 
 
 def curator_of(app, owner, conn):
@@ -76,14 +92,14 @@ def organise(owner, base: int, leave=()) -> dict:
 
 
 @pytest.fixture
-def mixed(owner, ready) -> int:
-    """`ready`'s base with notes of every kind, some linked, one with properties of its own, one #private, then made
-    intelligent."""
+def mixed(owner, app, settings, ready) -> int:
+    """`ready`'s base with notes of every kind, some linked, one with properties of its own, one #private, two of weeks
+    ago, then made intelligent."""
     write(owner, ready, "Ideas/Compost.md", "Scraps become soil.\n")
     write(owner, ready, "Ideas/Shed.md", "---\ntitle: My shed\ntype: idea\n---\nSee [[Ideas/Compost]] and [[Compost]] and [[Compost|the heap]].\n")
-    write(owner, ready, "Work/Plan.md", "The work plan.\n")
+    backdated(app, settings, ready, {"Work/Plan.md": "The work plan, after [[Ideas/Compost]].\n", "Old/Garden.md": "Beds by the wall.\n"})
     write(owner, ready, "Home/Plan.md", "The home plan.\n")
-    write(owner, ready, "Diary/Secret.md", "Mine alone. #private\n")
+    write(owner, ready, "Diary/Secret.md", "Mine alone, by [[Ideas/Compost]]. #private\n")
     write(owner, ready, "Ideas/Empty.md", "")
     write(owner, ready, "Ideas/By an agent.md", "---\nwritten_by: agent\n---\nAn agent's note.\n")
     write(owner, ready, "Crlf.md", "First line.\r\nSecond line.\r\n")
@@ -100,11 +116,11 @@ def test_the_press_asks_the_curator_and_nothing_moves(owner, app, conn, mixed, s
     assert task is not None and f"Vault: {mixed}" in task["notes_md"]
     assert conn.execute("SELECT 1 FROM inbox_item WHERE goal_id = ? AND kind = 'assigned'", (task["id"],)).fetchone()  # it reaches it at once
     got = state(owner, mixed)
-    assert (got["state"], got["placed"], got["offered"]) == ("asking", 0, 6)
+    assert (got["state"], got["placed"], got["offered"]) == ("asking", 0, 7)
     agent = curator_of(app, owner, conn)
     given = agent.get(f"{API}/vaults/{mixed}/organise/inputs").json()
-    assert sorted(n["path"] for n in given["notes"]) == ["Crlf.md", MINE, "Home/Plan.md", "Ideas/Compost.md", "Ideas/Shed.md", "Work/Plan.md"]
-    assert given["pending"] == 6 and given["folders"] == list(notes_organise.FOLDERS)
+    assert sorted(n["path"] for n in given["notes"]) == ["Crlf.md", MINE, "Home/Plan.md", "Ideas/Compost.md", "Ideas/Shed.md", "Old/Garden.md", "Work/Plan.md"]
+    assert given["pending"] == 7 and given["folders"] == list(notes_organise.FOLDERS)
     shed = next(n for n in given["notes"] if n["path"] == "Ideas/Shed.md")
     assert (shed["title"], shed["folder"], shed["text"]) == ("My shed", "Ideas", "See [[Ideas/Compost]] and [[Compost]] and [[Compost|the heap]].")
     assert git(folder, "rev-parse", "HEAD") == was
@@ -147,53 +163,98 @@ def test_the_curator_proposes_and_cannot_move_a_note(owner, app, conn, mixed, se
 
 def test_organise_moves_them_in_one_commit_and_changes_no_word(owner, app, conn, mixed, settings):
     """Criteria 1–5: the preview by folder; one unticked stays; one commit; only properties added, your own kept; links
-    by name as they are, one that spells out a folder updated; two of one name never land on one path; a note changed
-    after the proposal left out and listed; each note keeps its dates, also listed again from git alone."""
+    by name as they are, one that spells out a folder updated, in notes that stay too; two of one name never land on one
+    path, an unticked one keeping its place; a note changed after the proposal left out and listed; each note keeps its
+    dates, also listed again from git alone; none becomes new material."""
     folder = folder_of(settings, mixed)
     agent = curator_of(app, owner, conn)
     before = {p: read(owner, mixed, p)["body"] for p in ("Ideas/Compost.md", "Ideas/Shed.md", "Crlf.md", MINE, "Work/Plan.md")}
     dates = updated(owner, mixed)
+    assert dates["Old/Garden.md"].startswith(OLD) and dates["Work/Plan.md"].startswith(OLD)
     assert propose(agent, mixed, {"Ideas/Compost.md": "Concepts", MINE: "Journal"})["pending"] == 0
     got = state(owner, mixed)
-    assert got["state"] == "ready" and got["private"] == 1 and got["relinked"] == 0  # Shed is moved itself
+    assert got["state"] == "ready" and got["private"] == 1 and got["relinked"] == 2  # Work's Plan and the #private one; Shed moves itself
     by = {f["folder"]: [n["path"] for n in f["notes"]] for f in got["folders"]}
     assert by["Concepts"] == ["Ideas/Compost.md"] and by["Journal"] == [MINE]
-    assert sorted(by["Notes"]) == ["Crlf.md", "Home/Plan.md", "Ideas/Shed.md"]
+    assert sorted(by["Notes"]) == ["Crlf.md", "Home/Plan.md", "Ideas/Shed.md", "Old/Garden.md"]
     assert got["left"] == [{"path": "Work/Plan.md", "why": "A note is at knowledge/Notes/Plan.md already, so it stays where it is."}]
+    # a place given is final: the curator can't change what you looked at
+    again = agent.post(f"{API}/vaults/{mixed}/organise/places", json={"places": [
+        {"path": "Ideas/Compost.md", "sha": dates and read(owner, mixed, "Ideas/Compost.md")["etag"], "folder": "People", "summary": "Other."}]})
+    assert again.json()["placed"] == 0 and state(owner, mixed)["folders"] == got["folders"]
     # changed after the proposal: left out and listed
     etag = read(owner, mixed, "Crlf.md")["etag"]
     assert put(owner, mixed, "Crlf.md", "First line.\r\nSecond line.\r\nThird.\r\n", etag).status_code == 200
     head = git(folder, "rev-parse", "HEAD")
-    done = organise(owner, mixed, leave=["Home/Plan.md"])  # unticked: it stays, and the other Plan takes the place
+    done = organise(owner, mixed, leave=["Home/Plan.md"])  # unticked: it stays, and keeps its place from the other Plan
     assert (done["moved"], done["organised"]) == (4, 4)
-    assert [x["path"] for x in done["left"]] == ["Crlf.md"]
+    assert [x["path"] for x in done["left"]] == ["Crlf.md", "Work/Plan.md"]
     assert git(folder, "rev-parse", "HEAD~1") == head  # one commit
-    assert git(folder, "log", "-1", "--format=%s").startswith("Organise 4 notes")
+    assert git(folder, "log", "-1", "--format=%s").strip() == "Organise 4 notes"
+    log = conn.execute("SELECT message FROM integration_log WHERE integration_id = ? ORDER BY id DESC LIMIT 1", (mixed,)).fetchone()[0]
+    assert log.endswith("Organise 4 notes")  # the moves are in the commit, not the log
     paths = {n["path"] for n in owner.get(f"{UI}/vaults/{mixed}/notes").json()["notes"]}
-    assert {"knowledge/Concepts/Compost.md", "knowledge/Journal/2026-12-01.md", "knowledge/Notes/Shed.md", "knowledge/Notes/Plan.md", "Home/Plan.md", "Crlf.md"} <= paths
-    assert not {"Ideas/Compost.md", MINE, "Ideas/Shed.md", "Work/Plan.md"} & paths
+    assert {"knowledge/Concepts/Compost.md", "knowledge/Journal/2026-12-01.md", "knowledge/Notes/Shed.md", "knowledge/Notes/Garden.md",
+            "Home/Plan.md", "Work/Plan.md", "Crlf.md"} <= paths
+    assert not {"Ideas/Compost.md", MINE, "Ideas/Shed.md", "Old/Garden.md", "knowledge/Notes/Plan.md"} & paths
     compost = read(owner, mixed, "knowledge/Concepts/Compost.md")
     assert body_of(compost["body"]) == before["Ideas/Compost.md"]  # your text, byte for byte
     fm = compost["frontmatter"]
-    assert (fm["title"], fm["type"], fm["summary"]) == ("Compost", "concept", "About Compost.") and fm["created"] == fm["updated"]
+    assert (fm["title"], fm["type"], fm["summary"]) == ("Compost", "concept", "About Compost.")
+    garden = read(owner, mixed, "knowledge/Notes/Garden.md")["frontmatter"]
+    assert (garden["created"], garden["updated"]) == (OLD, OLD)  # from its history, not today
     shed = read(owner, mixed, "knowledge/Notes/Shed.md")
     assert (shed["frontmatter"]["title"], shed["frontmatter"]["type"]) == ("My shed", "idea")  # yours, kept
     assert body_of(shed["body"]) == "See [[knowledge/Concepts/Compost]] and [[Compost]] and [[Compost|the heap]].\n"  # only the folder's link
     assert shed["body"].startswith("---\ntitle: My shed\ntype: idea\n")  # your lines first, as they were
     assert notes.only_adds(before["Ideas/Shed.md"].replace("[[Ideas/Compost]]", "[[knowledge/Concepts/Compost]]"), shed["body"]) is None
+    # a note that stays, written over: only its link to the moved one changed
+    assert read(owner, mixed, "Work/Plan.md")["body"] == "The work plan, after [[knowledge/Concepts/Compost]].\n"
+    assert read(owner, mixed, "Diary/Secret.md")["body"] == "Mine alone, by [[knowledge/Concepts/Compost]]. #private\n"
     # each note keeps its own date, as loam lists it now and from git alone
     now = updated(owner, mixed)
-    assert now["knowledge/Concepts/Compost.md"] == dates["Ideas/Compost.md"] and now["knowledge/Notes/Shed.md"] == dates["Ideas/Shed.md"]
+    assert now["knowledge/Notes/Garden.md"].startswith(OLD) and now["Work/Plan.md"].startswith(OLD)
     with closing(db.connect(settings.db_path)) as c, db.write(c):
         c.execute("UPDATE integration_source SET cursor = NULL WHERE integration_id = ?", (mixed,))
     sync(app, mixed)
-    assert updated(owner, mixed) == now
+    touched = ["knowledge/Concepts/Compost.md", "knowledge/Journal/2026-12-01.md", "knowledge/Notes/Shed.md", "knowledge/Notes/Garden.md", "Work/Plan.md"]
+    assert {p: updated(owner, mixed)[p] for p in touched} == {p: now[p] for p in touched}  # a note written by the API has its write's clock till then
+    assert pending(conn) == ["Crlf.md"]  # only your edit is new material: nothing moved, given properties or relinked
     # the Changes tab shows only what was added
     sha = git(folder, "rev-parse", "HEAD").strip()
     diff = owner.get(f"{UI}/vaults/{mixed}/changes/{sha}/diff", params={"path": "knowledge/Concepts/Compost.md"}).json()
     added = [line for line in diff["diff"].splitlines() if line.startswith("+") and not line.startswith("+++")]
     assert added and all(line[1:].split(":")[0] in ("---", "title", "type", "created", "updated", "summary") for line in added), diff
+    assert not [line for line in diff["diff"].splitlines() if line.startswith("-") and not line.startswith("---")]
     assert state(owner, mixed)["state"] == "organised"
+
+
+def test_the_index_lists_the_notes_organised(owner, app, conn, mixed):
+    """Criterion 5: the index loam keeps lists the moved notes, by their summaries, at the scheduler's tick."""
+    from test_vault_index import tick
+    propose(curator_of(app, owner, conn), mixed, {"Ideas/Compost.md": "Concepts"})
+    organise(owner, mixed)
+    tick(owner.app)
+    tick(owner.app)
+    index = read(owner, mixed, "knowledge/index.md")["body"]
+    assert "[[Compost]]" in index and "About Compost." in index and "About My shed." in index
+    assert pending(conn) == []
+
+
+def test_the_curators_pages_fit_its_budget_and_drain(owner, app, conn, ready, settings):
+    """Hundreds of notes with long first lines: each answer within the budget, and placing them drains it."""
+    from loam.http import ANSWER_MAX, answer_size
+    backdated(app, settings, ready, {f"Many/Note {i:03}.md": f"{'Words of a long first line. ' * 12}{i}\n" for i in range(300)})
+    assert press(owner, ready).status_code == 200
+    agent = curator_of(app, owner, conn)
+    pages = 0
+    while (given := agent.get(f"{API}/vaults/{ready}/organise/inputs").json())["notes"]:
+        assert answer_size(given) <= ANSWER_MAX and len(given["notes"]) < given["pending"] or given["pending"] == len(given["notes"])
+        places = [{"path": n["path"], "sha": n["sha"], "folder": "Notes", "summary": "x" * 300} for n in given["notes"]][:200]
+        r = agent.post(f"{API}/vaults/{ready}/organise/places", json={"places": places})
+        assert r.status_code == 200 and answer_size(r.json()) <= ANSWER_MAX
+        pages += 1
+    assert given["pending"] == 0 and pages > 1 and state(owner, ready)["state"] == "ready"
 
 
 def test_two_notes_of_one_name_and_a_note_already_there_never_land_on_one_path(owner, app, conn, mixed):
@@ -222,16 +283,20 @@ def test_put_back_keeps_your_edits_and_lists_notes_moved_or_deleted_since(owner,
     assert owner.delete(f"{UI}/vaults/{mixed}/notes/knowledge/Notes/Crlf.md", params={"etag": gone["etag"]}).status_code in (200, 204)
     assert owner.patch(f"{UI}/vaults/{mixed}/notes/knowledge/Notes/Plan.md", json={"rename": "Elsewhere/Plan.md"}).status_code == 200
     got = state(owner, mixed)
-    assert got["state"] == "organised" and got["back"]["notes"] == 3
+    assert got["state"] == "organised" and got["back"]["notes"] == 4
     head = git(folder, "rev-parse", "HEAD")
     r = owner.post(f"{UI}/vaults/{mixed}/organise/back")
     assert r.status_code == 200, r.text
-    assert r.json()["moved"] == 3 and sorted(x["path"] for x in r.json()["left"]) == ["Crlf.md", "Home/Plan.md"]
-    assert git(folder, "rev-parse", "HEAD~1") == head and git(folder, "log", "-1", "--format=%s").startswith("Put back 3 notes")
+    assert r.json()["moved"] == 4 and sorted(x["path"] for x in r.json()["left"]) == ["Crlf.md", "Home/Plan.md"]
+    assert git(folder, "rev-parse", "HEAD~1") == head and git(folder, "log", "-1", "--format=%s").strip() == "Put back 4 notes"
+    assert read(owner, mixed, "Work/Plan.md")["body"] == "The work plan, after [[Ideas/Compost]].\n"  # its link as it was
+    assert read(owner, mixed, "Old/Garden.md")["frontmatter"]["updated"] == OLD
     assert read(owner, mixed, "Ideas/Compost.md")["body"] == edited  # back, with your edit and the properties
     assert body_of(read(owner, mixed, "Ideas/Shed.md")["body"]) == "See [[Ideas/Compost]] and [[Compost]] and [[Compost|the heap]].\n"
     now = updated(owner, mixed)
     assert now["Ideas/Shed.md"] == dates["knowledge/Notes/Shed.md"] and now[MINE] == dates["knowledge/Journal/2026-12-01.md"]
+    assert now["Old/Garden.md"].startswith(OLD) and now["Work/Plan.md"].startswith(OLD)
+    assert pending(conn) == ["Ideas/Compost.md"]  # your edit is new material; nothing else
     assert state(owner, mixed)["state"] == "back"
     assert owner.post(f"{UI}/vaults/{mixed}/organise/back").status_code == 409
 
@@ -262,7 +327,7 @@ def test_organise_is_all_or_nothing_when_the_folder_cant_follow(owner, app, conn
     organises once it can."""
     from loam.integrations import core
     folder = folder_of(settings, mixed)
-    propose(curator_of(app, owner, conn), mixed, {})
+    propose(curator_of(app, owner, conn), mixed, {"Ideas/Compost.md": "Concepts"})
     head, files = state(owner, mixed)["head"], sorted(git(folder, "ls-files").split("\n"))
     real, hard = vault.Repo.git, []
 
@@ -270,6 +335,9 @@ def test_organise_is_all_or_nothing_when_the_folder_cant_follow(owner, app, conn
         if args[:3] == ("reset", "-q", "--hard"):
             hard.append(1)
             if len(hard) == 2:  # the batch's own, after the settling a write begins with
+                (folder / "knowledge" / "Concepts").mkdir(parents=True, exist_ok=True)
+                (folder / "knowledge" / "Concepts" / "Compost.md").write_text("half")  # what git wrote before it failed
+                (folder / "Work" / "Plan.md").write_text("half")  # over a note it writes over
                 raise core.IntegrationError("the folder in loam's data: git reset failed (no space left)")
         return real(self, *args, **kw)
     monkeypatch.setattr(vault.Repo, "git", git_)
@@ -278,6 +346,8 @@ def test_organise_is_all_or_nothing_when_the_folder_cant_follow(owner, app, conn
     assert r.status_code == 422 and "nothing was changed" in r.json()["error"]["message"], r.text
     assert git(folder, "rev-parse", "HEAD").strip() == head and sorted(git(folder, "ls-files").split("\n")) == files
     assert git(folder, "status", "--porcelain", "--untracked-files=all") == ""
+    assert (folder / "Work" / "Plan.md").read_text() == "The work plan, after [[Ideas/Compost]].\n"
+    assert not (folder / "knowledge" / "Concepts").exists()
     assert state(owner, mixed)["state"] == "ready"
     assert organise(owner, mixed)["moved"] > 0
 
@@ -312,5 +382,5 @@ def test_the_tools_are_the_curators_and_listed(owner, app, conn, mixed):
     listed = agent.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]["tools"]
     assert {"organise_inputs", "propose_places"} <= {t["name"] for t in listed}
     called = agent.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "organise_inputs", "arguments": {"vault_id": mixed}}})
-    assert json.loads(called.json()["result"]["content"][0]["text"])["pending"] == 6
+    assert json.loads(called.json()["result"]["content"][0]["text"])["pending"] == 7
     drive(app, app.state.scheduler.wait_idle())

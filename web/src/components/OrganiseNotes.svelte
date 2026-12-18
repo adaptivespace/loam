@@ -2,7 +2,7 @@
   // Organise my notes (#94, loam/notes_organise.py): the notes you had before the base was intelligent get a place in
   // its wiki. On the Notes page, a line under "Intelligent." says where it stands, from GET /vaults/{id}/organise, so
   // closing the page changes nothing: the curator is reading them (Ask again), its proposal is ready (Look at the places),
-  // or they're organised (Put them back). The places open in a native modal <dialog>, full screen on a phone: your
+  // or they're organised (Put them back); while it reads them, it's read again every few seconds. The places open in a native modal <dialog>, full screen on a phone: your
   // notes by their new folder, each with a box to untick (kept in this browser for this proposal), how many #private
   // notes are left out, and that links naming a folder are updated; Organise my notes moves them in one go.
   import { onMount, tick } from 'svelte';
@@ -36,7 +36,13 @@
   const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
   const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
 
+  const ASK_EVERY = 5000; // ms between two reads while the curator works: its proposal shows without a reload
   onMount(() => void load());
+  $effect(() => {
+    if (st?.state !== 'asking') return;
+    const timer = setTimeout(() => void load(), ASK_EVERY);
+    return () => clearTimeout(timer);
+  });
 
   async function load() {
     try {
