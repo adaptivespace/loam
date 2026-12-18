@@ -35,7 +35,7 @@
   - **One pathological start:** a source made after such a restore may find a git vault's old clone in its folder. It needs attention rather than clearing it; deleted and added again, it gets a new folder.
   - **A write costs a few more git commands and disk syncs** than a git vault's, and no network.
 
-Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is).
+Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is). Its notes can be exported as a zip (#96, below).
 
 **Amendment (#89): the notes are in loam's backup, and a restore takes them back.**
 - **Context:** the base is the only copy of someone's notes, and loam's backup left vaults out (ADR 0019). Every way loam is backed up and restored must hold them: the nightly backup, `scripts/backup.sh`, the backup before an update, `scripts/restore.sh` and its `--undo`, and `update.sh --restore`.
@@ -64,3 +64,18 @@ Status: accepted; implemented in #88; in loam's backup (#89, below). Start writi
   - **Kept versions stay in the repository** until a later issue offers to remove them; `restore.sh --cleanup` doesn't.
   - **After an offline undo, then a restore of a newer backup without notes,** the notes stay at the newer version: nothing is lost, and the index follows them.
   - **A sync that started before a restore and ends after it** can move the restored cursor on; the start then keeps the notes as the backup has them and lists every note again.
+
+**Amendment (#96): your notes out of loam, as a zip.**
+- **Context:** the base is backed up and restored (#89), but its notes can't simply be taken elsewhere: to another app, another computer, a folder of your own.
+- **Facing:**
+  - **Yours alone:** the zip holds every note, `#private` ones too, so no agent may ask for it.
+  - **It opens anywhere:** plain Markdown files in their folders, with their images, and nothing of git's.
+  - **A large base never in memory,** and a download that's stopped stops the work.
+- **We decided for:**
+  - **`git archive --format=zip` of the commit the base is at** (`GET /ui/api/vaults/{id}/export`, `loam.notes_transfer`), streamed as git writes it (`vault.Repo.archive`); a download that stops stops git. One commit, so a write meanwhile is never half in it; no lock, as the backup's bundle needs none. Names in it are UTF-8, as git marks them.
+  - **Your session only** (`owner_router`, on `/ui/api`), and only for the base kept in loam: a git vault's notes are in its repository already. The Notes page says beside **Export notes** that your `#private` notes are in it.
+- **And neglected:**
+  - **A zip written by loam from the tree:** more code for what git does, and the same bytes.
+  - **Exporting the history:** the backup has it; a zip of Markdown files is what other apps open.
+- **To achieve:** tests/test_notes_transfer.py (every file at the commit, a `#private` note and an image included, nothing of `.git`; a write meanwhile not in it; no agent's token).
+- **Accepting that:** `git archive` follows a `.gitattributes` in the base (`export-ignore`). loam writes none (only notes and pasted images), so only a file someone put in the folder by hand, kept with **Keep the notes as they are now**, can change what's exported.

@@ -683,8 +683,7 @@ class Repo:
             stdin: bytes | None = None, timeout: float = GIT_TIMEOUT, email: str = AUTHOR_EMAIL,
             config: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
         try:
-            res = subprocess.run([GIT, *SAFE, *(DURABLE if self.local else helper(self.url)),
-                                  *(x for c in config for x in ("-c", c)), *args], cwd=cwd or self.dir or tempfile.gettempdir(),
+            res = subprocess.run(self._argv(args, config), cwd=cwd or self.dir or tempfile.gettempdir(),
                                  env=self._env(network, author, email), input=stdin, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise (Unreachable if network else RetryableError)(f"{self.host}: git {args[0]} timed out after {timeout:.0f} s") from None
@@ -693,6 +692,25 @@ class Repo:
         if res.returncode != 0 and check:
             raise self._error(args[0], res.stderr.decode("utf-8", "replace"), network)
         return res
+
+    def _argv(self, args: tuple[str, ...], config: tuple[str, ...] = ()) -> list[str]:
+        return [GIT, *SAFE, *(DURABLE if self.local else helper(self.url)), *(x for c in config for x in ("-c", c)), *args]
+
+    def archive(self, commit: str) -> Iterator[bytes]:
+        """A zip of the files at `commit`, as `git archive` writes it (git's own files are never in it), a piece at a time,
+        so a large base is never all in memory. Stopped early (a download cancelled), git is stopped with it."""
+        proc = subprocess.Popen(self._argv(("archive", "--format=zip", commit)), cwd=self.dir, env=self._env(False),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            while chunk := proc.stdout.read(64 * 1024):
+                yield chunk
+            if proc.wait(timeout=GIT_TIMEOUT):
+                raise IntegrationError(f"{self.place}: git archive failed")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
 
     def _error(self, command: str, stderr: str, network: bool) -> IntegrationError:
         if network and _AUTH.search(stderr):

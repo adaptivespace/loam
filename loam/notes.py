@@ -1233,10 +1233,13 @@ def _file(request: Request, acc: Access, path: str) -> Response:
     headers = {"X-Content-Type-Options": "nosniff"}  # and loam's CSP (loam.auth): no script runs, even from a file opened directly
     if suffix in INLINE:
         return Response(repo.blob(sha), media_type=INLINE[suffix], headers=headers)
-    name = vault.PurePosixPath(path).name
+    return Response(repo.blob(sha), media_type="application/octet-stream", headers=headers | download(vault.PurePosixPath(path).name))
+
+
+def download(name: str) -> dict[str, str]:
+    """The header that makes a response a download named `name`."""
     plain = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in name)  # headers are Latin-1: the name itself goes as UTF-8
-    disposition = f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
-    return Response(repo.blob(sha), media_type="application/octet-stream", headers=headers | {"Content-Disposition": disposition})
+    return {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"}
 
 
 @owner_router.get("/vaults/{vault_id}/files")

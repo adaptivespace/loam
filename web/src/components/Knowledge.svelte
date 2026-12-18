@@ -1191,6 +1191,12 @@
         {#if v.local && unbacked}
           <p class="notice warn" role="status">Your notes aren’t backed up: loam has no backup folder. <a href="#/settings/backups">How to set one</a></p>
         {/if}
+        {#if v.local}
+          <div class="transfer" role="group" aria-label="Your notes as files">
+            <a class="btn quiet" href="/ui/api/vaults/{v.id}/export" download aria-describedby="export-{v.id}">Export notes</a>
+            <span id="export-{v.id}" class="muted">A zip of every note and image, your #private ones too.</span>
+          </div>
+        {/if}
         {#if ['failing', 'needs_attention'].includes(v.health)}
           <p class="notice danger" role="alert">{v.name} isn’t syncing: <a href="#/settings/sources/{v.id}">see it in Settings</a>.</p>
         {/if}
@@ -1608,6 +1614,8 @@
   .paths { margin: 0 calc(-1 * var(--s2)); }
   .path { font-size: var(--fs-sm); overflow-wrap: anywhere; padding: 2px var(--s2); }
   .notice { font-size: var(--fs-sm); }
+  .transfer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-bottom: var(--s3); }
+  .transfer .muted { font-size: var(--fs-sm); }
   .start { display: grid; justify-items: start; gap: var(--s3); }
   .start p { margin: 0; color: var(--ink-2); text-wrap: pretty; }
   .start a { display: inline-flex; align-items: center; min-height: 24px; font-size: var(--fs-sm); color: var(--ink-2); }
