@@ -84,6 +84,7 @@
   import Icon from './Icon.svelte';
   import InkMenu from './InkMenu.svelte';
   import ListPane from './ListPane.svelte';
+  import MakeIntelligent from './MakeIntelligent.svelte';
   import NoteConflict from './NoteConflict.svelte';
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
@@ -492,6 +493,12 @@
       editor.focus();
     }
   });
+
+  // Make it intelligent (#91): while your chief of staff can't read the notes kept in loam, the list offers the short
+  // list that takes you to asking about them (MakeIntelligent.svelte); done, the vaults are read again, so Ask an agent
+  // and Change… are there at once.
+  let intelligent = $state<Vault | null>(null);
+  let intelligentFrom: HTMLElement | null = null;
 
   // No backup folder (Settings → Backups): the notes kept in loam say so, as loam's backup is their only other copy.
   let unbacked = $state(false);
@@ -1162,6 +1169,10 @@
 {#if importing}
   <NotesImport vault={importing} onclose={() => (importing = null)} onchanged={() => void knowledge.load()} />
 {/if}
+{#if intelligent}
+  <MakeIntelligent vault={intelligent} ondone={() => void knowledge.load()}
+    onclose={() => { intelligent = null; (intelligentFrom?.isConnected ? intelligentFrom : listEl?.querySelector<HTMLElement>('input, button, a'))?.focus(); }} />
+{/if}
 
 {#if form}
   <NoteForm mode={form.mode} vaults={writable} start={form.start} notesOf={(v) => knowledge.notes[v] ?? []} onsubmit={submitForm} onclose={() => (form = null)} />
@@ -1203,6 +1214,10 @@
             <span id="export-{v.id}" class="muted">A zip of every note and image, your #private ones too.</span>
             {#if v.level === 'write'}<button class="btn quiet" onclick={() => (importing = v)}>Import notes</button>{/if}
           </div>
+        {/if}
+        {#if v.local && v.chief_reads !== true}
+          <p class="intelligent"><button class="btn" onclick={(e) => { intelligentFrom = e.currentTarget; intelligent = v; }}>Make it intelligent</button>
+            <span>Ask an assistant about your notes.</span></p>
         {/if}
         {#if ['failing', 'needs_attention'].includes(v.health)}
           <p class="notice danger" role="alert">{v.name} isn’t syncing: <a href="#/settings/sources/{v.id}">see it in Settings</a>.</p>
@@ -1624,6 +1639,7 @@
   .transfer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-bottom: var(--s3); }
   .transfer .muted { font-size: var(--fs-sm); }
   .start { display: grid; justify-items: start; gap: var(--s3); }
+  .intelligent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: 0 0 var(--s3); font-size: var(--fs-sm); color: var(--ink-2); }
   .start p { margin: 0; color: var(--ink-2); text-wrap: pretty; }
   .start a { display: inline-flex; align-items: center; min-height: 24px; font-size: var(--fs-sm); color: var(--ink-2); }
   .notice ul { margin-top: var(--s1); padding-left: var(--s4); list-style: disc; }
