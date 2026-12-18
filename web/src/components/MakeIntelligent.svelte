@@ -8,7 +8,8 @@
   //    command, install.sh --agents, with Copy, and asks again every few seconds while it's open, until they're here. A
   //    request that fails meanwhile (loam restarts as the command finishes) is asked again, unsaid.
   // 2. What they run on: Settings → Agents → Providers' own cards (Providers.svelte, ADR 0071), as Setup's Agents step
-  //    shows them; done once one works with a runtime the runner has (lib/providers `works`).
+  //    shows them; done once one works with a runtime the runner has (lib/providers `works`), and its flow's dialog is
+  //    closed, so its last screen is seen.
   // 3. Your assistant (POST /agent-setup/assistant): with no chief of staff, loam makes one, Assistant, saying what it
   //    may do; with one, it offers to let it read your notes, saying what changes. Done once it reads them (GET /vaults
   //    `chief_reads`). Then ⌘J on a selection asks it.
@@ -103,10 +104,20 @@ import type { Vault } from '../lib/knowledge';
     void tick().then(() => (current < 0 ? ending : headings[current])?.focus());
   });
 
-  /** Step 2's cards, read (again): once one works, on to your assistant. */
+  /** Step 2's cards, read (again): once one works, on to your assistant; while its flow's dialog is still open (ChatGPT's
+   *  "Connected", a key's credit, Claude's Check again), once that's closed, so nothing it says is cut off. The listener
+   *  is on that dialog itself: Providers takes it out of the page as it closes, so the event never reaches this one. */
+  let waiting: HTMLDialogElement | null = null;
   function cards(c: Cards) {
-    connected = works(c);
-    if (connected) readChief().catch((err) => (error = words(err)));
+    const open = works(c) ? dialog?.querySelector<HTMLDialogElement>('dialog[open]') ?? null : null;
+    if (open && open !== waiting) open.addEventListener('close', () => advance(true), { once: true });
+    waiting = open;
+    if (!open) advance(works(c));
+  }
+  function advance(ok: boolean) {
+    waiting = null;
+    connected = ok;
+    if (ok) readChief().catch((err) => (error = words(err)));
   }
 
   async function copy(text: string) {

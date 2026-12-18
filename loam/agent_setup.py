@@ -162,13 +162,18 @@ def _changed(chief: sqlite3.Row | None) -> ApiError:
     return ApiError(409, "setup_changed", "Your chief of staff changed meanwhile: look again", extra={"chief_of_staff_id": chief and chief["id"]})
 
 
-def _clear(found: sqlite3.Row, name: str, clearance: str) -> None:
-    """Read on the notes, as an agent cleared for `clearance` would have it: refused in words when they're above it. The
-    clearance is never raised here: that takes the 6-digit code, on the agent's Access tab."""
-    level = agents.vault_level_of(found)
-    if levels.above(level, clearance):
-        raise ApiError(409, "clearance", f"Your notes are {level.capitalize()} and {name} may read only up to {clearance.capitalize()}:"
-                                         f" raise what {name} may read on its Access tab in Settings → Agents (it asks for your 6-digit code)")
+def _clear(found: sqlite3.Row, chief: sqlite3.Row | None) -> None:
+    """Read on the notes, for your chief of staff, or a new agent (None): refused in words when they're above its
+    clearance. The clearance is never raised here: that takes the 6-digit code, on the agent's Access tab."""
+    level, clearance = agents.vault_level_of(found), chief["clearance"] if chief is not None else levels.NEW_AGENT
+    if not levels.above(level, clearance):
+        return
+    if chief is None:
+        raise ApiError(409, "clearance", f"Your notes are {level.capitalize()}, and a new agent may read only up to {clearance.capitalize()}:"
+                                         " make the assistant in Settings → Agents and raise what it may read there (it asks for your 6-digit code),"
+                                         " or lower your notes' level in Settings → Sources")
+    raise ApiError(409, "clearance", f"Your notes are {level.capitalize()} and {chief['name']} may read only up to {clearance.capitalize()}:"
+                                     f" raise what {chief['name']} may read on its Access tab in Settings → Agents (it asks for your 6-digit code)")
 
 
 @owner_router.post("/agent-setup/assistant")
@@ -185,11 +190,11 @@ def post_assistant(conn: Conn, request: Request, body: AssistantIn, response: Re
         if (chief["id"] if chief else None) != body.agent_id or (chief is None and made is None):
             raise _changed(chief)
         if chief is not None:  # no grant on them, or one above its clearance, which _clear says
-            _clear(found, chief["name"], chief["clearance"])
+            _clear(found, chief)
             grants = [g for g in agents.vault_grants(chief) if g["vault_id"] != body.vault_id] + [{"vault_id": body.vault_id, "level": "read"}]
             chief = agents.update(conn, chief["id"], {"vault_grants_json": json.dumps(grants)})
             return {"agent": agents.to_json(chief), "made": False}
-        _clear(found, ASSISTANT, levels.NEW_AGENT)
+        _clear(found, None)
         if conn.execute("SELECT 1 FROM agent WHERE name = ? AND deleted_at IS NULL", (ASSISTANT,)).fetchone():
             raise ApiError(409, "name_taken", f"You have an agent called {ASSISTANT} already, who isn't your chief of staff: pick it as"
                                               f" your chief of staff in Settings → Agents, or rename it, then try again")

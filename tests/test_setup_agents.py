@@ -315,6 +315,33 @@ def test_connected_to_chatgpt_alone_the_assistant_runs_on_it_with_its_default_mo
     assert (a["runtime"], a["provider"], a["model"]) == ("opencode", "", offered[0])
 
 
+@pytest.mark.parametrize(("settings", "key", "picked"), [
+    (frozenset({"claude-code", "opencode"}), secrets.ANTHROPIC_KEY, ("claude-code", "anthropic", "")),  # Claude Code's own model
+    (frozenset({"opencode"}), secrets.OPENROUTER_KEY, ("opencode", "openrouter", "anthropic/claude-haiku-4.5")),  # its list's first
+    (frozenset({"codex"}), None, ("codex", "", "gpt-6.1-sol")),  # ChatGPT on a runner with Codex alone: Codex's default
+    (frozenset({"opencode", "codex"}), "no-opencode-model", ("codex", "", "gpt-6.1-sol")),  # OpenCode can run none of the account's
+], indirect=["settings"])
+def test_on_a_key_or_on_codex_the_assistant_runs_on_that_providers_default(owner, app, settings, conn, orchestrator, monkeypatch, key, picked):
+    from fake_openai import Codex
+    from fake_openrouter import KEY as OR_KEY, OpenRouter
+    from test_opencode import a_login
+
+    for name in (secrets.ANTHROPIC_KEY, secrets.OPENROUTER_KEY):
+        monkeypatch.delenv(name, raising=False)
+    if key in (secrets.ANTHROPIC_KEY, secrets.OPENROUTER_KEY):
+        monkeypatch.setenv(key, OR_KEY if key == secrets.OPENROUTER_KEY else "sk-ant-api03-FAKE-test-only-not-a-real-key-Q7")
+        app.state.integrations.transport = OpenRouter().transport
+    else:
+        app.state.integrations.transport = Codex().transport
+        chatgpt._save(conn, auth.fernet(settings), a_login())
+        if key == "no-opencode-model":
+            monkeypatch.setattr(chatgpt, "OPENCODE_MODELS", frozenset())
+    made = owner.post(ASSISTANT, json={"vault_id": notes(owner)})
+    assert made.status_code == 201, made.text
+    a = made.json()["agent"]
+    assert (a["runtime"], a["provider"], a["model"]) == picked
+
+
 def test_nothing_is_made_without_a_provider_that_works(owner, app, conn, orchestrator):
     r = owner.post(ASSISTANT, json={"vault_id": notes(owner)})
     assert error(r) == (409, "no_provider") and live(conn) == []
@@ -351,7 +378,9 @@ def test_a_clearance_below_the_notes_is_said_and_never_raised(owner, app, conn, 
     # No chief of staff, and notes above a new agent's clearance: said too, and nothing made
     assert owner.put(f"{UI}/agents/chief-of-staff", json={"agent_id": None}).status_code == 200
     assert owner.patch(f"{UI}/integrations/{base}", json={"config": {"local": True, "level": "private"}, "code": owner.code()}).status_code == 200
-    assert error(owner.post(ASSISTANT, json={"vault_id": base})) == (409, "clearance") and live(conn) == ["Low"]
+    r = owner.post(ASSISTANT, json={"vault_id": base})
+    assert error(r) == (409, "clearance") and live(conn) == ["Low"]
+    assert r.json()["error"]["message"].startswith("Your notes are Private, and a new agent may read only up to Restricted: make the assistant")
 
 
 def test_an_agent_called_assistant_already_is_never_taken_over(owner, app, conn, orchestrator, monkeypatch):

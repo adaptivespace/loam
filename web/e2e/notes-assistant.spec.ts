@@ -89,7 +89,13 @@ test.describe('desktop', () => {
     await page.keyboard.press('Enter');
     await expect(signIn.getByLabel('Your one-time code')).toHaveText('ABCD-1234');
     expect((await page.request.post('/e2e/openai/entered')).status()).toBe(204);
-    await expect(heading(page, 'Your assistant')).toBeFocused({ timeout: 15_000 });
+    // its last screen is seen whole: the list waits for it to close before it goes on
+    await expect(signIn.getByRole('heading', { name: 'Connected to ChatGPT' })).toBeFocused({ timeout: 10_000 });
+    await expect(heading(page, 'What your agents run on')).not.toHaveAccessibleName(/\(done\)/);
+    await page.keyboard.press('Tab');
+    await expect(signIn.getByRole('button', { name: 'Done' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(heading(page, 'Your assistant')).toBeFocused();
     await expect(step(page, 'What your agents run on')).toContainText('✓');
     await expect(step(page, 'Your assistant')).toContainText('loam makes your assistant, called Assistant. It may:');
     await expect(step(page, 'Your assistant')).toContainText('Nothing else: not your mail, calendar, contacts or reading.');
