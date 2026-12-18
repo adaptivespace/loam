@@ -1019,15 +1019,13 @@ def yours(acc: Access, entry: dict | None) -> bool:
 
 def _parts(text: str) -> tuple[dict | None, list[str]]:
     """A note's properties (None: no frontmatter that reads, whose lines are text like the rest) and its lines after
-    them, each without its line end: `\\r\\n` or `\\n` aren't words. The last line break ends the last line."""
+    them, each with its line end as it is (`\\n`, `\\r\\n`, or none for a last line without one)."""
     text = text.removeprefix("\ufeff")
     fm, _, parsed = vault.frontmatter(text)
     first, sep, rest = text.partition("\n")
     end = vault.FRONTMATTER_END.search(rest) if parsed and sep and first.rstrip("\r") == "---" else None
-    lines = [line.removesuffix("\r") for line in (rest[end.end():].removeprefix("\n") if end else text).split("\n")]
-    if lines[-1] == "":
-        lines.pop()
-    return (fm if end else None), lines
+    body = rest[end.end():].removeprefix("\n") if end else text
+    return (fm if end else None), re.findall(r"[^\n]*\n|[^\n]+$", body)
 
 
 def _closing(lines: list[str]) -> int:
@@ -1036,6 +1034,7 @@ def _closing(lines: list[str]) -> int:
     heading; a setext heading (text over a line of = or -) is never one of them."""
     start, fence, prev = len(lines), None, ""
     for i, line in enumerate(lines):
+        line = line.rstrip("\r\n")
         stripped = line.lstrip()
         if fence:
             fence = None if stripped.startswith(fence) else fence
@@ -1050,15 +1049,23 @@ def _closing(lines: list[str]) -> int:
 
 
 def _said(line: str) -> str:
-    return json.dumps(clip(line, QUOTED), ensure_ascii=False)
+    """A line in a refusal: without its end, cut short, and as UTF-8 text, whatever bytes a note has."""
+    text = line.rstrip("\r\n").encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return json.dumps(clip(text, QUOTED), ensure_ascii=False)
+
+
+def _same(old: str, new: str, last: bool) -> bool:
+    """Whether `new` is the line `old` was: the same characters and the same end. A last line without one may get one,
+    as an addition after it needs."""
+    return new == old or (last and not old.endswith("\n") and new in (old + "\n", old + "\r\n"))
 
 
 def only_adds(before: str, after: str) -> str | None:
     """Why `after` isn't `before` with only what an agent may add to your note, or None. Every line after its properties
-    is still there, in order. New lines come only at its end, or in the closing sections it ends with (`_closing`): the
-    lines before those are `after`'s first lines, as they were, and those are in what follows them, in order. Every
-    property keeps its value: `updated` aside, and one with no value may get one. A note may get properties when it has
-    none; a frontmatter that doesn't read is text like the rest."""
+    is still there, as it was, its end too, and in order. New lines come only at its end, or in the closing sections it
+    ends with (`_closing`), or right above them: the lines before those are `after`'s first lines, as they were, and
+    those are in what follows them, in order. Every property keeps its value: `updated` aside, and one with no value may
+    get one. A note may get properties when it has none; a frontmatter that doesn't read is text like the rest."""
     had, old = _parts(before)
     has, new = _parts(after)
     if had is not None and has is None:
@@ -1066,18 +1073,26 @@ def only_adds(before: str, after: str) -> str | None:
     for key, value in (had or {}).items():
         if key != "updated" and value not in (None, "", [], {}) and (key not in has or has[key] != value):
             return f"its property {key} would {'go' if key not in has else 'change'}: keep it as it is (updated may change, and a new property may be added)"
-    k = _closing(old)
+    k, last = _closing(old), len(old) - 1
+
+    def wrong(line: str, there: str | None, moved: str) -> str:
+        if there is not None and there.rstrip("\r\n") == line.rstrip("\r\n"):
+            crlf = " (its lines end with \\r\\n, so each line break you send must too)" if line.endswith("\r\n") else ""
+            return f"their line {_said(line)} would end otherwise: keep each line's end as it is{crlf}"
+        return f"their line {_said(line)} would {moved}"
+
     for i in range(k):
-        if i >= len(new) or new[i] != old[i]:
-            if old[i] in new[i + 1:]:
+        if i >= len(new) or not _same(old[i], new[i], i == last):
+            if any(_same(old[i], n, i == last) for n in new[i + 1:]):
                 return f"a line would come before {_said(old[i])}, inside their text: add it at the end"
-            return f"their line {_said(old[i])} would change or go"
+            return wrong(old[i], new[i] if i < len(new) else None, "change or go")
     at = k
-    for line in old[k:]:
-        while at < len(new) and new[at] != line:
+    for i in range(k, len(old)):
+        was = at
+        while at < len(new) and not _same(old[i], new[at], i == last):
             at += 1
         if at == len(new):
-            return f"their line {_said(line)} would change, go or move"
+            return wrong(old[i], next((n for n in new[was:] if n.rstrip("\r\n") == old[i].rstrip("\r\n")), None), "change, go or move")
         at += 1
     return None
 

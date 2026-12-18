@@ -34,9 +34,8 @@ YOURS = ("---\ntitle: Resulting\ntype: concept\ntags: [decisions]\nsummary:\ncre
     (YOURS, YOURS.replace("updated: 2026-10-20", "updated: 2026-12-18")),  # the one property that changes
     (YOURS, YOURS.replace("summary:", "summary: Judging by outcomes")),  # an empty one filled
     (YOURS, YOURS.replace("updated: 2026-10-20\n", "updated: 2026-10-20\naliases: [Outcome bias]\n")),  # a new one
-    (YOURS, YOURS.replace("\n", "\r\n")),  # a line's end isn't its words
-    (YOURS.replace("\n", "\r\n"), YOURS.replace("\n", "\r\n") + "Added with a bare line break.\n"),
-    (YOURS, YOURS.rstrip("\n")),  # nor the last line break
+    (YOURS.replace("\n", "\r\n"), YOURS.replace("\n", "\r\n") + "Added with a bare line break.\n"),  # a new line ends as it may
+    ("No line break at its end.", "No line break at its end.\nAdded.\n"),  # as an append adds it
     ("Plain text, no properties.\n", "---\ntitle: Plain\n---\nPlain text, no properties.\n"),  # properties given to a note with none
     ("\n\nAfter blank lines.\n", "---\ntitle: Plain\n---\n\n\nAfter blank lines.\n"),
     ("---\ntitle: Only properties\n---\n", "---\ntitle: Only properties\n---\nNow with a line.\n"),
@@ -60,6 +59,10 @@ def test_what_an_agent_may_add_to_your_note(before, after):
     (YOURS, YOURS.replace("### Related to\n- [[Decision log]]\n\n### Tags\n#decisions\n", "### Tags\n#decisions\n### Related to\n- [[Decision log]]\n"),
      "would change, go or move"),
     (YOURS, YOURS.replace("by its outcome.", "by its outcome. "), "would change or go"),  # a space
+    (YOURS, YOURS.replace("\n", "\r\n"), 'their line "Judging a decision by its outcome." would end otherwise'),  # a line's end
+    (YOURS.replace("\n", "\r\n"), YOURS.replace("\n", "\r\n").replace("### Related to\r\n", "### Related to\n- [[Base rates]]\r\n"),
+     "would end otherwise: keep each line's end as it is (its lines end with \\r\\n"),
+    (YOURS, YOURS.rstrip("\n"), 'their line "#decisions" would end otherwise'),  # the last line break
     (YOURS, YOURS.replace("tags: [decisions]", "tags: [decisions, poker]"), "its property tags would change"),
     (YOURS, YOURS.replace("title: Resulting\n", ""), "its property title would go"),
     (YOURS, YOURS.replace("tags: [decisions]", "tags: [decisions"), "its frontmatter would no longer read as YAML"),
@@ -146,6 +149,21 @@ def test_an_agents_change_to_your_note_is_refused_and_an_addition_lands_as_added
     assert not notes.by_agent(get(owner, kept, RESULTING, UI)["frontmatter"])  # still yours
     log = conn.execute("SELECT action, blob_before, blob FROM note_log WHERE path = ? ORDER BY id", (RESULTING,)).fetchall()
     assert [r[0] for r in log] == ["update", "append"] and log[0][1] == etag and log[1][1] == log[0][2]  # each over the one before
+
+
+def test_a_note_that_isnt_utf8_is_checked_by_its_bytes_and_refused_in_words(app, owner, settings, kept, make):
+    folder = folder_of(settings, kept)
+    (folder / "Latin.md").write_bytes(b"Caf\xe9 au lait.\n")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "A note in Latin-1")
+    sync(app, kept)
+    curator = make("curator", {kept: "write"})
+    etag = get(curator, kept, "Latin.md")["etag"]
+    refused = curator.put(f"{API}/vaults/{kept}/notes/Latin.md", json={"body": "Caf\u00e9 au lait.\n", "etag": etag})
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "add_only", refused.text
+    assert 'their line "Caf\ufffd au lait." would change or go' in refused.json()["error"]["message"]
+    assert curator.patch(f"{API}/vaults/{kept}/notes/Latin.md", json={"append": "Added."}).status_code == 200
+    assert (folder / "Latin.md").read_bytes() == b"Caf\xe9 au lait.\nAdded."
 
 
 def test_an_agents_note_is_marked_and_no_agent_puts_the_mark_on_or_takes_it_off(owner, settings, kept, make):

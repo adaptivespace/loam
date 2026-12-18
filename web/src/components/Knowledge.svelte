@@ -126,7 +126,6 @@
   const html = $derived(rendered?.html ?? '');
   const heads = $derived(note && rendered ? outlined(rendered.headings, note.title) : []);
   const sources = $derived(note ? plain(note.frontmatter.sources) : '');
-  const byAgent = $derived(note?.frontmatter.written_by === 'agent'); // loam marks an agent's note in a base kept in loam (#92)
 
   onMount(() => {
     const onHash = () => (hash = location.hash);
@@ -221,6 +220,7 @@
   const editable = $derived(editableIn(note, vaultNow));
   const askable = $derived(!!note && !note.hidden && !!vaultNow?.agent_reads); // an agent may read it now (#90)
   const local = $derived(!!vaultNow?.local); // kept in loam (ADR 0072): no git host to name
+  const byAgent = $derived(local && note?.frontmatter.written_by === 'agent'); // loam's mark on an agent's note there (#92)
   const marked = $derived(note?.conflict ? sides(note.body) : null); // a sync's conflict, both sides
   const paths = $derived(note ? (knowledge.notes[note.vault_id] ?? []).map((e) => e.path) : []);
   const resolve = $derived(resolver(paths));
