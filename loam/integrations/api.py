@@ -143,14 +143,38 @@ def post_integration(conn: Conn, request: Request, session: auth.Session, body: 
     def create() -> sqlite3.Row:
         row = store.create_integration(conn, kind=body.kind, name=body.name, permission=body.permission, default_tags=body.default_tags,
                                        config=body.config, secret_refs=body.secret_refs, interval_s=interval)
-        if not _kept_in_loam(row):
-            return row
-        # notes kept in loam (ADR 0072): no login to test and nothing to discover, so it's switched on at once
-        store.upsert_sources(conn, row["id"], vault.Vault().discover(engine.make_ctx(_env(request), row, [])))
-        return store.update_integration(conn, row["id"], {"enabled": True})
+        return _switched_on(conn, request, row) if _kept_in_loam(row) else row
 
     row = secrets_api.gated_create(conn, request, session, body.code, body.kind, body.config, body.secret_refs, create)
     return _first_sync(conn, request, row) if row["enabled"] else store.integration_json(conn, row, sources=True)
+
+
+def _switched_on(conn: sqlite3.Connection, request: Request, row: sqlite3.Row) -> sqlite3.Row:
+    """Notes kept in loam, just made (ADR 0072): no login to test and nothing to discover, so it's switched on at once."""
+    store.upsert_sources(conn, row["id"], vault.Vault().discover(engine.make_ctx(_env(request), row, [])))
+    return store.update_integration(conn, row["id"], {"enabled": True})
+
+
+@owner_router.post("/vaults/start", status_code=201)
+def start_writing(conn: Conn, request: Request, session: auth.Session, response: Response) -> dict:
+    """The Notes page's and Setup's Start writing (#90): the notes base kept in loam (ADR 0072), made as Settings → Sources
+    makes one, called Notes, `restricted`, switched on, its first sync started (`201`); or the one there is (`200`).
+    Looked for and made in one write, so two presses at once, from two tabs say, answer the same base. Either way a sync
+    is started unless one runs: a write waits for it (the run lock), so a note written at once never comes before the
+    first sync, whichever press answers first."""
+    config, made = {"local": True}, []
+
+    def create() -> sqlite3.Row:
+        if (row := conn.execute("SELECT * FROM integration WHERE kind = 'vault' AND json_extract(config_json, '$.local')").fetchone()) is not None:
+            return row
+        made.append(True)
+        return _switched_on(conn, request, store.create_integration(conn, kind=vault.Vault.name, name="Notes", permission="read_write",
+                                                                    default_tags=[], config=config, secret_refs={}, interval_s=vault.Vault.interval_s))
+
+    row = secrets_api.gated_create(conn, request, session, "", vault.Vault.name, config, {}, create)
+    if not made:
+        response.status_code = 200
+    return _first_sync(conn, request, row)
 
 
 class Connect(_Body):

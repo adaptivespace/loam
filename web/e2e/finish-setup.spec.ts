@@ -191,12 +191,18 @@ test.describe('desktop', () => {
     await expect(toReader).toBeFocused();
     await audit(page);
 
-    // Your notes, the last, with the keyboard: the repository's address, the branch left empty, the token, the code
+    // Your notes, the last, with the keyboard: its two choices (#90), then a git repository's: the repository's address, the
+    // branch left empty, the token, the code
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Do it now: Your notes' })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(heading).toHaveText('Your notes');
-    await expect(page.getByText('A git repository that holds your Markdown notes, e.g. an Obsidian vault.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Write your notes in loam, in Markdown, linked to each other.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start writing' })).toBeFocused();
+    await audit(page);
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'I keep my notes in a git repository' })).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(page.getByLabel('The repository’s address')).toBeFocused();
     await audit(page);
     await page.keyboard.type(NOTES.url);
@@ -385,11 +391,14 @@ test.describe('phone', () => {
     await fits(page);
     expect(await page.content()).not.toContain(READER.password);
 
-    // Your notes, by touch: what it is and that loam writes to it said, the token hidden. A token that may read but not
-    // write is said so in plain words and emptied, the address kept, and nothing is saved; then skipped, it waits here
+    // Your notes, by touch: a git repository's, behind its two choices (#90): what it is and that loam writes to it said,
+    // the token hidden. A token that may read but not write is said so in plain words and emptied, the address kept, and
+    // nothing is saved; then skipped, it waits here
     await page.getByRole('button', { name: 'Do it now: Your notes' }).tap();
     await expect(heading).toHaveText('Your notes');
-    await expect(page.getByText('loam reads your notes from it, and writes the ones changed in loam back to it', { exact: false })).toBeVisible();
+    await expect(page.getByText('loam reads them from it, and writes the ones changed in loam back to it', { exact: false })).toBeVisible();
+    await fits(page);
+    await page.getByRole('button', { name: 'I keep my notes in a git repository' }).tap();
     await expect(page.getByText('It’s Restricted: sensitive, but others may read it, so a run that has read it sends messages only to you.', { exact: false })).toBeVisible();
     await expect(page.getByText('No agent reads it until you give one Read on it, on the agent’s Access tab in Settings → Agents.', { exact: false })).toBeVisible();
     await fits(page);

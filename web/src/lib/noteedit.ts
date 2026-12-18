@@ -127,6 +127,10 @@ export function kinds(notes: Entry[]): { label: string; type: string; folder: st
 /** A title as a file's name: without the characters Obsidian refuses in one, nor a leading dot, nor spaces at its ends. */
 export const fileTitle = (title: string): string => title.replace(/[*"\\/<>:|?#^[\]\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
 
+/** A new folder's path as typed: each folder's name as a file's (`fileTitle`), so none is `..` or starts with a dot, and
+ *  no empty one; `/` between them. '' for none. */
+export const folderPath = (typed: string): string => typed.split('/').map(fileTitle).filter(Boolean).join('/');
+
 /** What the new-note and rename forms (components/NoteForm.svelte) ask for. */
 export type Submit = { vault: number; path: string; title: string; type: string | null };
 

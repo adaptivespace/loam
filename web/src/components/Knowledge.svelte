@@ -43,6 +43,12 @@
   // Share (ADR 0015 § Notes): a public link to the note as it's saved (what you typed is saved first), as a Reader
   // article is shared (ShareLink): a copy made now, rendered for the page (lib/knowledge shareHtml), from a vault loam
   // may write or only reads. Never a note hidden from agents: the server refuses it.
+  // Only while an agent may read the note (GET /vaults `agent_reads`, the server's own rule, and the note not hidden from
+  // agents): else no Ask an agent, no ⌘J and no selection's menu, which has nothing else in it (#90).
+  // With no vault yet, Start writing (#90): the notes base kept in loam (ADR 0072), made or the one there is (POST
+  // /vaults/start: two tabs make one), and a first note in it, Untitled, the caret in it. While a base kept in loam is in
+  // scope and loam has no backup folder (GET /backups), a warning says so. Its notes are worded as loam's own: no GitHub,
+  // no Obsidian.
   // The frame is ListPane's (docs/UI.md rules 6–10, 13): the list's column, its title and "N notes", and below 860 px its
   // fold into a strip, which takes the phone's "‹ Knowledge" back link's place. New note is the action overlay's +
   // (rule 16), offered while a vault loam may write is connected and no passage's panel or selection menu is open.
@@ -199,6 +205,8 @@
   const vaultNow = $derived(note ? vaultOf(note.vault_id) : undefined);
   const appendOnly = $derived(!!note && under(note.path, vaultNow?.append_only ?? []));
   const editable = $derived(editableIn(note, vaultNow));
+  const askable = $derived(!!note && !note.hidden && !!vaultNow?.agent_reads); // an agent may read it now (#90)
+  const local = $derived(!!vaultNow?.local); // kept in loam (ADR 0072): no git host to name
   const marked = $derived(note?.conflict ? sides(note.body) : null); // a sync's conflict, both sides
   const paths = $derived(note ? (knowledge.notes[note.vault_id] ?? []).map((e) => e.path) : []);
   const resolve = $derived(resolver(paths));
@@ -250,7 +258,7 @@
   const toggleRaw = () => editable && !saver?.clash && !(marked && !handMerge) && show(full, !raw); // not over a conflict's two sides
 
   function side(git: string) {
-    if (git === 'HEAD') return 'As on GitHub';
+    if (git === 'HEAD') return local ? 'As saved' : 'As on GitHub';
     if (git === 'mine') return 'Yours';
     if (git === 'theirs') return 'Theirs';
     return 'Your change in loam';
@@ -426,7 +434,7 @@
     }
     if (!note || s.path === note.path) return (form = null);
     await saver?.commit();
-    if (saver && saver.state !== 'saved') return 'Save your changes first: they haven’t reached GitHub yet.';
+    if (saver && saver.state !== 'saved') return local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.';
     try {
       const n = await knowledge.rename(note.vault_id, note.path, s.path);
       form = null;
@@ -436,6 +444,44 @@
       return err instanceof HttpError && err.status === 422 ? err.message : why(err);
     }
   }
+
+  // --- Start writing (#90) ---------------------------------------------------------------------------------------------
+
+  const FIRST = 'Untitled.md'; // the first note: its title is its name until you rename it (no frontmatter)
+  let starting = $state(false);
+  let typeIn = false; // the caret in the editor once it shows: the note Start writing opened
+  /** The notes base kept in loam, made or the one there is, and its first note opened to type in: one made now, or
+   *  the one another tab made (409). */
+  async function startWriting() {
+    starting = true;
+    try {
+      const { id } = await api.post<{ id: number }>('/vaults/start', {});
+      // written first: the write waits for the base's first sync (its run lock), which a read of its notes doesn't
+      await knowledge.create(id, FIRST, '').catch((err) => { // there already (another tab's) is as good as made now
+        if (!(err instanceof HttpError && err.status === 409 && err.code === 'exists')) throw err;
+      });
+      await knowledge.load();
+      typeIn = true;
+      location.hash = noteHref(id, FIRST);
+    } catch (err) {
+      const busy = err instanceof HttpError && (err.code === 'busy' || err.status === 502 || err.status === 503); // its first sync, still running
+      toast(busy ? 'loam is still setting your notes up: try again in a moment' : `Couldn’t start: ${err instanceof Error ? err.message : 'try again'}`, { tone: 'error' });
+    } finally {
+      starting = false;
+    }
+  }
+  $effect(() => {
+    if (editor && typeIn) {
+      typeIn = false;
+      editor.focus();
+    }
+  });
+
+  // No backup folder (Settings → Backups): the notes kept in loam say so, as loam's backup is their only other copy.
+  let unbacked = $state(false);
+  $effect(() => {
+    if (knowledge.vaults?.some((v) => v.local)) untrack(() => void api.get<{ mounted: boolean }>('/backups').then((b) => (unbacked = !b.mounted), () => {}));
+  });
 
   function newForm() {
     const v = knowledge.scope !== 'all' && writable.some((w) => String(w.id) === knowledge.scope) ? Number(knowledge.scope) : writable[0]?.id;
@@ -547,7 +593,7 @@
       else toggleRaw();
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'j' && route.view === 'note' && !e.defaultPrevented
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'j' && route.view === 'note' && askable && !e.defaultPrevented
         && !(e.target instanceof Element && e.target.closest('[data-passage-panel]'))) { // typing in the panel: its chat and draft stay
       e.preventDefault(); // ⌘J: ask an agent about the passage selected
       held = null; // as it's selected now: what the menu kept is for a tap on Ask, and a click's selectionchange can come after this key
@@ -582,7 +628,7 @@
    *  it's a range of the note as it's saved; a note without its editor, from its reading view. */
   async function ask() {
     selMenu = null;
-    if (!note || note.truncated) return toast('This note is over 2 MB: open it in Obsidian', { tone: 'error' });
+    if (!note || note.truncated) return toast(local ? 'This note is over 2 MB, too large to open here' : 'This note is over 2 MB: open it in Obsidian', { tone: 'error' });
     if (!editable) return askReading(note);
     if (!editor || !saver) return toast('Ask once the note’s editor shows', { tone: 'error' });
     const whole = !editor.selected();
@@ -696,7 +742,7 @@
   }
 
   async function onSettle(on: boolean) {
-    if (!on) return void (selMenu = null);
+    if (!on || !askable) return void (selMenu = null); // its one item is Ask an agent
     if (route.view !== 'note') return;
     placeMenu();
     await tick();
@@ -763,7 +809,7 @@
   async function readyToApply(): Promise<string | null> {
     if (!editable) return 'This note can’t be changed here'; // asked about only
     await saver?.commit();
-    return saver && saver.state !== 'saved' ? 'Save your changes first: they haven’t reached GitHub yet' : null;
+    return saver && saver.state !== 'saved' ? (local ? 'Save your changes first' : 'Save your changes first: they haven’t reached GitHub yet') : null;
   }
 
   /** What Share sends: the note as it's saved, rendered for the page; what you typed is saved first, or nothing is sent. */
@@ -875,7 +921,11 @@
     {:else if !knowledge.vaults}
       <p class="muted">Loading…</p>
     {:else if !knowledge.vaults.length}
-      <p class="notice">Connect a vault: <a href="#/settings/sources/new">Settings → Sources → Add</a>, kind <strong>Vault</strong> (docs/OPERATIONS.md M).</p>
+      <div class="start">
+        <p>Write notes here, in Markdown: link one to another, find them, and see each one’s history. loam keeps them.</p>
+        <button class="btn primary" disabled={starting} onclick={startWriting}>{starting ? 'Starting…' : 'Start writing'}</button>
+        <a href="#/settings/sources/new">I keep my notes in a git repository</a>
+      </div>
     {:else}
       {#if knowledge.vaults.length > 1}
         <div class="seg" role="radiogroup" aria-label="Which vaults">
@@ -887,6 +937,9 @@
         </div>
       {/if}
       {#each knowledge.inScope as v (v.id)}
+        {#if v.local && unbacked}
+          <p class="notice warn" role="status">Your notes aren’t backed up: loam has no backup folder. <a href="#/settings/backups">How to set one</a></p>
+        {/if}
         {#if ['failing', 'needs_attention'].includes(v.health)}
           <p class="notice danger" role="alert">{v.name} isn’t syncing: <a href="#/settings/sources/{v.id}">see it in Settings</a>.</p>
         {/if}
@@ -920,7 +973,7 @@
             {#if knowledge.inScope.length > 1}<h2 class="label"><span class="dot" data-badge={badge(v)}></span>{v.name}</h2>{/if}
             {#if index}<p class="index">{@render item(index, v.id, 'Index')}</p>{/if}
             {#if knowledge.unloaded[v.id]}<p class="muted">Couldn’t load its notes. <button class="link" onclick={() => knowledge.loadNotes(v.id)}>Try again</button></p>
-            {:else if !notes.length}<p class="muted">{v.note_count ? 'Loading…' : 'No notes yet: its first sync may still be running.'}</p>
+            {:else if !notes.length}<p class="muted">{v.note_count ? 'Loading…' : v.local ? 'No notes yet.' : 'No notes yet: its first sync may still be running.'}</p>
             {:else}
               {#if (knowledge.totals[v.id] ?? 0) > notes.length}<p class="muted">Showing {notes.length.toLocaleString('en-GB')} of {knowledge.totals[v.id].toLocaleString('en-GB')}, the latest changed; find the others with the search.</p>{/if}
               <ul class="items tree">{@render folder(tree(notes, knowledge.treeReversed), v.id)}</ul>
@@ -1052,7 +1105,7 @@
               {#if note.hidden}<span class="flag">hidden from agents</span>{/if}
               {#if editable && saver}
                 {@const state = saver.state === 'unsaved' && !connection.online ? 'offline' : saver.state}
-                <span class="status" class:warn={['offline', 'conflict', 'failed'].includes(state) || saver.held} role="status" title={saver.error || undefined}>{STATUS[state]}{saver.held && state === 'unsaved' ? ' · conflict markers left: ⌘S saves it as it is' : ''}</span>
+                <span class="status" class:warn={['offline', 'conflict', 'failed'].includes(state) || saver.held} role="status" title={saver.error || undefined}>{state === 'saved' && local ? 'Saved' : STATUS[state]}{saver.held && state === 'unsaved' ? ' · conflict markers left: ⌘S saves it as it is' : ''}</span>
                 {#if saver.state === 'failed'}<button class="link" onclick={() => saver?.commit()}>Try again</button>{/if}
               {/if}
             </p>
@@ -1061,15 +1114,15 @@
                 <button class="btn quiet" aria-pressed={raw} onclick={toggleRaw} title="⌘E">{raw ? 'Preview' : 'Markdown'}</button>
                 <button class="btn quiet" onclick={() => note && (form = { mode: 'move', start: { vault: note.vault_id, title: fileName(note.path), folder: note.path.split('/').slice(0, -1).join('/') } })}>Rename or move</button>
                 <button class="btn quiet danger" onclick={remove}>Delete</button>
-                <button class="btn quiet" onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"
-                        aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>
+                {#if askable}<button class="btn quiet" onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"
+                        aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
                 {#if !note.hidden}{#key `${note.vault_id}:${note.path}`}<span class="sharing"><ShareLink note={toShare} /></span>{/key}{/if}
               </div>
-            {:else if !note.truncated}
+            {:else if !note.truncated && !note.hidden}
               <!-- Asked about only: the selection in the reading view, or the whole note. -->
               <div class="note-actions" role="toolbar" aria-label="Note">
-                <button class="btn quiet" data-ask onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"
-                        aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>
+                {#if askable}<button class="btn quiet" data-ask onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"
+                        aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
                 {#if !note.hidden}{#key `${note.vault_id}:${note.path}`}<span class="sharing"><ShareLink note={toShare} /></span>{/key}{/if}
               </div>
             {/if}
@@ -1090,7 +1143,7 @@
             {/if}
             {#if note.frontmatter_invalid}<p class="notice warn">Its frontmatter can’t be read: the header above may be missing something.</p>{/if}
             {#if note.truncated}
-              <p class="notice">This note is over 2 MB: open it in Obsidian.</p>
+              <p class="notice">{local ? 'This note is over 2 MB, too large to open here.' : 'This note is over 2 MB: open it in Obsidian.'}</p>
             {:else if editable && passageClash}
               {@const pc = passageClash}
               <NoteConflict title="The change no longer fits the note" left={{ label: 'The change, on the note as you asked', text: pc.proposed }}
@@ -1104,7 +1157,7 @@
             {:else if editable && saver?.clash}
               {@const c = saver.clash}
               <NoteConflict title="Changed elsewhere while you edited" left={{ label: 'Yours', text: c.mine }} right={{ label: 'Theirs, as it is now', text: c.theirs.body }}
-                explain="This note was saved after you opened it: in Obsidian, by an agent or on GitHub. Keep yours, take theirs, or merge: what only one of you changed is merged, and where you both did, both are left between markers for you."
+                explain="This note was saved after you opened it: {local ? 'in another tab or by an agent' : 'in Obsidian, by an agent or on GitHub'}. Keep yours, take theirs, or merge: what only one of you changed is merged, and where you both did, both are left between markers for you."
                 actions={[
                   { label: 'Keep mine', primary: true, run: () => settle(c.theirs, c.mine, true) },
                   { label: 'Take theirs', run: () => takeTheirs(c.mine, c.base, c.theirs) },
@@ -1127,7 +1180,7 @@
                   <!-- pointerdown keeps the focus (and the phone's keyboard) in the editor; the tap itself is the click -->
                   <button aria-label={name} onpointerdown={(e) => e.preventDefault()} onclick={() => editor?.run(cmd)}>{glyph}</button>
                 {/each}
-                <button aria-label="Ask an agent" onpointerdown={(e) => e.preventDefault()} onclick={ask}>◎</button>
+                {#if askable}<button aria-label="Ask an agent" onpointerdown={(e) => e.preventDefault()} onclick={ask}>◎</button>{/if}
               </div>
             {:else if note.conflict}
               <p class="notice warn" role="status">This note has conflict markers: a change here and one elsewhere met. Both versions are below; resolve it in Obsidian.</p>
@@ -1285,6 +1338,9 @@
   .paths { margin: 0 calc(-1 * var(--s2)); }
   .path { font-size: var(--fs-sm); overflow-wrap: anywhere; padding: 2px var(--s2); }
   .notice { font-size: var(--fs-sm); }
+  .start { display: grid; justify-items: start; gap: var(--s3); }
+  .start p { margin: 0; color: var(--ink-2); text-wrap: pretty; }
+  .start a { display: inline-flex; align-items: center; min-height: 24px; font-size: var(--fs-sm); color: var(--ink-2); }
   .notice ul { margin-top: var(--s1); padding-left: var(--s4); list-style: disc; }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; font: inherit; }
 

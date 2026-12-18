@@ -12,6 +12,8 @@ export type Vault = {
   id: number; name: string; tag: string | null; branch: string | null; head: string | null; note_count: number; health: string;
   source_level: 'standard' | 'restricted' | 'private'; level: 'read' | 'write'; conflicts: string[]; append_only: string[];
   obsidian_vault?: string | null; // the name Obsidian knows it by: what a link from another vault gives
+  local?: boolean; // notes kept in loam (ADR 0072), with no git host
+  agent_reads?: boolean; // an agent may read it now (yours alone): Ask an agent shows (#90)
 };
 /** A note's link: a wikilink, or (with `vault`) a link into a vault by its Obsidian name, `vault_id` the vault
  *  in loam it reaches, or null. `path` the note it resolves to, or null. */

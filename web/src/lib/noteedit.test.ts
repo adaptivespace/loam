@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Entry } from './knowledge';
-import { compare, editableIn, fileTitle, folders, frontOf, kinds, linkTarget, merged, newNote, pathFor, resolver, sides, under } from './noteedit';
+import { compare, editableIn, fileTitle, folderPath, folders, frontOf, kinds, linkTarget, merged, newNote, pathFor, resolver, sides, under } from './noteedit';
 
 const entry = (path: string, type: string | null = null): Entry =>
   ({ path, title: path.split('/').pop()!.replace(/\.md$/, ''), type, tags: [], updated: null, etag: 'e', conflict: false });
@@ -50,6 +50,13 @@ describe('conflicts', () => {
 });
 
 describe('a new note', () => {
+  it('takes a new folder as typed, each name as a file’s, never `..`, a dot first or an empty one', () => {
+    expect(folderPath(' Projects / Garden ')).toBe('Projects/Garden');
+    expect(folderPath('../x/./.hidden//y/')).toBe('x/hidden/y');
+    expect(folderPath('a:b')).toBe('a b');
+    expect(folderPath(' / .. ')).toBe('');
+    expect(pathFor(folderPath('Ideas'), 'First')).toBe('Ideas/First.md');
+  });
   const notes = [entry('📘 Knowledge/Concepts/A.md', 'concept'), entry('📘 Knowledge/Concepts/B.md', 'Concepts'),
     entry('📘 Knowledge/Inbox/C.md', 'concept'), entry('People/Ana.md', 'person'), entry('index.md')];
   it('goes where most notes of its type are, spelled as most of them spell it', () => {
