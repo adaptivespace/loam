@@ -237,6 +237,14 @@ def next_turn(conn: sqlite3.Connection, agent_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT id, conversation_id FROM chat_message WHERE author_id = ? AND state = 'waiting' ORDER BY id LIMIT 1", (agent_id,)).fetchone()
 
 
+def _not_edit(conversation: sqlite3.Row) -> None:
+    """A change in place's request is one turn (#87): no message, hand-off or Retry follows it, `409 change_request`.
+    Only its own turn's reply is placed, so a later one would be a proposal the page never shows; a Retry of a
+    stopped one would be a second change of the note on its way."""
+    if conversation["edit"]:
+        raise ApiError(409, "change_request", "This is a change in place, not a chat: ask again from the note")
+
+
 def is_edit(conn: sqlite3.Connection, conversation_id: str) -> bool:
     """Whether the conversation is a change in place's request (#87)."""
     row = conn.execute("SELECT edit FROM conversation WHERE id = ?", (conversation_id,)).fetchone()
@@ -651,14 +659,11 @@ def anchor_of(conn: sqlite3.Connection, conversation_id: str) -> sqlite3.Row | N
 
 
 def anchor_json(conn: sqlite3.Connection, conversation_id: str) -> dict | None:
-    """The anchor as the page has it: the note, the passage and its range (`from`, `to`) at the version `etag`, and why
-    no change to it can be applied (`blocked`, `{code, message}`: notes.unchangeable), else null."""
+    """The anchor as the page has it: the note, the passage and its range (`from`, `to`) at the version `etag`."""
     a = anchor_of(conn, conversation_id)
     if a is None:
         return None
-    why = notes.unchangeable(conn, a["vault_id"], a["path"])
-    return {"vault_id": a["vault_id"], "path": a["path"], "from": a["range_from"], "to": a["range_to"], "passage": a["passage"],
-            "etag": a["etag"], "blocked": {"code": why[0], "message": why[1]} if why else None}
+    return {"vault_id": a["vault_id"], "path": a["path"], "from": a["range_from"], "to": a["range_to"], "passage": a["passage"], "etag": a["etag"]}
 
 
 def _addressable(conn: sqlite3.Connection, agent_id: int, tz: ZoneInfo, conversation: sqlite3.Row | None, *,
@@ -815,13 +820,14 @@ def post(conn: sqlite3.Connection, conversation_id: str, text: str, tz: ZoneInfo
          rewhole: tuple[str, Anchor, NoteCopy | None] | None = None) -> None:
     """Your message in a conversation, with its `files`, the `notes` and `items` you added: to its
     own agent, or with `agent_id` to that one, for this turn alone. `rewhole`: a whole-note chat's anchor
-    moved from that version to the note as you're writing about it, in the message's write, unless an Apply moved it
-    meanwhile; its fresh copy, one of `notes`, is left out when the chat's files have no room for it (the anchor moves
+    moved from that version to the note as you're writing about it, in the message's write, unless another message's
+    refresh moved it meanwhile; `409 change_request` for a change in place's (`_not_edit`); its fresh copy, one of `notes`, is left out when the chat's files have no room for it (the anchor moves
     all the same, and the run is handed the newest copy there is); None when you added that note yourself, which is
     never left out."""
     copies = [*notes, *items]
     with attachments.staging(conn, files) as staged, attachments.staging(conn, [c.upload() for c in copies]) as copied, db.write(conn):
         conversation = _get(conn, conversation_id)
+        _not_edit(conversation)
         agents.get(conn, conversation["agent_id"])  # a deleted agent's chat takes no new message, a hand-off included
         addressed = _addressable(conn, conversation["agent_id"] if agent_id is None else agent_id, tz, conversation, built=built)
         pairs = list(zip(copied, copies, strict=True))
@@ -845,7 +851,8 @@ def retry(conn: sqlite3.Connection, message_id: str, tz: ZoneInfo, *, built: fro
         newest = conn.execute("SELECT max(id) FROM chat_message WHERE conversation_id = ?", (row["conversation_id"],)).fetchone()[0]
         if _effective(row, _iso(_now()))[0] != "failed" or newest != row["id"]:
             raise ApiError(409, "not_retryable", "Only the newest reply, once it has failed, can be tried again")
-        _addressable(conn, row["author_id"], tz, _get(conn, row["conversation_id"]), built=built)
+        _not_edit(conversation := _get(conn, row["conversation_id"]))
+        _addressable(conn, row["author_id"], tz, conversation, built=built)
         # the failed turn goes, and with it perhaps the only row that says so, and why
         _raise(conn, row["conversation_id"], *level_and_why(conn, row["conversation_id"]))
         again = goals.ulid_after(newest)  # before the delete, as in _turn: above the id it replaces, which is never reused

@@ -545,7 +545,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await expect(page).toHaveURL(/\?chat=[0-9A-HJKMNP-TV-Z]{26}$/);
       const anchor = await anchorOf(page);
       const from = FORMATTED.indexOf(MARKDOWN); // a JavaScript index: UTF-16 code units, the emoji before it two
-      expect(anchor).toMatchObject({ from, to: from + MARKDOWN.length, passage: MARKDOWN, blocked: { code: 'read_only' } });
+      expect(anchor).toMatchObject({ from, to: from + MARKDOWN.length, passage: MARKDOWN });
       await run(s, 'Because the reasons are what get lost.', `> ${MARKDOWN}`);
       await expect(panel.locator('.reply').getByText('Because the reasons are what get lost.')).toBeVisible();
       await expect(panel.getByRole('region', { name: 'Proposed change' })).toHaveCount(0);
@@ -591,7 +591,7 @@ test('an append-only note: Ctrl/Cmd+J with nothing selected asks about it whole,
     await box.fill('What is this note about?');
     await box.press('Enter');
     await expect(page).toHaveURL(/\?chat=/);
-    expect(await anchorOf(page)).toMatchObject({ from: null, to: null, blocked: { code: 'append_only' } });
+    expect(await anchorOf(page)).toMatchObject({ from: null, to: null });
     const bundle = await run(s, 'Why decisions need their reasons written down.', null);
     expect(bundle.chat_files.files.map((f: { path: string }) => f.path.split('/')[1])).toEqual([s.path.split('/')[1]]); // a copy, as @ adds one
     await expect(panel.locator('.reply').getByText('Why decisions need their reasons written down.')).toBeVisible();

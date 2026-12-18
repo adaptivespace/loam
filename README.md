@@ -12,7 +12,7 @@ In the Reader, select a passage and it's highlighted. At the article's end, Add 
 
 In your notes, select a passage and ask an agent about it: it answers beside the note. Or pick Change…, and your chief of staff changes it in place, with Undo.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/notes-select-dark.png"><img alt="A note on compost, a passage of it selected, and its menu offering Ask an agent" src="docs/readme/notes-select.png" width="49%"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/notes-agent-dark.png"><img alt="The panel beside the note: a request to make the passage more concrete, the agent's answer, and its proposed change with Apply to note" src="docs/readme/notes-agent.png" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/notes-select-dark.png"><img alt="A note on compost, a passage of it selected, and its menu offering Ask an agent" src="docs/readme/notes-select.png" width="49%"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/notes-agent-dark.png"><img alt="The panel beside the note: a question about the passage and the agent's answer, drawing on another note" src="docs/readme/notes-agent.png" width="49%"></picture>
 
 ## Start
 

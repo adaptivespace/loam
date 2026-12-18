@@ -188,6 +188,38 @@ def test_a_new_change_stops_an_older_one_still_on_its_way_even_with_its_chief_of
     assert chat.next_turn(conn, second["id"])["conversation_id"] == c["id"]
 
 
+def test_a_change_takes_no_follow_up_its_one_turn_is_the_request(owner, orchestrator, agent, app, conn, team):
+    """Only the request's own turn is placed: a later turn's proposal would be one the page never shows (#87)."""
+    cos = chief(owner, agent, team)
+    c = change(owner, anchor_of(owner, team, NOTE)).json()
+    finish(orchestrator, working(app, orchestrator, cos["id"])["run_id"], reply="Shortened it.")
+    r = owner.post(f"{CHAT}/conversations/{c['id']}/messages", json={"text": "Shorter still"})
+    assert error(r) == (409, "change_request")
+    assert rows(conn, "chat_message") == 2 and chat.next_turn(conn, cos["id"]) is None
+
+
+def test_a_change_takes_no_hand_off(owner, orchestrator, agent, app, conn, team):
+    cos = chief(owner, agent, team)
+    other = agent("other", scopes=["write"], vault_grants=[{"vault_id": team, "level": "read"}])
+    c = change(owner, anchor_of(owner, team, NOTE)).json()
+    finish(orchestrator, working(app, orchestrator, cos["id"])["run_id"], reply="Shortened it.")
+    r = owner.post(f"{CHAT}/conversations/{c['id']}/messages", json={"text": "Your view?", "agent_id": other["id"]})
+    assert error(r) == (409, "change_request")
+    assert chat.next_turn(conn, other["id"]) is None
+
+
+def test_a_stopped_change_is_never_retried_so_one_change_at_a_time_holds(owner, orchestrator, agent, app, conn, team):
+    cos = chief(owner, agent, team)
+    a = change(owner, anchor_of(owner, team, NOTE)).json()
+    b = change(owner, anchor_of(owner, team, NOTE)).json()  # stops a
+    stopped = owner.get(f"{CHAT}/conversations/{a['id']}").json()["messages"][-1]
+    assert stopped["state"] == "failed"
+    r = owner.post(f"{CHAT}/messages/{stopped['id']}/retry")
+    assert error(r) == (409, "change_request")
+    assert chat.next_turn(conn, cos["id"])["conversation_id"] == b["id"]
+    assert owner.get(f"{CHAT}/conversations/{a['id']}").json()["messages"][-1]["state"] == "failed"
+
+
 def test_a_change_run_keeps_no_memory(owner, orchestrator, agent, app, team):
     cos = chief(owner, agent, team)
     change(owner, anchor_of(owner, team, NOTE))

@@ -90,7 +90,7 @@
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
-  import { changedWords, changeOff, ends, fromReading, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
+  import { changedWords, changeOff, ends, fromReading, overMax, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
   import '../mockups/fonts';
 
   type Tab = 'notes' | 'types' | 'changes';
@@ -634,9 +634,8 @@
   /** Where the editor's text starts in the file: after the frontmatter, unless it shows the raw file. */
   const editorStart = (body: string) => (raw ? 0 : frontOf(body)[0].length);
 
-  /** The whole note as a chat's anchor: no range, and its text as the passage while it's within PASSAGE_MAX, as the server's. */
-  const wholeOf = (n: Note): Anchor =>
-    ({ vault_id: n.vault_id, path: n.path, from: null, to: null, passage: [...n.body].length <= PASSAGE_MAX ? n.body : null, etag: n.etag }); // code points, as the server counts
+  /** The whole note as a chat's anchor, before the chat is made: no range; the server's anchor brings its passage. */
+  const wholeOf = (n: Note): Anchor => ({ vault_id: n.vault_id, path: n.path, from: null, to: null, passage: null, etag: n.etag });
 
   /** The passage selected, as a chat's anchor; nothing selected, the whole note. In the editor, committed first, so
    *  it's a range of the note as it's saved; a note without its editor, from its reading view. */
@@ -738,7 +737,7 @@
   /** Under the selection's end, or above its start when there's no room below; kept in the note's visible part. */
   function placeMenu() {
     const sel = editable ? editor?.selected() : null;
-    selLong = !!sel && [...sel.doc.slice(sel.from, sel.to)].length > PASSAGE_MAX; // code points, as the server counts
+    selLong = !!sel && !!note && overMax(note.body, editorStart(note.body), sel.doc, sel.from, sel.to);
     const box = editable ? editor?.selectionBox() : readingBox(), room = noteSection?.getBoundingClientRect(), seen = pane?.getBoundingClientRect();
     if (!box || !room || !seen) return void (selMenu = null);
     const [w, h] = [selMenuEl?.offsetWidth ?? 200, selMenuEl?.offsetHeight ?? 40];
@@ -947,7 +946,7 @@
    *  note's editor), or shown with Copy (it changed meanwhile), or the reply that proposed none, or why it failed. */
   function arrived(id: string, t: Thread) {
     const c = inline, reply = t.messages.at(-1);
-    if (!c || c.chat !== id || c.phase !== 'waiting' || !reply || reply.author_id === t.messages[0]?.author_id || onItsWay(reply)) return;
+    if (!c || c.chat !== id || c.phase !== 'waiting' || !reply || reply.id !== c.turn || onItsWay(reply)) return; // its own turn's reply only
     const ed = editor;
     if (onBar()) void tick().then(() => barEl?.querySelector<HTMLElement>('button')?.focus()); // Stop gone: Undo, or Close
     if (reply.state === 'failed') {

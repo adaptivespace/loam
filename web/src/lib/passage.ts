@@ -32,6 +32,13 @@ export function toBody(body: string, start: number, doc: string, from: number, t
   return { from: a, to: b, passage: body.slice(a, b) };
 }
 
+/** Whether the editor's selection [from, to) of its text `doc` is over PASSAGE_MAX as loam counts a passage: in code
+ *  points of the note's own text of it (`\r\n` two of them), when the editor shows `body` as it's saved; else (edits not
+ *  saved yet) of the editor's text, which Change… saves first. */
+export function overMax(body: string, start: number, doc: string, from: number, to: number): boolean {
+  return [...(toBody(body, start, doc, from, to)?.passage ?? doc.slice(from, to))].length > PASSAGE_MAX;
+}
+
 /** The anchor's range [from, to) of the whole file `body` in the editor's text, `start` where that text begins: null
  *  when the editor doesn't show `body` (edits not saved yet) or the range isn't all in what it shows (the frontmatter). */
 export function toDoc(body: string, start: number, doc: string, from: number, to: number): { from: number; to: number } | null {

@@ -102,8 +102,7 @@ def test_an_anchored_chat_is_restricted_from_its_start_and_its_passage_is_in_the
     c = r.json()
     assert c["restricted"] is True  # Personal is private: from the chat's own write, before any run read it
     assert conn.execute("SELECT level FROM conversation WHERE id = ?", (c["id"],)).fetchone()[0] == 1  # marked, not only in flight
-    assert c["anchor"] == {"vault_id": vault, "path": EMOJI, "from": anchor["from"], "to": anchor["to"], "passage": PASSAGE, "etag": anchor["etag"],
-                           "blocked": None}
+    assert c["anchor"] == {"vault_id": vault, "path": EMOJI, "from": anchor["from"], "to": anchor["to"], "passage": PASSAGE, "etag": anchor["etag"]}
     assert owner.get(f"{CHAT}/conversations").json()["conversations"][0]["anchor"]["path"] == EMOJI  # in Chat, as any chat
     run = working(app, orchestrator, reader["id"])
     prompt = run["bundle"]["prompt"]
@@ -229,7 +228,6 @@ def test_a_run_proposes_for_its_own_turn_only_never_another_chat_of_its_agent(ow
 def test_a_note_no_change_may_be_applied_to_is_asked_about_without_the_tool(owner, orchestrator, agent, app, conn, vault):
     reader = agent("reader", scopes=["write"], vault_grants=[{"vault_id": vault, "level": "read"}])
     c = ask(owner, reader["id"], anchor_of(owner, vault, LOG, "Log")).json()  # Personal's log.md: append-only
-    assert c["anchor"]["blocked"]["code"] == "append_only"
     run = working(app, orchestrator, reader["id"])
     assert "propose_change" not in tools(app, run["run_token"]) and "You can't change the note from this chat" in run["bundle"]["prompt"]
     assert propose(app, run["run_token"], "Diary").status_code == 404
@@ -315,7 +313,7 @@ def test_a_whole_note_chat_has_no_range_goes_as_a_copy_and_a_short_one_is_quoted
     r = ask(owner, reader["id"], anchor, "What's this note about?", notes=[{"vault_id": vault, "path": EMOJI}])  # @-added too: one copy
     assert r.status_code == 201, r.text
     c = r.json()
-    assert c["anchor"] == {"vault_id": vault, "path": EMOJI, "from": None, "to": None, "passage": EMOJI_TEXT, "etag": anchor["etag"], "blocked": None}
+    assert c["anchor"] == {"vault_id": vault, "path": EMOJI, "from": None, "to": None, "passage": EMOJI_TEXT, "etag": anchor["etag"]}
     assert c["restricted"] is True  # Personal is private: the taint, from the chat's own write
     assert conn.execute("SELECT level FROM conversation WHERE id = ?", (c["id"],)).fetchone()[0] == 1
     assert [n["path"] for n in c["messages"][0]["notes"]] == [EMOJI]  # the note goes with your message, as an @-added one does
@@ -406,7 +404,7 @@ def test_a_note_in_a_vault_loam_only_reads_is_asked_about_and_offers_no_change(o
     r = ask(owner, reader["id"], anchor_of(owner, vault, EMOJI) if selected else whole(owner, vault, EMOJI))
     assert r.status_code == 201, r.text
     c = r.json()
-    assert c["restricted"] is True and c["anchor"]["blocked"]["code"] == "read_only"  # the reach check and the taint, as any
+    assert c["restricted"] is True  # the reach check and the taint, as any
     run = working(app, orchestrator, reader["id"])
     prompt = run["bundle"]["prompt"]
     assert "propose_change" not in tools(app, run["run_token"])

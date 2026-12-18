@@ -914,7 +914,7 @@ def lint_refusal(conn: sqlite3.Connection, acc: Access, path: str, before: str, 
     """What the vault lint refuses of `after`, the note's text once a passage's change is in it, or None: what
     edit_note refuses of any note (a frontmatter that read, broken: `lint.header`), and what an agent's write refuses of a
     note where the vault lints (`_lint`: a frontmatter missing or that doesn't read), and taking `#private` off it
-    (`_keeps_marker`). The change is an agent's text, so it meets the agents' rule, though you apply it."""
+    (`_keeps_marker`). The change is an agent's text, so it meets the agents' rule, though your save keeps it."""
     if lint.header(before) is None and (problem := lint.header(after)) is not None:
         return f"It would break the note's frontmatter ({problem})"
     if _is_marked(before) and not _is_marked(after):
