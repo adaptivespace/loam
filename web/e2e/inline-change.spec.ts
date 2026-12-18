@@ -162,12 +162,37 @@ test('⌘J, Enter, Make shorter: changed in place, nothing saved until Done; Und
     await page.getByRole('region', { name: 'Note' }).locator('.cm-line').filter({ hasText: OTHER }).click();
     await page.keyboard.press('End');
     await page.keyboard.type(' Really.');
+    await page.keyboard.press('Escape'); // to the bar, and Esc back to the text: never out of the note
+    await expect(bar(page).getByRole('button', { name: 'Undo' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeFocused();
+    expect(page.url()).toContain(`/n/${encodeURIComponent(s.path)}`);
     await bar(page).getByRole('button', { name: 'Undo' }).click();
     await expect(editor).toContainText(SHORT);
     await expect(editor).toContainText(`${OTHER} Really.`);
     await expect(bar(page)).toHaveCount(0);
     await page.keyboard.press('ControlOrMeta+s');
     await expect.poll(() => saved(page, s)).toBe(BODY.replace(PASSAGE, SHORT).replace(OTHER, `${OTHER} Really.`));
+
+    // ⌘Z: typing inside the new text, then ⌘Z, takes back the typing alone (the bar stays); ⌘Z again takes back the change,
+    // which closes the bar as Undo does.
+    await select(editor, SHORT);
+    await page.keyboard.press('ControlOrMeta+j');
+    await page.keyboard.press('Enter');
+    const again = answered(page, 'changes');
+    await page.getByRole('dialog', { name: 'Change the selected text' }).getByRole('button', { name: 'Make clearer' }).click();
+    expect((await again).status()).toBe(201);
+    await run(s, 'Clearer now.', PASSAGE, SHORT);
+    await expect(editor).toContainText(PASSAGE);
+    await page.locator('.cm-changed').first().click();
+    await page.keyboard.type('Q');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(editor).toContainText(PASSAGE);
+    await expect(bar(page).getByRole('button', { name: 'Undo' })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(editor).toContainText(SHORT);
+    await expect(editor).not.toContainText(PASSAGE);
+    await expect(bar(page)).toHaveCount(0);
   } finally {
     await tearDown(page, s);
   }

@@ -14,7 +14,8 @@ from test_integrations import sync
 from test_notes import connect
 from test_passage import PASSAGE, anchor_of, ask, propose, rows, tools, working
 from test_runs import AGENTS, API, agent, bearer, conn, finish, orchestrator, subscription  # noqa: F401  (fixtures)
-from loam import chat, db, memory, user_md
+from test_vault_local import base, offline, remote  # noqa: F401  (a notes base kept in loam)
+from loam import agents, chat, db, levels, memory, user_md
 
 UI = "/ui/api"
 NOTE = "Concepts/Decision log.md"
@@ -209,3 +210,15 @@ def test_the_vault_says_whether_your_chief_of_staff_reads_it(owner, agent, team,
     assert said() == {team: None, work: None}  # no chief of staff
     chief(owner, agent, team)
     assert said() == {team: True, work: False}
+
+
+def test_a_change_on_a_notes_base_kept_in_loam_runs_under_its_level(owner, orchestrator, agent, app, conn, base):
+    """The default for a new install (ADR 0072): a notes base with no git host. Its level is the ceiling, as a repository's."""
+    path, passage = "📘 Knowledge/Mental Models/Decision log.md", "Write decisions down."
+    cos = chief(owner, agent, base)
+    made = change(owner, anchor_of(owner, base, path, passage))
+    assert made.status_code == 201, made.text
+    run = working(app, orchestrator, cos["id"])
+    vault_rank = levels.rank(agents.vault_level_of(agents.vault(conn, base)))
+    assert conn.execute("SELECT ceiling FROM agent_run WHERE id = ?", (run["run_id"],)).fetchone()[0] == vault_rank
+    assert propose(app, run["run_token"], "Write each decision down.").status_code == 200

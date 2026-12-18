@@ -617,6 +617,7 @@
     }
     if (listEl?.contains(document.activeElement)) onListKey(e);
     if (e.key === 'Escape' && selMenu && !e.defaultPrevented) return void (selMenu = null); // the reading view's menu first
+    if (e.key === 'Escape' && e.target instanceof Node && barEl?.contains(e.target)) return void editor?.focus(); // from the change's bar back to the text, as Esc came
     if (e.key !== 'Escape' || !open || e.defaultPrevented) return;
     const typing = e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]');
     if (typing) return;
@@ -979,7 +980,7 @@
   function onEditorChange(what: 'inside' | 'typed' | 'undone') {
     const c = inline;
     if (c?.phase === 'waiting' && what === 'inside') void stopChange('Stopped: you changed the passage, so nothing was changed.');
-    else if (c?.phase === 'placed' && what === 'undone') { // ⌘Z took the change back: as Undo, its bar gone
+    else if (c?.phase === 'placed' && what === 'undone' && editor?.changeRange()?.text === c.original) { // ⌘Z took the change back: as Undo, its bar gone
       editor?.endChange();
       saver?.pause(false);
       inline = null;
