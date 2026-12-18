@@ -145,7 +145,7 @@ def test_your_notes_from_before_are_dealt_with_unchanged_and_only_what_you_write
                  (item, ready, "Meetings/Standup.md"))
     conn.commit()
     write(owner, ready, "Top level.md", "A note at the top of the base.\n")  # `**` takes these too
-    found, _ = ingest.pending(conn, curator, job)
+    found = ingest.pending(conn, curator, job)[0]
     assert sorted(e["path"] for _, _, e in found) == ["Ideas/Compost.md", "Top level.md"]
     # a note from before, renamed: still dealt with, by its blob
     moved = owner.patch(f"{UI}/vaults/{ready}/notes/{MINE}", json={"rename": "Archive/Garden.md"})

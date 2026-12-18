@@ -23,6 +23,9 @@ only, and yours alone. These routes are /ui/api only (`owner_router`): no agent'
   identical to one you have, at its path or beside it.
 - **Nothing you have is replaced:** a note or image whose path is taken goes beside it, `Plans 1.md`, the first number
   free. Its text is never changed, so its folders and links are as they were.
+- **Imported notes are notes from before** (#95): in the write that stores them, each is in the ledger of every job
+  that takes the base's notes as there before (loam.ingest.mark_before), so none is new material; they join the notes
+  the curator works through at the pace you chose (loam.notes_backlog), and with none chosen they stay as they are.
 - **Undo import** takes out what one import added, in one commit of its own, while each file is as the import left it.
   A later write is never undone with it, and the import stays in the history.
 """
@@ -37,8 +40,10 @@ import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import count
 from typing import Annotated, Any, BinaryIO, NamedTuple
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -47,9 +52,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from loam import notes, skills
-from loam.errors import Invalid
-from loam.http import ApiError, get_db, get_today
+from loam import db, ingest, notes, skills
+from loam.errors import Invalid, NotFound
+from loam.http import ApiError, get_db, get_principal, get_today
 from loam.integrations import core, vault
 
 MB = 1024 * 1024
@@ -401,14 +406,50 @@ def _import(request: Request, conn: sqlite3.Connection, acc: notes.Access, form,
         raise ApiError(409, "changed", "Your notes, or what you chose to import, changed since the preview, so nothing was"
                                        " imported: look at it again")
     if not planned.files:
-        return {"commit": None, "notes": 0, "images": 0, "curator": False}
+        return {"commit": None, "notes": 0, "images": 0, "curator": False, "pace": None}
     n = sum(p.endswith(".md") for p in planned.files)
     said = " and ".join(x for x in (f"{n} note{'s' * (n != 1)}" if n else "",
                                     f"{len(planned.files) - n} image{'s' * (len(planned.files) - n != 1)}" if len(planned.files) > n else "") if x)
     op = core.WriteOp("batch", fields={"files": {p: _reread(f) for p, f in planned.files.items()}, "head": planned.head,
                                        "message": f"{IMPORT}{said}"})
-    written = notes._land(request, conn, acc, op, None)
-    return {"commit": written.etag, "notes": n, "images": len(planned.files) - n, "curator": n > 0 and _curator(conn, acc.id)}
+    imported = {p: f.sha for p, f in planned.files.items() if p.endswith(".md")}
+
+    def before(_: core.Written) -> None:  # in the write that stores the notes: none is ever new material, even for a moment
+        for job in conn.execute("SELECT DISTINCT j.id, j.agent_id FROM ingest_job j, json_each(j.sources_json) s"
+                                " WHERE json_extract(s.value, '$.vault_id') = ?", (acc.id,)).fetchall():
+            ingest.mark_before(conn, job[0], job[1], acc.id, imported, ingest.IMPORTED_REASON)
+
+    with request.app.state.scheduler.holding(acc.id, place="vault"):
+        written = notes.land_locked(request.app.state.integrations, conn, acc, op, get_principal(request), then=before)
+    return {"commit": written.etag, "notes": n, "images": len(planned.files) - n, "curator": n > 0 and _curator(conn, acc.id),
+            "pace": _pace(conn, request, acc.id) if n else None}
+
+
+def _pace(conn: sqlite3.Connection, request: Request, vault_id: int) -> str | int | None:
+    """The pace the imported notes are worked through at (loam.notes_backlog): they join the notes from before. All of
+    them now asks for a run, as choosing it does ("later" while the curator is paused or has had its runs for today:
+    none is asked), or becomes the suggested number each evening once more than NOW_MAX are left, so an import never
+    starts run after run."""
+    from loam import notes_backlog  # it reads loam.knowledge_setup, which reads much of loam: imported here
+    found = notes_backlog._job(conn, vault_id)
+    if found is None or found[0]["backlog_pace"] is None:
+        return None
+    job, agent = found
+    if job["backlog_pace"] != 0:
+        return job["backlog_pace"]
+    tz = ZoneInfo(request.app.state.settings.timezone)
+    try:
+        left = ingest.pending(conn, agent, job)[2].left
+    except (ApiError, NotFound):  # a grant gone: the import landed, and the curator's next run says what's wrong
+        return "now"
+    with db.write(conn):
+        if left > notes_backlog.NOW_MAX:
+            conn.execute("UPDATE ingest_job SET backlog_pace = ? WHERE id = ?", (notes_backlog.SUGGESTED, job["id"]))
+            return notes_backlog.SUGGESTED
+        if not notes_backlog._runnable(conn, agent, tz):
+            return "later"
+        notes_backlog.ask(conn, job, agent, datetime.now(tz))  # all of them now: these too, at once
+    return "now"
 
 
 @owner_router.post("/vaults/{vault_id}/import", openapi_extra=UPLOAD)

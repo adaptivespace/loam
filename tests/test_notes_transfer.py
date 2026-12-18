@@ -153,7 +153,7 @@ def test_export_then_import_into_an_empty_base_gives_the_same_files_and_again_sk
     seen = preview(owner, iid, exported).json()
     assert (seen["notes"], seen["images"], seen["identical"], seen["taken"], seen["skipped"]) == (5, 1, 0, [], [])
     done = imported(owner, iid, exported)
-    assert done == {"commit": head(folder_of(settings, iid)), "notes": 5, "images": 1, "curator": False}
+    assert done == {"commit": head(folder_of(settings, iid)), "notes": 5, "images": 1, "curator": False, "pace": None}
     assert files(folder_of(settings, iid)) == was  # the #private note, the empty one, the image and the café's accent alike
     assert git(folder_of(settings, iid), "log", "-1", "--format=%an %s") == "loam (me) Import 5 notes and 1 image\n"
     assert set(items(conn, iid)) == set(NOTES)  # indexed in the same write: no sync needed

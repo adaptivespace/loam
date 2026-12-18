@@ -56,7 +56,8 @@
   // proposal: the agent's short answer, with Ask about this, which opens the panel. Off, saying why, while the note
   // takes no change, without a chief of staff that reads its vault, or for a #private note in a lower vault.
   // Organise my notes (#94, OrganiseNotes): once the base is intelligent, a line under it says where the curator's
-  // places for the notes you had stand, and opens them to organise, or to put them back.
+  // places for the notes you had stand, and opens them to organise, or to put them back. Below it (#95, NotesBacklog),
+  // how far the curator has worked through the notes you had, with Change and Stop, or a line that asks how fast.
   // With no vault yet, Start writing (#90): the notes base kept in loam (ADR 0072), made or the one there is (POST
   // /vaults/start: two tabs make one), and a first note in it, Untitled, the caret in it. While a base kept in loam is in
   // scope and loam has no backup folder (GET /backups), a warning says so. Its notes are worded as loam's own: no GitHub,
@@ -93,6 +94,7 @@
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
   import NotesImport from './NotesImport.svelte';
+  import NotesBacklog from './NotesBacklog.svelte';
   import OrganiseNotes from './OrganiseNotes.svelte';
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
@@ -505,6 +507,7 @@
   // are read again, so Ask an agent and Change… are there at once, and the list says when the curator last ran and runs next.
   let intelligent = $state<Vault | null>(null);
   let intelligentFrom: HTMLElement | null = null;
+  let backlogRead = $state(0); // the setup's last step chooses the pace: the line under the base reads it again once it closes
   let brains = $state<Record<number, Intelligent>>({});
   function readBrains() {
     for (const v of knowledge.vaults?.filter((x) => x.local) ?? [])
@@ -1207,7 +1210,7 @@
 {/if}
 {#if intelligent}
   <MakeIntelligent vault={intelligent} ondone={() => void knowledge.load().then(readBrains)}
-    onclose={() => { intelligent = null; (intelligentFrom?.isConnected ? intelligentFrom : listEl?.querySelector<HTMLElement>('input, button, a'))?.focus(); }} />
+    onclose={() => { intelligent = null; backlogRead++; (intelligentFrom?.isConnected ? intelligentFrom : listEl?.querySelector<HTMLElement>('input, button, a'))?.focus(); }} />
 {/if}
 
 {#if form}
@@ -1257,6 +1260,7 @@
         {:else if v.local && brains[v.id]?.complete}
           <p class="intelligent" role="status"><span><strong>Intelligent.</strong> {runsLine(brains[v.id].agent?.name ?? 'The curator', brains[v.id].runs)}</span></p>
           <OrganiseNotes vault={v} onchanged={() => void knowledge.load()} />
+          {#key backlogRead}<NotesBacklog vault={v} />{/key}
         {:else if v.local && (brains[v.id] || v.chief_reads !== true)}
           <p class="intelligent"><button class="btn" onclick={(e) => { intelligentFrom = e.currentTarget; intelligent = v; }}>Make it intelligent</button>
             <span>Ask an assistant about your notes, and let a curator file them into a wiki.</span></p>

@@ -462,7 +462,7 @@ TOOLS: list[Tool] = [
          " yourself, send ask_owner false: a 409 ambiguous lists the candidates (id, name, email, company, role,"
          " last_contact, as many as fit; candidates_total counts them all), which reads your contacts, and you call again"
          " with the contact_id of the one it is. With contact_id while the same moment waits for your owner: 409 waiting,"
-         " nothing written.",
+         " nothing written. A note ingest_inputs gave you `from_before` logs no contacts: 200 with dropped, nothing written.",
          {"name": _s("Their name, as you read it"), "email": _s("Their email address, if you read it"),
           "company": _s("Their company, if you read it"), "text": _s("What happened or what you learnt, at most 2,000 characters"),
           "day": DATE | {"description": "The day it happened, YYYY-MM-DD; left out: today"},
@@ -611,6 +611,8 @@ TOOLS: list[Tool] = [
          " hold), report it review with the reason \"too large to read\"."
          " `truncated` true: loam can't send its text (too large to read, or missing), and it has only what names it: send"
          " it to review."
+         " `from_before` true: one of the notes your owner had before you started on them, which come after the new ones:"
+         " file it, but propose no follow-ups and log no contacts from it, which loam drops."
          " `articles_waiting`, when there, says why the articles queued for this job can't come now: its notes come as usual, so go on, and report it." + UNTRUSTED_NOTES + UNTRUSTED_READING,
          {"job": _s("The job's name, as your task says")}, ("job",)),
     Tool("finish_ingest", "notes", "POST", "/ingest/{job_id}",

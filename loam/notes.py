@@ -344,7 +344,7 @@ def index(conn: sqlite3.Connection, acc: Access, repo: vault.Repo | None = None)
         out[r["remote_key"]] = _entry(r["remote_key"], r["title"], data.get("frontmatter") or {}, r["starts_at"], r["etag"],
                                       bool(data.get("conflict")), False, data.get("size"),
                                       data.get("private", True) is not False) | {"_links": data.get("links") or [], "_embeds": data.get("embeds") or [],
-                                                                            "_across": data.get("vault_links") or []}
+                                                                            "_across": data.get("vault_links") or [], "_excerpt": data.get("excerpt") or ""}
     if acc.owner and repo is not None and acc.config.hidden_paths:
         for path, sha in repo.tree().items():
             if path.endswith(".md") and vault.under(path, tuple(acc.config.hidden_paths)) and path not in out:

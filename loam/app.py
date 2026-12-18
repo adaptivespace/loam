@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, notes_backup, notes_organise, notes_transfer, passage, private_rules, providers, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
+from loam import agent_setup, agents, attachments, auth, backups, briefing, briefing_config, briefing_trial, bundle, chat, comments, contact_merge, contacts, db, desk, feeds, gateway, github_act, github_read, goals, granola, highlights, hook_calls, inbound, inbox, ingest, instance, knowledge_setup, mcp, password_reset, memory, notes, notes_backlog, notes_backup, notes_organise, notes_transfer, passage, private_rules, providers, reader_feeds, reader_inbox, reader_newsletters, reader_save, reading, reading_images, refusals, releases, review, runs, search, secrets, secrets_api, share, skills, tags, targets, tokens, unplanned, user_md, vault_lint, wake
 from loam.config import Settings
 from loam.http import ApiError, install_error_handlers
 from loam.integrations import api as integrations_api, engine, push, scheduler, store as integration_store
@@ -136,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notes.owner_router, prefix="/ui/api", dependencies=owner_only)  # deleting a note
     app.include_router(notes_transfer.owner_router, prefix="/ui/api", dependencies=owner_only)  # export and import: yours alone
     app.include_router(notes_organise.owner_router, prefix="/ui/api", dependencies=owner_only)  # Organise my notes: yours alone
+    app.include_router(notes_backlog.owner_router, prefix="/ui/api", dependencies=owner_only)  # the notes you had, at your pace: yours alone
     app.include_router(search.owner_router, prefix="/ui/api", dependencies=owner_only)
     app.include_router(reading.router, prefix="/ui/api", dependencies=owner_only)
     app.include_router(reading.owner_router, prefix="/ui/api", dependencies=owner_only)

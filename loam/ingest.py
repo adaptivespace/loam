@@ -19,6 +19,9 @@ ledger; the curator decides what a note means and writes the notes.
   levels, never by a run's: the same answer for every run, and for Needs you (`held_vaults`), which names the last two.
 - **The ledger** (`ingest`) is the cursor: a source is done once its job has a row for the blob it is now. An edit is a
   new blob, and a source again. A run that ends without reporting leaves its sources pending.
+- **Notes from before** (`BEFORE`, #93), in the ledger by their blob: never sources, unless you chose a pace to work
+  through them (#95, loam.notes_backlog: `Backlog`); then after new notes and articles, in the places the cap leaves, up
+  to the day's pace (`allowance`), each `from_before`. One makes no follow-ups and logs no contacts (`from_before`).
 - **`finish_ingest`** (`POST /ingest/{job_id}`), from a run: each source's outcome (`filed`, `skipped`, or `review` with
   its reason), the notes written for it, each checked against the run's audit (note_log: `422` for one the run didn't
   commit), and its follow-ups. All or nothing; an identical report changes nothing.
@@ -55,6 +58,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, NamedTuple
+from zoneinfo import ZoneInfo
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -266,14 +270,23 @@ def _dealt(settled: Callable[[str, str], bool], path: str, sha: str, added: dict
     return False
 
 
+def filed(conn: sqlite3.Connection, vault_id: int) -> frozenset[str]:
+    """The meetings loam filed from Granola into the vault (meeting_file): where it wrote each, and the `granola_id` it
+    wrote there, which a note you renamed or moved keeps (loam.meetings finds it by that too)."""
+    return frozenset(x for r in conn.execute("SELECT m.path, i.remote_key FROM meeting_file m JOIN item i ON i.id = m.item_id WHERE m.vault_id = ?",
+                                             (vault_id,)) for x in r)
+
+
 def _material(acc: notes.Access, path: str, entry: dict, filed: frozenset[str]) -> bool:
     """Whether a note can be new material: in a base kept in loam only your writing, never agents' instructions
     (AGENTS.md), one of its index notes (they list the others), a note an agent wrote (`written_by: agent`) or a meeting
-    loam filed from Granola there (`filed`: meeting_file), so the curator never files its own output or loam's (#93)."""
+    loam filed from Granola there (`filed`: by its path or its granola_id), so the curator never files its own output or
+    loam's (#93)."""
     if not acc.config.local:  # a git vault keeps its rules (#92)
         return True
     return not (vault.nfc(PurePosixPath(path).name).casefold() in vault.INSTRUCTIONS or vault.nfc(path).casefold() in {
-        vault.nfc(p).casefold() for p in acc.config.index_paths} or notes.by_agent(entry["_frontmatter"]) or path in filed)
+        vault.nfc(p).casefold() for p in acc.config.index_paths} or notes.by_agent(entry["_frontmatter"]) or path in filed
+        or str(entry["_frontmatter"].get("granola_id") or "") in filed)
 
 
 # The ledger's run for the notes a base had when it was made intelligent (#93): no run has it (ids start at 1; the e2e
@@ -289,24 +302,80 @@ def dealt_before(conn: sqlite3.Connection, job_id: int, agent_id: int, vault_id:
     the path, so a note moved or renamed later stays dealt with (a move is a new path, and a new date, so neither the
     ledger's path nor `since` could say it). How many."""
     acc = notes.access_for(conn, agents.OWNER_ID, vault_id)
+    return mark_before(conn, job_id, agent_id, vault_id, {path: entry["etag"] for path, entry in notes.index(conn, acc).items()})
+
+
+IMPORTED_REASON = "Imported: one of the notes from before, worked through at the pace you chose"
+
+
+def mark_before(conn: sqlite3.Connection, job_id: int, agent_id: int, vault_id: int, blobs: dict[str, str], reason: str = BEFORE_REASON) -> int:
+    """These notes (path → blob) in the job's ledger as from before (`BEFORE`), inside the caller's write: Make it
+    intelligent's notes there then, and the notes an import brings in (loam.notes_transfer, #95). How many."""
     at = goals.now_iso()
-    rows = [(job_id, BEFORE, agent_id, vault_id, path, entry["etag"], "skipped", BEFORE_REASON, at) for path, entry in notes.index(conn, acc).items()]
+    rows = [(job_id, BEFORE, agent_id, vault_id, path, sha, "skipped", reason, at) for path, sha in blobs.items()]
     conn.executemany("INSERT INTO ingest (job_id, run_id, agent_id, vault_id, path, sha, outcome, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                      " ON CONFLICT DO NOTHING", rows)
     return len(rows)
 
 
-def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> tuple[list[tuple[notes.Access, dict, dict]], dict["Held", int]]:
+class Backlog(NamedTuple):
+    """The notes from before (`BEFORE`) among a job's sources, as `pending` finds them for its agent (#95): every one
+    (`notes`), those that stay out (#private, empty: nothing after its properties, too large: over vault.NOTE_MAX, which
+    loam never reads), those a run has reported since (`done`), and those still to work through (`left`); `keys`, the
+    (vault, path) of those `left` that are served, when a pace is chosen (`backlog_pace`)."""
+    notes: int = 0
+    private: int = 0
+    empty: int = 0
+    too_large: int = 0
+    done: int = 0
+    left: int = 0
+    keys: frozenset[tuple[int, str]] = frozenset()
+
+
+def _loose(added: dict[tuple[str, str], set[tuple[str, str]]]) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """`added` whatever the path: a note from before is known by its blob, moved or renamed too."""
+    out: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for (_, blob), befores in added.items():
+        out.setdefault(("", blob), set()).update(("", b) for _, b in befores)
+    return out
+
+
+def from_before(conn: sqlite3.Connection, job_ids: list[int]) -> Callable[[int, str], bool]:
+    """Whether a version of a note (its vault and blob) is one from before for these jobs: its blob, or one agents'
+    additions or loam's moves made it from, is in their ledger as there before (`BEFORE`). Such a note makes no
+    follow-ups and logs no contacts (#95): `finish`, and loam.contacts for its curator."""
+    marks = ",".join("?" * len(job_ids))
+    before = {(r[0], r[1]) for r in conn.execute(f"SELECT vault_id, sha FROM ingest WHERE run_id = ? AND job_id IN ({marks})", (BEFORE, *job_ids))} \
+        if job_ids else set()
+    chains: dict[int, dict] = {}
+
+    def old(vault_id: int, sha: str) -> bool:
+        if not any(v == vault_id for v, _ in before):
+            return False
+        if vault_id not in chains:
+            chains[vault_id] = _loose(_added(conn, vault_id))
+        return _dealt(lambda _, s: (vault_id, s) in before, "", sha, chains[vault_id])
+    return old
+
+
+def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> tuple[list[tuple[notes.Access, dict, dict]], dict["Held", int], Backlog]:
     """Every source of the job not in its ledger, as its agent may read them, oldest change first (then vault and path):
     (access, job source, entry); and, never among them, those in a source vault above the agent's clearance, counted
     (`Held`, `CLEARANCE`). Raises no run: a source raises it once it's served (`inputs`), so a held one never does. A
     vault the agent has no grant on is `404`, as before. Only what `_material` says is a source; agents' additions to one
-    dealt with leave it so (`_dealt`)."""
+    dealt with leave it so (`_dealt`). A note from before (`BEFORE`, by its blob) is a source only while the job has a
+    pace (`backlog_pace`), isn't #private, empty or too large, and no run has reported it (any version of it agents'
+    additions or loam's moves lead to, by its blob, so one you rename stays done): `Backlog` counts them all, whatever
+    the pace, and `job["since"]` never holds them back."""
     rows = conn.execute("SELECT vault_id, path, sha, run_id FROM ingest WHERE job_id = ?", (job["id"],)).fetchall()
-    done = {(r["vault_id"], r["path"], r["sha"]) for r in rows}
+    done = {(r["vault_id"], r["path"], r["sha"]) for r in rows if r["run_id"] != BEFORE}  # what runs reported
+    done_blobs = {(v, sha) for v, _, sha in done}  # a note from before, reported, is done by its blob: renamed or moved too
     before = {(r["vault_id"], r["sha"]) for r in rows if r["run_id"] == BEFORE}  # a note from before, by its blob: moved or renamed too
+    paced = job["backlog_pace"] is not None
     found: dict[tuple[int, str], tuple] = {}
     above: dict[Held, int] = {}
+    counts = {k: 0 for k in ("notes", "private", "empty", "too_large", "done", "left")}
+    keys: set[tuple[int, str]] = set()
     by_vault = _by_vault(job)
     for vault_id in by_vault:
         dormant = None
@@ -321,20 +390,58 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
                           sees_private=False)  # below the vault's level, so below `private`: never a #private note
             dormant = unread(conn, agent, vault_id, acc.vault["name"], acc.vault["name"], agents.vault_level_of(acc.vault))
         added = _added(conn, vault_id) if acc.config.local else {}
-        filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (vault_id,))) if acc.config.local else frozenset()
-        loose: dict[tuple[str, str], set[tuple[str, str]]] = {}  # `added` whatever the path: a note from before is known by its blob, moved too
-        for (_, blob), befores in added.items():
-            loose.setdefault(("", blob), set()).update(("", b) for _, b in befores)
-        for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
+        meetings = filed(conn, vault_id) if acc.config.local else frozenset()
+        loose = _loose(added)
+        index = notes.index(conn, acc)
+        # A #private note it may not see isn't in its index: counted as staying out, from yours, if it's from before.
+        hidden = acc.marked - index.keys()
+        mine = {p: e for p, e in notes.index(conn, notes.access_for(conn, agents.OWNER_ID, vault_id)).items() if p in hidden} if hidden else {}
+        for path, entry in mine.items():
+            if _source_of(by_vault, vault_id, path) and _material(acc, path, entry, meetings) and _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose):
+                counts["notes"] += 1
+                counts["private"] += 1
+        for path, entry in index.items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and _material(acc, path, entry, filed) and not _dealt(lambda p, sha: (vault_id, p, sha) in done, path, entry["etag"], added) \
-                    and not _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose) \
-                    and (entry["updated"] or "")[:10] >= (job["since"] or ""):
-                if dormant is None:
-                    found[(vault_id, path)] = (acc, source, entry)
-                else:
-                    above[dormant] = above.get(dormant, 0) + 1
-    return sorted(found.values(), key=lambda f: (f[2]["updated"] or "", f[0].id, f[2]["path"])), above
+            if not (source and _material(acc, path, entry, meetings)):
+                continue
+            reported = _dealt(lambda p, sha: (vault_id, p, sha) in done, path, entry["etag"], added)
+            if _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose):
+                reported = reported or _dealt(lambda _, sha: (vault_id, sha) in done_blobs, "", entry["etag"], loose)
+                kind = ("private" if path in acc.marked else "too_large" if (entry["size"] or 0) > vault.NOTE_MAX
+                        else "empty" if not entry.get("_excerpt") else "done" if reported else "left")
+                counts["notes"] += 1
+                counts[kind] += 1
+                if kind != "left" or not paced:
+                    continue
+                keys.add((vault_id, path))
+            elif reported or (entry["updated"] or "")[:10] < (job["since"] or ""):
+                continue
+            if dormant is None:
+                found[(vault_id, path)] = (acc, source, entry)
+            else:
+                above[dormant] = above.get(dormant, 0) + 1
+    return sorted(found.values(), key=lambda f: (f[2]["updated"] or "", f[0].id, f[2]["path"])), above, Backlog(**counts, keys=frozenset(keys))
+
+
+def allowance(conn: sqlite3.Connection, job: sqlite3.Row, tz: ZoneInfo, now: datetime | None = None) -> float:
+    """How many notes from before a run may still be served today (#95): none without a pace, any number with "all of
+    them now" (0), else the pace less those runs reported since midnight in loam's timezone, so the runs of one day share
+    it, however many each asks for."""
+    pace = job["backlog_pace"]
+    if pace is None:
+        return 0
+    if pace == 0:
+        return math.inf
+    return max(pace - reported_today(conn, job, tz, now), 0)
+
+
+def reported_today(conn: sqlite3.Connection, job: sqlite3.Row, tz: ZoneInfo, now: datetime | None = None) -> int:
+    """The notes from before the job's runs reported since midnight in loam's timezone, each once."""
+    midnight = datetime.combine((now or datetime.now(UTC)).astimezone(tz).date(), datetime.min.time(), tz)
+    old = from_before(conn, [job["id"]])
+    rows = conn.execute("SELECT DISTINCT vault_id, path, sha FROM ingest WHERE job_id = ? AND run_id != ? AND document_id IS NULL AND at >= ?",
+                        (job["id"], BEFORE, store.now_iso(midnight))).fetchall()
+    return len({(r[0], r[1]) for r in rows if old(r[0], r[2])})
 
 
 # Why a source is held: `Held.why`.
@@ -422,13 +529,13 @@ def holds(conn: sqlite3.Connection, agent: sqlite3.Row) -> Callable[..., Held | 
 
 
 def sort_out(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row, articles: bool
-             ) -> tuple[list[tuple[notes.Access, dict, dict]], list["Queued"], list[tuple[str, tuple]], dict[Held, int], dict[int, int]]:
+             ) -> tuple[list[tuple[notes.Access, dict, dict]], list["Queued"], list[tuple[str, tuple]], dict[Held, int], dict[int, int], Backlog]:
     """The job's sources for its agent, as `inputs` serves them and Needs you counts them: its notes and (`articles`) the
     Reader's documents that may be served, those `queued` found finished, the rest held, counted by vault and why
     (`holds`), and the rank each one served raises its run to, by `id` of the source: the higher of its level and its
-    target's, whose index it's handed candidates from. Nothing is recorded for a held source, so it keeps
-    its place."""
-    waiting, held = pending(conn, agent, job)
+    target's, whose index it's handed candidates from; and the notes from before (`pending`'s Backlog). Nothing is
+    recorded for a held source, so it keeps its place."""
+    waiting, held, backlog = pending(conn, agent, job)
     documents, finished = queued(conn, job) if articles else ([], [])
     why = holds(conn, agent)
     reading_level = levels.own(conn)["reading"]
@@ -454,7 +561,7 @@ def sort_out(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row, art
         raises[id(item)] = max(levels.rank(level), targets[target])
         return True
 
-    return [w for w in waiting if free(w)], [d for d in documents if free(d)], finished, held, raises
+    return [w for w in waiting if free(w)], [d for d in documents if free(d)], finished, held, raises, backlog
 
 
 def held_json(held: dict[Held, int]) -> list[dict]:
@@ -628,15 +735,22 @@ def inputs(conn: sqlite3.Connection, request: Request, job: sqlite3.Row) -> dict
     why = _why_articles_wait(conn, agent, job)  # decided once, before anything's read: it's what keeps an article from an agent without `reading`
     # What can't be filed where it goes is held, counted by vault, so it never holds up the others; `pending` counts the
     # rest. It keeps its place: nothing is recorded.
-    waiting, documents, finished, held, raises = sort_out(conn, agent, job, why is None)
+    waiting, documents, finished, held, raises, backlog = sort_out(conn, agent, job, why is None)
     # The cap is a run's: a run that reported some of its sources may ask again for more, up to the cap in all.
     run_id = getattr(request.state, "in_run", None)
     left = job["cap"] - (conn.execute("SELECT count(*) FROM ingest WHERE job_id = ? AND run_id = ?", (job["id"], run_id)).fetchone()[0] if run_id else 0)
-    # The oldest the cap leaves, notes and documents together, so a newer source never keeps an older one waiting; of
-    # those, the lowest level first: a run's level only rises, so it files what it may write at a lower level before it
-    # reads what would raise it, and one answer is one level.
-    oldest = sorted([(e[2]["updated"] or "", 0, e) for e in waiting] + [(d.row["queued_at"], 1, d) for d in documents], key=lambda x: x[:2])
-    both = sorted([(raises[id(item)], at, kind, item) for at, kind, item in oldest[:max(left, 0)]], key=lambda x: x[:3])
+    # The oldest the cap leaves, notes and documents together, so a newer source never keeps an older one waiting; then,
+    # in the places left, the notes from before (#95), as many as today's pace allows: new things first. Of those, the
+    # lowest level first: a run's level only rises, so it files what it may write at a lower level before it reads what
+    # would raise it, and one answer is one level; within a level, new things first.
+    def aged(item) -> bool:
+        return not isinstance(item, Queued) and (item[0].id, item[2]["path"]) in backlog.keys
+    fresh = sorted([(e[2]["updated"] or "", 0, e) for e in waiting if not aged(e)] + [(d.row["queued_at"], 1, d) for d in documents], key=lambda x: x[:2])
+    old = sorted([(e[2]["updated"] or "", 0, e) for e in waiting if aged(e)], key=lambda x: x[:2])
+    places = max(left, 0)
+    taken = fresh[:places]
+    taken += old[:max(0, min(places - len(taken), allowance(conn, job, ZoneInfo(request.app.state.settings.timezone))))]
+    both = sorted([(raises[id(item)], aged(item), at, kind, item) for at, kind, item in taken], key=lambda x: x[:4])
     targets: dict[int, tuple[dict[str, dict], dict]] = {}  # each target vault's index and its candidate keys, once a call
 
     def target_index(target: int, acc: notes.Access | None, what: str) -> tuple[dict[str, dict], dict]:
@@ -660,11 +774,13 @@ def inputs(conn: sqlite3.Connection, request: Request, job: sqlite3.Row) -> dict
 
     out: list[dict] = []
     with notes.reading():
-        for rank, _, _, item in both:  # one at a time: past the first that doesn't fit, nothing more is read
+        for rank, _, _, _, item in both:  # one at a time: past the first that doesn't fit, nothing more is read
             if out and rank > both[0][0]:  # one level an answer: the next call, once this batch is reported, reads higher
                 break
             source, paged = (_document_source(conn, request, job, item, target_index) if isinstance(item, Queued)
                              else _note_source(conn, request, item, target_index))
+            if aged(item):  # from before: its follow-ups and contacts are dropped (`from_before`), so the curator is told
+                source = source | {"from_before": True}
             if answer_size(answer([*out, source])) <= ANSWER_MAX:
                 out.append(source)
                 continue
@@ -703,7 +819,7 @@ PAGED_MAX = 400_000
 PAGE_HEAD_MAX = ANSWER_MAX // 2
 # A source too large to send, even in pages: what names it, for review, so that it never holds up the sources behind it,
 # its title cut (it's the frontmatter's, or the open web's).
-NAMED = ("kind", "vault_id", "path", "document_id", "sha", "updated", "target_vault_id")
+NAMED = ("kind", "vault_id", "path", "document_id", "sha", "updated", "target_vault_id", "from_before")
 TITLE_BYTES = 300
 TOO_LARGE = {"text": "", "truncated": True, "paged": False}
 
@@ -835,6 +951,7 @@ class Entry(NamedTuple):
     title: str | None = None
     leaves_if: tuple | None = None
     source_reason: str | None = None
+    aged: bool = False  # a note from before (`from_before`): its follow-ups are dropped
 
 
 def committed(conn: sqlite3.Connection, run_id: int, vault_id: int, path: str) -> str:
@@ -888,7 +1005,8 @@ def _document_entry(conn: sqlite3.Connection, request: Request, job: sqlite3.Row
 
 def finish(conn: sqlite3.Connection, request: Request, job: sqlite3.Row, body: FinishIn) -> list[dict]:
     """Check the whole report, then write it at once: the ledger rows (a row this run reported already stays as it is)
-    and the follow-ups' Inbox entries."""
+    and the follow-ups' Inbox entries; none for a note from before (`from_before`, #95), by the version the run says it
+    read or the one there now, whatever the report says."""
     run_id = getattr(request.state, "in_run", None)
     if run_id is None:
         raise ApiError(403, "run_only", "finish_ingest reports a run: call it with your run's own token")
@@ -897,6 +1015,7 @@ def finish(conn: sqlite3.Connection, request: Request, job: sqlite3.Row, body: F
     indexes: dict[int, tuple[notes.Access, dict[str, dict]]] = {}
     checked: list[Entry] = []
     public_url = request.app.state.settings.public_url
+    old = from_before(conn, [job["id"]])
     for r in body.sources:
         if r.document_id is not None:
             if "reading" not in request.state.scopes:
@@ -911,7 +1030,8 @@ def finish(conn: sqlite3.Connection, request: Request, job: sqlite3.Row, body: F
             # stays pending), not checked against the index.
             if r.path not in index or _source_of(by_vault, r.vault_id, r.path) is None:
                 raise Invalid(f"{r.path}: no such source of the job {job['name']}")
-            entry = Entry(r, r.vault_id, r.path, _scope(acc, index[r.path]), _wrote(conn, run_id, r, set()), knowledge_link(public_url, r.vault_id, r.path))
+            entry = Entry(r, r.vault_id, r.path, _scope(acc, index[r.path]), _wrote(conn, run_id, r, set()), knowledge_link(public_url, r.vault_id, r.path),
+                          aged=old(r.vault_id, r.sha) or old(r.vault_id, index[r.path]["etag"]))
         if r.outcome == "review" and not (r.reason or "").strip():
             raise Invalid(f"{entry.path}: a review needs its reason")
         checked.append(entry)
@@ -926,7 +1046,7 @@ def finish(conn: sqlite3.Connection, request: Request, job: sqlite3.Row, body: F
             # Only as its check read it: a reason edited or a highlight added since is a newer version, still to do.
             if e.leaves_if is not None and now[e.document_id][-1] == e.leaves_if:
                 conn.execute("DELETE FROM reader_queue WHERE document_id = ?", (e.document_id,))
-            for f in r.followups:
+            for f in [] if e.aged else r.followups:  # no old to-dos (#95)
                 dated = isinstance(f.horizon, date)
                 # staff-engineer: an entry has no date of its own (ADR 0030), so a dated follow-up suggests Today and
                 # carries its date in its title, for "Pick a date". A date on unplanned is the upgrade if this grates.

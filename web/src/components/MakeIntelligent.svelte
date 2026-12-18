@@ -18,6 +18,10 @@
   //    instructions are under Change; only a raised clearance asks for the 6-digit code. Where your articles go elsewhere
   //    already, that's said and kept unless you tick the move. Done once GET /reading/knowledge/setup says it's complete.
   //    "Only the assistant" stays the quieter choice (POST /agent-setup/assistant, #91): then ⌘J on a selection asks it.
+  // 4. The notes you have (#95, NotesBacklog): once the base is set up, loam has counted them, without an agent, and asks
+  //    how the curator works through them: only new and changed notes, a number each evening, or all of them now when
+  //    there are few. Done once you chose, or when there's nothing to work through. The organise proposal (#94) comes
+  //    later, on the Notes page: the curator adding to a note meanwhile doesn't keep it from being organised.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
   import { LEVEL_MEANS, LEVEL_NAMES, NEW_AGENT, SOURCE_LEVELS, type Agent, type SourceLevel } from '../lib/agents';
@@ -31,6 +35,7 @@
   import { toast } from '../lib/toasts.svelte';
   import CodeField from './CodeField.svelte';
   import Icon from './Icon.svelte';
+  import NotesBacklog from './NotesBacklog.svelte';
   import Providers from './Providers.svelte';
 
   /** vault: the notes made intelligent (the base kept in loam). onclose: closed. ondone: your assistant reads them, or
@@ -59,13 +64,16 @@
   let chosen = $state<SourceLevel | null>(null); // the curator's clearance, as raised under Change
   let move = $state(false);
   let problem = $state<string[]>([]);
+  // step 4: the notes you had, once the base is set up (GET /vaults/{id}/backlog); null: not read yet
+  let backlog = $state<{ available: boolean; chosen: boolean; left: number } | null>(null);
   const gate = new FreshCode();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
-  const STEPS = ['Agents on this computer', 'What your agents run on', 'Your knowledge base'] as const;
-  const done = $derived([here === true, connected === true, st?.complete === true]);
-  const loaded = $derived(here !== null && (!here || connected !== null) && (!here || !connected || (chief !== undefined && st !== null)));
+  const STEPS = ['Agents on this computer', 'What your agents run on', 'Your knowledge base', 'The notes you have'] as const;
+  const done = $derived([here === true, connected === true, st?.complete === true, !!backlog && (!backlog.available || backlog.chosen || backlog.left === 0)]);
+  const loaded = $derived(here !== null && (!here || connected !== null) && (!here || !connected || (chief !== undefined && st !== null))
+    && (!st?.complete || backlog !== null));
   const current = $derived(loaded && !only ? done.indexOf(false) : -1); // -1: loading, or every step done (or only the assistant)
   const curator = $derived(st?.agent ? curators.find((a) => a.id === st!.agent!.id) ?? null : null); // the one filing your reading now
   const start = $derived<SourceLevel>(curator?.clearance ?? NEW_AGENT);
@@ -124,6 +132,7 @@
     curators = a.agents;
     reads = !!v.vaults.find((x) => x.id === vault.id)?.chief_reads;
     [st, zone] = [s, z.timezone];
+    if (s.complete) backlog = await api.get<{ available: boolean; chosen: boolean; left: number }>(`/vaults/${vault.id}/backlog`);
     if (!soul) soul = s.soul ?? '';
     // It asks the provider for its models: not waited for, and the button works without it (the press says any refusal)
     if (chief === null || !s.agent) api.get<Plan>('/agent-setup/assistant').then((p) => (plan = p), () => (plan = null));
@@ -263,7 +272,7 @@
             {#if !st.base.agents_md}<li>a note, <code>AGENTS.md</code>, that explains how it’s laid out. You can edit it;</li>{/if}
             <li>filing every evening at {when.filing}, and a check of the whole wiki every {DAY_WORDS[when.lintDay]} at {when.lint}: broken links, notes nothing links to, missing properties{zone ? ` (${zone} time)` : ''}.</li>
           </ul>
-          <p>The notes you have now stay where they are, as they are. The curator then proposes a place in the wiki for each, and nothing moves until you say so on the Notes page. It files what you write from now on.</p>
+          <p>The notes you have now stay where they are, as they are. The curator then proposes a place in the wiki for each, and nothing moves until you say so on the Notes page. It files what you write from now on. Next, you choose whether it works through the notes you have, and how fast.</p>
           {#if elsewhere}
             <p>Articles you add in the Reader are filed in {elsewhere.name}, and stay there.</p>
             <label class="tick"><input type="checkbox" bind:checked={move} /> File them in {vault.name} instead</label>
@@ -298,6 +307,8 @@
             {#if chief === null || !reads}<button type="button" class="link" disabled={busy} onclick={assistant}>Only the assistant</button>{/if}
             <button type="button" class="btn primary" disabled={busy || stuck.length > 0} onclick={intelligent}>{busy ? 'Setting it up…' : 'Make it intelligent'}</button>
           </div>
+        {:else if i === current && i === 3}
+          <NotesBacklog {vault} mode="step" onchosen={(b) => (backlog = b)} />
         {/if}
       </li>
     {/each}
