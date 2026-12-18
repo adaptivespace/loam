@@ -306,6 +306,17 @@ def test_a_rename_that_rewrites_links_in_notes_from_before_files_none_of_them(ow
     assert changes[0]["agent"] is None
 
 
+def test_a_note_written_after_stays_a_source_through_a_rename_and_back(owner, conn, ready):
+    """The relinks' chain may go round (A renamed and back): a note you wrote after the press is still filed once."""
+    assert press(owner, ready).status_code == 200
+    write(owner, ready, "Ideas/A.md", "An idea.\n")
+    write(owner, ready, "Ideas/B.md", "See [[Ideas/A]].\n")
+    for there, back in (("Ideas/A.md", "Archive/A2.md"), ("Archive/A2.md", "Ideas/A.md")):
+        assert owner.patch(f"{UI}/vaults/{ready}/notes/{there}", json={"rename": back}).status_code == 200
+    job, curator = ingest._reader_job(conn, there=False), conn.execute("SELECT * FROM agent WHERE name = 'Curator'").fetchone()
+    assert sorted(e["path"] for _, _, e in ingest.pending(conn, curator, job)[0]) == ["Ideas/A.md", "Ideas/B.md"]
+
+
 def test_a_note_from_before_the_curator_added_to_stays_dealt_with_when_renamed(owner, app, conn, ready):
     """Review of #93: the curator's addition is by path, the note from before by its blob: renamed, both still hold."""
     from test_mcp import bearer, run_as

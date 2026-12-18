@@ -602,7 +602,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
         return written
     head = vault.Repo(writer.ctx).head()
     with db.write(conn):  # a note in a hidden path is never an item, whoever wrote it (ADR 0019); a file never is
-        if acc.config.local and written.also:  # links rewritten in other notes (a rename): the ingest's chain, as an agent's addition is
+        if acc.config.local and written.also and op.action != "batch":  # links a rename rewrote: the ingest's chain, as an agent's addition is
             _relinked(conn, acc, written.also, principal, run_id, head)
         if "data" not in op.fields and op.action != "batch":  # a batch's notes are all `also`
             store.store_item(conn, acc.source, kind, None if hidden(acc, written.remote_key) else written.item, written.remote_key)
@@ -625,11 +625,11 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
 
 
 def _relinked(conn: sqlite3.Connection, acc: Access, items, principal: int | None, run_id: int | None, head: str) -> None:
-    """In a base kept in loam, each note this write changed besides its own (the links a rename rewrote; a batch's notes
-    that were there), from the blob loam held to the one it made, in note_log as an agent's addition is (`blob_before`,
-    `blob`), so loam.ingest `_dealt` takes it as the version it was: rewriting a link isn't new material, nor a reason to
-    ask a settled lint question again (#93). Before the items are stored. By the writer (you, for a rename), never a run's
-    report: `change_json` names only agents."""
+    """In a base kept in loam, each note whose links a rename rewrote, from the blob loam held to the one it made, in
+    note_log as an agent's addition is (`blob_before`, `blob`), so loam.ingest `_dealt` takes it as the version it was:
+    rewriting a link isn't new material, nor a reason to ask a settled lint question again (#93). Before the items are
+    stored. By the writer (you, for a rename), never a run's report: `change_json` names only agents. A batch never
+    writes over a note (`occupied`), so it has none."""
     held = {r["remote_key"]: r["etag"] for r in conn.execute(
         f"SELECT remote_key, etag FROM item WHERE source_id = ? AND remote_key IN ({','.join('?' * len(items))})",
         (acc.source["id"], *(i.remote_key for i in items)))}
