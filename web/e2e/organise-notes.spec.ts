@@ -123,7 +123,7 @@ test.describe('phone', () => {
     await firstRun(page, fresh.token);
     const base = await intelligent(page);
     await propose(page, base);
-    await page.goto('/#/knowledge');
+    await page.reload();
     await page.getByRole('button', { name: 'Look at the places' }).tap();
     const d = dialog(page);
     await expect(d.getByRole('group', { name: /Concepts/ })).toBeVisible();
