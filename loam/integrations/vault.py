@@ -98,7 +98,11 @@ SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "cor
         "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30", "-c", "merge.conflictStyle=merge")
 # For a base kept in loam, whose repository is its only copy: a write's objects, its branch and the index are on disk when
 # git returns. Git's own default (2.36 on) syncs packs only, none of what a commit makes: a power cut could lose it.
-DURABLE = ("-c", "core.fsync=added")
+# And no `git maintenance run --auto --detach` after a command: it would go on in the repository after git returns, outside
+# the run lock loam's work on it assumes (its stale locks cleared, the folder moved), and from git 2.5x repacks and prunes.
+# staff-engineer: so loose objects build up, a few per write, which git reads fine for years of notes; a `git maintenance
+# run` under the run lock is the upgrade if that ever shows.
+DURABLE = ("-c", "core.fsync=added", "-c", "maintenance.auto=false")
 KEPT = "refs/loam/kept/"  # in such a repository: each version a restore took it back from, named for its commit (Repo.turn)
 ONLY_COPY = "loam-only-copy"  # a file in such a repository's .git: loam never clones over a folder that has it, whatever the config says
 # A wikilink or embed: `!`, the target, its heading or block (`#…`, `^…`) and its alias, as lib/knowledge.ts reads them.

@@ -71,6 +71,8 @@ exec {git} "$@"
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run([REAL_GIT, *args], cwd=cwd, check=True, capture_output=True, text=True,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(cwd), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Owner",
+                               # no maintenance going on in the background after it returns, as loam's own (vault.DURABLE)
+                               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
                                "GIT_AUTHOR_EMAIL": "owner@example.org", "GIT_COMMITTER_NAME": "Owner",
                                "GIT_COMMITTER_EMAIL": "owner@example.org"}).stdout
 

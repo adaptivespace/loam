@@ -420,6 +420,7 @@ def test_a_write_waits_for_the_first_sync_and_a_write_is_on_disk_when_its_answer
     events = [json.loads(line) for line in trace.read_text().splitlines()]
     started = [e["argv"] for e in events if e.get("event") == "start" and "/" not in e["sid"]]  # loam's (a child of one has its config)
     assert started and all("core.fsync=added" in argv for argv in started), started  # each of its commands, on any git
+    assert not [e for e in events if e.get("event") == "child_start" and "maintenance" in e["argv"]]  # nothing left running in it
     # git's count: a data event per command up to 2.41, a counter from 2.42 (the image's Debian 13 has 2.47)
     flushed = [int(e["value"]) for e in events if e.get("key") == "fsync/hardware-flush"]
     flushed += [e["count"] for e in events if e.get("event") == "counter" and (e.get("category"), e.get("name")) == ("fsync", "hardware-flush")]
