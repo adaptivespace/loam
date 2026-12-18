@@ -383,11 +383,17 @@ def inputs(conn: sqlite3.Connection, request: Request, acc: notes.Access, job: s
             texts.update(_texts(repo, {path: index[path]}))
         return texts[path]
 
+    yours = frozenset(p for p, e in index.items() if notes.yours(acc, e))
     found = check(index, read, prefixes, now.date(), _sources(conn, request, acc.id, store.now_iso(now - timedelta(days=RECENT_DAYS))),
-                  acc.config.append_only_paths, acc.config.index_paths, acc.config.generated_index_paths, acc.config.summary_paths, withheld,
-                  frozenset(p for p, e in index.items() if notes.yours(acc, e)))
-    done = {tuple(r) for r in conn.execute("SELECT path, rule, key, sha FROM lint WHERE job_id = ? AND vault_id = ?", (job["id"], acc.id))}
-    waiting = [x for x in found if (x["path"], x["rule"], x["key"], x["sha"]) not in done]
+                  acc.config.append_only_paths, acc.config.index_paths, acc.config.generated_index_paths, acc.config.summary_paths, withheld, yours)
+    rows = conn.execute("SELECT path, rule, key, sha, outcome FROM lint WHERE job_id = ? AND vault_id = ?", (job["id"], acc.id)).fetchall()
+    done = {tuple(r[:4]) for r in rows}
+    # a question about your note settled (skipped, or sent to review) stays so through agents' additions to it, which can't
+    # have answered it: as the ingest's sources (ingest._dealt). A fix is a change of the note's, so what's left is asked.
+    asked = {tuple(r[:4]) for r in rows if r[4] != "fixed"}
+    added = ingest._added(conn, acc.id) if yours else {}
+    waiting = [x for x in found if (x["path"], x["rule"], x["key"], x["sha"]) not in done
+               and not (x["path"] in yours and ingest._dealt(lambda sha, x=x: (x["path"], x["rule"], x["key"], sha) in asked, x["path"], x["sha"], added))]
     batch = fill(waiting, 0, job["cap"], lambda page, after: {"job": {"id": job["id"], "vault_id": acc.id, "cap": job["cap"]}, "pending": len(waiting),
                                                               "problems": list(page), "held": []}, ANSWER_MAX)
     if answer_size(batch) > ANSWER_MAX:  # one problem alone: a title or names near a frontmatter's 64 KB

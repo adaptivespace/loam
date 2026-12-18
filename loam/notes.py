@@ -1000,7 +1000,8 @@ def _keeps_marker(request: Request, acc: Access, path: str, etag: str, after: st
 WRITTEN_BY = "written_by"  # `written_by: agent`: a note an agent wrote, in a base kept in loam. Without it, a note is yours
 CLOSING = frozenset({"related to", "tags", "source", "sources"})  # the `###` sections a note ends with, as loam.lint names them
 ADD_ONLY = ("This note is your owner's, so you only add to it: properties at its top, and lines at its end or under the"
-            " ### Related to, ### Tags or ### Source sections it ends with. Nothing was written: {why}. Read it again and add only")
+            " ### Related to, ### Tags or ### Source sections it ends with, a blank line between their text and yours. Nothing was"
+            " written: {why}. Read it again, then add only that way; what would change their words, send to review")
 MARK = ("loam marks the notes agents write with written_by: agent, and only your owner adds or removes it: keep it as it is."
         " Nothing was written")
 
@@ -1017,15 +1018,21 @@ def yours(acc: Access, entry: dict | None) -> bool:
     return acc.config.local and entry is not None and not by_agent(entry["_frontmatter"])
 
 
-def _parts(text: str) -> tuple[dict | None, list[str]]:
-    """A note's properties (None: no frontmatter that reads, whose lines are text like the rest) and its lines after
-    them, each with its line end as it is (`\\n`, `\\r\\n`, or none for a last line without one)."""
-    text = text.removeprefix("\ufeff")
+def _lines(text: str) -> list[str]:
+    """`text`'s lines, each with its end as it is (`\\n`, `\\r\\n`, or none for a last line without one)."""
+    return re.findall(r"[^\n]*\n|[^\n]+$", text)
+
+
+def _parts(text: str) -> tuple[dict | None, list[str], list[str]]:
+    """A note's properties (None: no frontmatter that reads, whose lines are text like the rest), the lines between its
+    `---` lines, and its lines after them (`_lines`)."""
+    text = text.removeprefix("﻿")
     fm, _, parsed = vault.frontmatter(text)
     first, sep, rest = text.partition("\n")
     end = vault.FRONTMATTER_END.search(rest) if parsed and sep and first.rstrip("\r") == "---" else None
-    body = rest[end.end():].removeprefix("\n") if end else text
-    return (fm if end else None), re.findall(r"[^\n]*\n|[^\n]+$", body)
+    if end is None:
+        return None, [], _lines(text)
+    return fm, _lines(rest[:end.start()]), _lines(rest[end.end():].removeprefix("\n"))
 
 
 def _closing(lines: list[str]) -> int:
@@ -1060,19 +1067,76 @@ def _same(old: str, new: str, last: bool) -> bool:
     return new == old or (last and not old.endswith("\n") and new in (old + "\n", old + "\r\n"))
 
 
+KEY = re.compile(r"^([^\s#:][^:]*):")  # a top-level property's line, its key
+# A line that starts a block of its own after a paragraph, never joining it: a heading, a bullet, a list from 1, a quote, a
+# fence. Anything else after a line of text is that text's paragraph (or its list item's) going on.
+OWN_BLOCK = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|[-*+][ \t]|1[.)][ \t]|>|```|~~~)")
+
+
+def _blank(value) -> bool:
+    return value in (None, "", [], {})
+
+
+def _value(value) -> str:
+    """A property's value as compared: its type too, so `true` isn't `1`, nor `1` `1.0`."""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _properties(had: dict, old: list[str], has: dict, new: list[str]) -> str | None:
+    """Why the frontmatter `new` (its lines; `has` as it reads) isn't `old` (`had`) with only properties added, or None.
+    Each line of `old` is still there, byte for byte and in order, its comments too, but the `updated:` line, and the line
+    of a property with no value, which may get one. New lines may go anywhere, so long as every property keeps its value."""
+    at = 0
+    for line in old:
+        key = m[1].strip() if (m := KEY.match(line)) else None
+        free = key == "updated" or (key is not None and _blank(had.get(key)) and not line[m.end():].strip())
+        while at < len(new) and new[at] != line and not (free and (n := KEY.match(new[at])) and n[1].strip() == key):
+            at += 1
+        if at == len(new):
+            return f"its frontmatter's line {_said(line)} would change or go: keep each as it is (updated may change, a property with no value may get one, and new ones may be added)"
+        at += 1
+    for key, value in had.items():
+        if key not in has:
+            return f"its property {key} would go: keep it"
+        if key != "updated" and not _blank(value) and _value(has[key]) != _value(value):
+            return f"its property {key} would change: keep its value as it is, and add a new property instead"
+    return None
+
+
+def _renders(new: list[str], mine: list[bool], k: int) -> str | None:
+    """Why the lines added to your note (`new` where `mine` is False) would change how your text reads, or None. The
+    first line added after your text (the lines before the sections it ends with, `k`) is blank, or starts a block of
+    its own (`OWN_BLOCK`: a log's heading, an index's bullet), so nothing added joins your last paragraph; no line of = or - goes right under a line of yours, which would make it a heading; and a block
+    added above a line of yours closes every fence and HTML comment it opens, which would hide what follows."""
+    if 0 < k < len(new) and not mine[k] and new[k - 1].strip() and new[k].strip() and not OWN_BLOCK.match(new[k]):  # new[:k] is yours
+        return "what you add after their text would join its last paragraph: leave a blank line between their text and yours"
+    run: list[str] = []
+    for j, line in enumerate(new):
+        if mine[j]:
+            text = "".join(run)
+            if run and (sum(r.lstrip().startswith(("```", "~~~")) for r in run) % 2 or text.rfind("<!--") > text.rfind("-->")):
+                return f"what you add above their line {_said(line)} opens a fence or an HTML comment it doesn't close, which would hide their text"
+            run = []
+        else:
+            if j and mine[j - 1] and new[j - 1].strip() and lint.SETEXT.match(line.rstrip("\r\n")):
+                return f"a line of = or - right under their line {_said(new[j - 1])} would make it a heading: leave a blank line first"
+            run.append(line)
+    return None
+
+
 def only_adds(before: str, after: str) -> str | None:
-    """Why `after` isn't `before` with only what an agent may add to your note, or None. Every line after its properties
-    is still there, as it was, its end too, and in order. New lines come only at its end, or in the closing sections it
-    ends with (`_closing`), or right above them: the lines before those are `after`'s first lines, as they were, and
-    those are in what follows them, in order. Every property keeps its value: `updated` aside, and one with no value may
-    get one. A note may get properties when it has none; a frontmatter that doesn't read is text like the rest."""
-    had, old = _parts(before)
-    has, new = _parts(after)
+    """Why `after` isn't `before` with only what an agent may add to your note, or None. Its frontmatter keeps every line
+    and value (`_properties`). Every line after it is still there, as it was, its end too, and in order. New lines come
+    only at its end, or in the closing sections it ends with (`_closing`), or right above them: the lines before those
+    are `after`'s first lines, as they were, and those are in what follows them, in order. What's added leaves your text
+    reading as it did (`_renders`). A note may get properties when it has none; a frontmatter that doesn't read is
+    text like the rest."""
+    had, head, old = _parts(before)
+    has, top, new = _parts(after)
     if had is not None and has is None:
         return "its frontmatter would no longer read as YAML: keep its --- lines and its properties as they are"
-    for key, value in (had or {}).items():
-        if key != "updated" and value not in (None, "", [], {}) and (key not in has or has[key] != value):
-            return f"its property {key} would {'go' if key not in has else 'change'}: keep it as it is (updated may change, and a new property may be added)"
+    if had is not None and (why := _properties(had, head, has, top)) is not None:
+        return why
     k, last = _closing(old), len(old) - 1
 
     def wrong(line: str, there: str | None, moved: str) -> str:
@@ -1086,15 +1150,16 @@ def only_adds(before: str, after: str) -> str | None:
             if any(_same(old[i], n, i == last) for n in new[i + 1:]):
                 return f"a line would come before {_said(old[i])}, inside their text: add it at the end"
             return wrong(old[i], new[i] if i < len(new) else None, "change or go")
-    at = k
+    mine, at = [True] * k + [False] * (len(new) - k), k
     for i in range(k, len(old)):
         was = at
         while at < len(new) and not _same(old[i], new[at], i == last):
             at += 1
         if at == len(new):
             return wrong(old[i], next((n for n in new[was:] if n.rstrip("\r\n") == old[i].rstrip("\r\n")), None), "change, go or move")
+        mine[at] = True
         at += 1
-    return None
+    return _renders(new, mine, k)
 
 
 def agents_change(old: bytes, new: bytes) -> None:

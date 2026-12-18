@@ -220,11 +220,11 @@ def test_a_stale_etag_is_412_with_the_note_and_a_fresh_one_lands_as_one_commit(a
     assert mine.json()["error"]["message"] == "The note changed since you read it: here it is as it is now; write again with its etag"
     before = len(remote.log("--format=%H").split())
     # only adding: in a base kept in loam (test_vault_local) the note is its owner's, which an agent only adds to
-    fresh = curator.put(f"{API}/vaults/{base}/notes/{RESULTING}", json={"body": "Owner's edit.\nAnd mine.\n", "etag": now["etag"]})
+    fresh = curator.put(f"{API}/vaults/{base}/notes/{RESULTING}", json={"body": "Owner's edit.\n\nAnd mine.\n", "etag": now["etag"]})
     assert fresh.status_code == 200 and note(curator, base, RESULTING).json()["provenance"] == "agent"
-    assert fresh.json() == {"path": RESULTING, "etag": note(curator, base, RESULTING).json()["etag"], "size": len(b"Owner's edit.\nAnd mine.\n"),
+    assert fresh.json() == {"path": RESULTING, "etag": note(curator, base, RESULTING).json()["etag"], "size": len(b"Owner's edit.\n\nAnd mine.\n"),
                             "updated": fresh.json()["updated"]}  # a receipt, not the note
-    assert remote.read(RESULTING) == "Owner's edit.\nAnd mine.\n" and len(remote.log("--format=%H").split()) == before + 1
+    assert remote.read(RESULTING) == "Owner's edit.\n\nAnd mine.\n" and len(remote.log("--format=%H").split()) == before + 1
     assert remote.log("-1", "--format=%an") == "loam (curator)\n"
 
 

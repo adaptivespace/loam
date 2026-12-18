@@ -29,21 +29,27 @@ YOURS = ("---\ntitle: Resulting\ntype: concept\ntags: [decisions]\nsummary:\ncre
 @pytest.mark.parametrize(("before", "after"), [
     (YOURS, YOURS + "A line at its end.\n"),
     (YOURS, YOURS.replace("- [[Decision log]]\n", "- [[Decision log]]\n- [[Base rates]]\n")),  # in a section it ends with
-    (YOURS, YOURS.replace("A second thought.\n", "A second thought.\nBelow the text, above its closing sections.\n")),
+    (YOURS, YOURS.replace("A second thought.\n", "A second thought.\n\nBelow the text, above its closing sections.\n")),
+    (YOURS, YOURS.replace("A second thought.\n", "A second thought.\n\n```\ncode, closed\n```\n<!-- a comment, closed -->\n")),
     (YOURS, YOURS + "\n### Source\n- A made-up book\n"),
     (YOURS, YOURS.replace("updated: 2026-10-20", "updated: 2026-12-18")),  # the one property that changes
     (YOURS, YOURS.replace("summary:", "summary: Judging by outcomes")),  # an empty one filled
     (YOURS, YOURS.replace("updated: 2026-10-20\n", "updated: 2026-10-20\naliases: [Outcome bias]\n")),  # a new one
+    (YOURS, YOURS.replace("title: Resulting\n", "title: Resulting\naliases: [Outcome bias]\n")),  # anywhere among them
+    (YOURS, YOURS.replace("title: Resulting\n", "title: Resulting\naliases: [Outcome bias]\n")),  # anywhere among them
     (YOURS.replace("\n", "\r\n"), YOURS.replace("\n", "\r\n") + "Added with a bare line break.\n"),  # a new line ends as it may
-    ("No line break at its end.", "No line break at its end.\nAdded.\n"),  # as an append adds it
+    ("No line break at its end.", "No line break at its end.\n\nAdded.\n"),  # as an append adds it
+    ("# Log\n## [2026-10-20] ingest | A\n", "# Log\n## [2026-10-20] ingest | A\n## [2026-12-18] ingest | B\n"),  # a block of its own
+    ("- [[A]] (concept)\n", "- [[A]] (concept)\n- [[B]] (concept): a new note\n"),  # an index kept by hand
+    ("Text.\n", "Text.\n> A quote.\n"),
     ("Plain text, no properties.\n", "---\ntitle: Plain\n---\nPlain text, no properties.\n"),  # properties given to a note with none
     ("\n\nAfter blank lines.\n", "---\ntitle: Plain\n---\n\n\nAfter blank lines.\n"),
     ("---\ntitle: Only properties\n---\n", "---\ntitle: Only properties\n---\nNow with a line.\n"),
     ("---\ntitle: Only properties\n---", "---\ntitle: Only properties\n---\nNow with a line.\n"),
     ("---\n---\nEmpty properties.\n", "---\ntitle: Given\n---\nEmpty properties.\n"),
     ("", "Anything.\n"),
-    ("---\ntitle: [unread\n---\nText.\n", "---\ntitle: [unread\n---\nText.\nAdded.\n"),  # a frontmatter that doesn't read is text
-    ("﻿Text.\n", "﻿Text.\nAdded.\n"),
+    ("---\ntitle: [unread\n---\nText.\n", "---\ntitle: [unread\n---\nText.\n\nAdded.\n"),  # a frontmatter that doesn't read is text
+    ("\ufeffText.\n", "\ufeffText.\n\nAdded.\n"),
 ])
 def test_what_an_agent_may_add_to_your_note(before, after):
     assert notes.only_adds(before, after) is None
@@ -59,12 +65,28 @@ def test_what_an_agent_may_add_to_your_note(before, after):
     (YOURS, YOURS.replace("### Related to\n- [[Decision log]]\n\n### Tags\n#decisions\n", "### Tags\n#decisions\n### Related to\n- [[Decision log]]\n"),
      "would change, go or move"),
     (YOURS, YOURS.replace("by its outcome.", "by its outcome. "), "would change or go"),  # a space
-    (YOURS, YOURS.replace("\n", "\r\n"), 'their line "Judging a decision by its outcome." would end otherwise'),  # a line's end
+    ("Text.\nMore.\n", "Text.\r\nMore.\r\n", 'their line "Text." would end otherwise'),  # a line's end
+    (YOURS, YOURS.replace("\n", "\r\n"), 'its frontmatter\'s line "title: Resulting" would change or go'),
     (YOURS.replace("\n", "\r\n"), YOURS.replace("\n", "\r\n").replace("### Related to\r\n", "### Related to\n- [[Base rates]]\r\n"),
      "would end otherwise: keep each line's end as it is (its lines end with \\r\\n"),
     (YOURS, YOURS.rstrip("\n"), 'their line "#decisions" would end otherwise'),  # the last line break
-    (YOURS, YOURS.replace("tags: [decisions]", "tags: [decisions, poker]"), "its property tags would change"),
-    (YOURS, YOURS.replace("title: Resulting\n", ""), "its property title would go"),
+    # its frontmatter: every line stays, a comment and a property with no value too; a value keeps its type
+    (YOURS, YOURS.replace("tags: [decisions]", "tags: [decisions, poker]"), 'its frontmatter\'s line "tags: [decisions]" would change or go'),
+    (YOURS, YOURS.replace("title: Resulting\n", ""), 'its frontmatter\'s line "title: Resulting" would change or go'),
+    (YOURS, YOURS.replace("summary:\n", ""), 'its frontmatter\'s line "summary:" would change or go'),
+    ("---\ntitle: A  # mine\n# why\n---\nX\n", "---\ntitle: A  # mine\n---\nX\n", 'its frontmatter\'s line "# why" would change or go'),
+    ("---\ndone: true\n---\nX\n", "---\ndone: 1\n---\nX\n", 'its frontmatter\'s line "done: true" would change or go'),
+    ("---\ndone: true\n---\nX\n", "---\ndone: true\ndone: 1\n---\nX\n", "its property done would change"),
+    ("---\nn: 1\n---\nX\n", "---\nn: 1\nn: 1.0\n---\nX\n", "its property n would change"),
+    ("---\ntags:\n  - a\n---\nX\n", "---\ntags:\n  - a\n  - b\n---\nX\n", "its property tags would change"),
+    # what's added leaves their text reading as it did
+    ("Text.\n", "Text.\nJoined.\n", "would join its last paragraph: leave a blank line"),
+    ("- An item of theirs\n", "- An item of theirs\njoined to it\n", "would join its last paragraph"),
+    ("Text.\n", "Text.\n#tag\n", "would join its last paragraph"),
+    (YOURS, YOURS.replace("A second thought.\n", "A second thought.\nJoined.\n"), "would join its last paragraph"),
+    (YOURS, YOURS + "===\n", 'right under their line "#decisions" would make it a heading'),
+    (YOURS, YOURS.replace("A second thought.\n", "A second thought.\n\n```\n"), 'opens a fence or an HTML comment it doesn\'t close'),
+    (YOURS, YOURS.replace("A second thought.\n", "A second thought.\n\n<!-- hides the rest\n"), "opens a fence or an HTML comment"),
     (YOURS, YOURS.replace("tags: [decisions]", "tags: [decisions"), "its frontmatter would no longer read as YAML"),
     # not the sections a note ends with: a heading of yours follows, or the heading is code, or a setext heading follows
     ("Text.\n### Source\n- a\n## Mine\nmy line\n", "Text.\n### Source\n- a\n- b\n## Mine\nmy line\n", 'a line would come before "## Mine"'),
@@ -77,12 +99,16 @@ def test_what_an_agent_may_not_change_in_your_note(before, after, said):
     assert said in (notes.only_adds(before, after) or "")
 
 
+def test_a_value_is_compared_with_its_type():
+    assert len({notes._value(v) for v in (True, 1, 1.0, "1", None)}) == 5
+
+
 @pytest.mark.parametrize(("text", "marked"), [
     ("Text.\n", "---\nwritten_by: agent\n---\nText.\n"),
     ("", "---\nwritten_by: agent\n---\n"),
     ("---\ntitle: A\n---\nText.\n", "---\ntitle: A\nwritten_by: agent\n---\nText.\n"),
     ("---\r\ntitle: A\r\n---\r\nText.\r\n", "---\r\ntitle: A\r\nwritten_by: agent\r\n---\r\nText.\r\n"),
-    ("﻿---\ntitle: A\n---\n", "﻿---\ntitle: A\nwritten_by: agent\n---\n"),
+    ("\ufeff---\ntitle: A\n---\n", "\ufeff---\ntitle: A\nwritten_by: agent\n---\n"),
     ("---\n---\nText.\n", "---\nwritten_by: agent\n---\nText.\n"),
     ("---\ntags:\n  - a\n---\n", "---\ntags:\n  - a\nwritten_by: agent\n---\n"),
     ("---\nwritten_by: agent\n---\nText.\n", "---\nwritten_by: agent\n---\nText.\n"),
@@ -140,7 +166,9 @@ def test_an_agents_change_to_your_note_is_refused_and_an_addition_lands_as_added
                  ("updated: 2026-10-20", "updated: 2026-12-18"), ("summary:", "summary: Judging a call by how it turned out"))
     assert added.status_code == 200, added.text
     assert curator.patch(f"{API}/vaults/{kept}/notes/{RESULTING}", json={"append": "A line at its end."}).status_code == 200
-    assert curator.put(f"{API}/vaults/{kept}/notes/{DAILY}", json={"body": "# Monday\nRead about resulting.\nSee [[Resulting]].\n",
+    joined = curator.patch(f"{API}/vaults/{kept}/notes/{DAILY}", json={"append": "See [[Resulting]]."})
+    assert joined.json()["error"]["code"] == "add_only" and "leave a blank line" in joined.json()["error"]["message"]
+    assert curator.put(f"{API}/vaults/{kept}/notes/{DAILY}", json={"body": "# Monday\nRead about resulting.\n\nSee [[Resulting]].\n",
                                                                    "etag": get(curator, kept, DAILY)["etag"]}).status_code == 200
     diff = git(folder, "diff", f"{at}..HEAD", "--", RESULTING, DAILY).splitlines()
     removed = [line for line in diff if line.startswith("-") and not line.startswith("---")]
@@ -162,8 +190,8 @@ def test_a_note_that_isnt_utf8_is_checked_by_its_bytes_and_refused_in_words(app,
     refused = curator.put(f"{API}/vaults/{kept}/notes/Latin.md", json={"body": "Caf\u00e9 au lait.\n", "etag": etag})
     assert refused.status_code == 403 and refused.json()["error"]["code"] == "add_only", refused.text
     assert 'their line "Caf\ufffd au lait." would change or go' in refused.json()["error"]["message"]
-    assert curator.patch(f"{API}/vaults/{kept}/notes/Latin.md", json={"append": "Added."}).status_code == 200
-    assert (folder / "Latin.md").read_bytes() == b"Caf\xe9 au lait.\nAdded."
+    assert curator.patch(f"{API}/vaults/{kept}/notes/Latin.md", json={"append": "\nAdded."}).status_code == 200
+    assert (folder / "Latin.md").read_bytes() == b"Caf\xe9 au lait.\n\nAdded."
 
 
 def test_an_agents_note_is_marked_and_no_agent_puts_the_mark_on_or_takes_it_off(owner, settings, kept, make):
@@ -230,13 +258,13 @@ def test_only_your_writing_is_new_material_and_the_curators_additions_never_brin
     sources = run.get(f"{API}/ingest/inputs", params={"job": "daily"}).json()["sources"]
     assert sorted(s["path"] for s in sources) == [DAILY, RESULTING]  # an agent's note is never one
     # in the run, the curator adds to a source before it reports the version it read
-    assert run.patch(f"{API}/vaults/{kept}/notes/{DAILY}", json={"append": "See [[Base rates]]."}).status_code == 200
+    assert run.patch(f"{API}/vaults/{kept}/notes/{DAILY}", json={"append": "\nSee [[Base rates]]."}).status_code == 200
     finish(run, job.json()["id"], *sources)
     assert run.post(f"{API}/runs/{run.run_id}/end", json={"status": "ok", "summary": "done"}).status_code in (200, 204)
     assert waiting(curator) == []
     # later, a link added to a note it dealt with
     assert curator.patch(f"{API}/vaults/{kept}/notes/{RESULTING}", json={"append": "- [[Base rates]]"}).status_code == 200
-    assert curator.patch(f"{API}/vaults/{kept}/notes/{DAILY}", json={"append": "And [[Resulting]]."}).status_code == 200
+    assert curator.patch(f"{API}/vaults/{kept}/notes/{DAILY}", json={"append": "\n\nAnd [[Resulting]]."}).status_code == 200
     assert waiting(curator) == []
     # a sentence of yours: picked up, once
     now = get(owner, kept, RESULTING, UI)
@@ -266,6 +294,33 @@ def test_the_weekly_lint_asks_of_your_note_only_what_an_agent_can_do(app, owner,
     asked = {p: {x["rule"] for x in curator.post(f"{API}/vaults/{kept}/lint", json={"path": p, "body": yours}).json()["problems"]}
              for p in (RESULTING, "Wiki/Concepts/New.md")}
     assert not asked[RESULTING] & {"related", "tags"} and {"related", "tags"} <= asked["Wiki/Concepts/New.md"]
+
+
+def test_a_question_about_your_note_settled_stays_so_through_agents_additions(app, owner, orchestrator, kept, make):
+    """A broken link in your text sent to review isn't asked again when the curator adds a backlink to the note, nor when
+    it adds one before it reports; a line of yours asks it again."""
+    curator = make("curator", {kept: "write"})
+    yours = "---\ntitle: Resulting\ntype: concept\ncreated: 2026-09-01\nupdated: 2026-10-20\n---\nJudging by [[Nowhere]].\n"
+    assert put(owner, kept, RESULTING, yours, get(owner, kept, RESULTING, UI)["etag"]).status_code == 200
+    job = owner.post(f"{UI}/lint/jobs", json={"vault_id": kept, "agent_id": curator.id})
+    assert job.status_code == 201, job.text
+
+    def broken() -> list[dict]:
+        got = curator.get(f"{API}/vaults/{kept}/lint/inputs")
+        assert got.status_code == 200, got.text
+        return [p for p in got.json()["problems"] if p["path"] == RESULTING and p["rule"] == "broken_link"]
+
+    [link] = broken()
+    run = run_as(app, owner, orchestrator, curator)
+    assert run.patch(f"{API}/vaults/{kept}/notes/{RESULTING}", json={"append": "\n### Related to\n- [[Daily/2026-12-01]]"}).status_code == 200
+    review = {k: link[k] for k in ("path", "sha", "rule", "key")} | {"outcome": "review", "reason": "a link in the owner's text"}
+    assert run.post(f"{API}/lint/{job.json()['id']}", json={"problems": [review]}).status_code == 200
+    assert broken() == []
+    assert curator.patch(f"{API}/vaults/{kept}/notes/{RESULTING}", json={"append": "- [[Empty]]"}).status_code == 200
+    assert broken() == []
+    now = get(owner, kept, RESULTING, UI)
+    assert put(owner, kept, RESULTING, now["body"].replace("Judging by", "Judging, by"), now["etag"]).status_code == 200
+    assert [p["key"] for p in broken()] == ["Nowhere"]
 
 
 def test_the_lint_rules_skip_closing_sections_and_mark_your_broken_links():

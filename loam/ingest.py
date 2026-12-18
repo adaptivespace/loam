@@ -247,13 +247,14 @@ def _added(conn: sqlite3.Connection, vault_id: int) -> dict[tuple[str, str], set
     return out
 
 
-def _dealt(done: set[tuple[int, str, str]], vault_id: int, path: str, sha: str, added: dict[tuple[str, str], set[str]]) -> bool:
-    """Whether the job has dealt with this version of a note: its ledger has it, or it's what agents' additions made of
-    one the ledger has, whichever came first (the curator's link to a note it filed, or to a source before it reports it)."""
+def _dealt(settled: Callable[[str], bool], path: str, sha: str, added: dict[tuple[str, str], set[str]]) -> bool:
+    """Whether a ledger has dealt with this version of a note: `settled` says so of it, or of one agents' additions made
+    it from, whichever came first (the curator's link to a note it filed, or to a source before it reports it). The
+    ingest's ledger, and the vault lint's for your notes (loam.vault_lint)."""
     todo, seen = [sha], {sha}
     while todo:
         sha = todo.pop()
-        if (vault_id, path, sha) in done:
+        if settled(sha):
             return True
         for before in added.get((path, sha), set()) - seen:
             seen.add(before)
@@ -286,7 +287,7 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
         added = _added(conn, vault_id) if acc.config.local else {}
         for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and not (acc.config.local and notes.by_agent(entry["_frontmatter"])) and not _dealt(done, vault_id, path, entry["etag"], added) \
+            if source and not (acc.config.local and notes.by_agent(entry["_frontmatter"])) and not _dealt(lambda sha: (vault_id, path, sha) in done, path, entry["etag"], added) \
                     and (entry["updated"] or "")[:10] >= (job["since"] or ""):
                 if dormant is None:
                     found[(vault_id, path)] = (acc, source, entry)

@@ -173,7 +173,7 @@ for (const phone of [false, true]) test(`an agent's note says so, and an agent o
   const { etag } = await (await page.request.get(note('Untitled.md'), { headers: auth })).json();
   const changed = await page.request.put(note('Untitled.md'), { headers: auth, data: { body: 'Its words instead.\n', etag } });
   expect([changed.status(), (await changed.json()).error.code]).toEqual([403, 'add_only']);
-  expect((await page.request.patch(note('Untitled.md'), { headers: auth, data: { append: 'Added by an agent.' } })).status()).toBe(200);
+  expect((await page.request.patch(note('Untitled.md'), { headers: auth, data: { append: '\n\nAdded by an agent.' } })).status()).toBe(200);
 
   await page.goto('/#/settings'); // away and back: the note as the agent left it
   await page.goto(at);
