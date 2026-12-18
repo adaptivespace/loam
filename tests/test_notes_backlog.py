@@ -285,7 +285,8 @@ def test_all_of_them_now_is_refused_above_its_limit(owner, app, conn, mixed, mon
 
 def test_imported_notes_join_the_notes_from_before_at_the_pace_chosen(owner, app, conn, mixed, monkeypatch):
     """ADR 0072's amendment: an import into an intelligent base is never new material; with no pace the notes stay as
-    they are, with one they're worked through at it, and "now" with more than NOW_MAX left becomes 10 each evening."""
+    they are, with one they're worked through at it, "now" with the curator paused says they wait for it, and "now"
+    with more than NOW_MAX left becomes 10 each evening."""
     import io
     import zipfile
 
@@ -305,12 +306,19 @@ def test_imported_notes_join_the_notes_from_before_at_the_pace_chosen(owner, app
     got = imported({"Imported/One.md": "One imported thought.\n", "Imported/Two.md": "Two imported thoughts.\n"})
     assert got["curator"] and got["pace"] is None
     assert ingest.pending(conn, curator, job(conn))[0] == [] and backlog(owner, mixed)["left"] == 7
+    conn.execute("UPDATE agent SET state = 'paused' WHERE id = ?", (curator["id"],))
+    conn.commit()
+    pace(owner, mixed, "now")
+    got = imported({"Imported/Paused.md": "While it rests.\n"})
+    assert got["pace"] == "later" and asked(conn, curator["id"]) == 0  # not "now": no run is asked while it's paused
+    conn.execute("UPDATE agent SET state = 'enabled' WHERE id = ?", (curator["id"],))
+    conn.commit()
     monkeypatch.setattr(notes_backlog, "NOW_MAX", 8)
     pace(owner, mixed, "now")
     got = imported({"Imported/Three.md": "Three.\n", "Imported/Four.md": "Four.\n"})
     assert got["pace"] == notes_backlog.SUGGESTED and backlog(owner, mixed)["pace"] == notes_backlog.SUGGESTED
     found, _, b = ingest.pending(conn, curator, job(conn))
-    assert b.left == 9 and len(found) == 9 and {e["path"] for _, _, e in found} >= {"Imported/Three.md", "Imported/Four.md"}
+    assert b.left == 10 and len(found) == 10 and {e["path"] for _, _, e in found} >= {"Imported/Three.md", "Imported/Four.md"}
 
 
 def test_a_note_the_curator_added_to_after_its_place_was_proposed_is_still_organised(owner, app, conn, mixed):
@@ -346,3 +354,66 @@ def test_a_finished_note_renamed_or_moved_is_not_done_again(owner, app, conn, mi
     run = run_as(app, owner, orch, agent)
     assert "Archive/Renamed.md" not in [s["path"] for s in served(run, job(conn)["name"])]
 
+
+
+def test_any_version_of_a_note_from_before_reported_makes_no_to_do(owner, app, conn, mixed):
+    """`finish` drops a note from before's follow-ups by the version the run says it read or the one there now: one the
+    curator added to, reported at its new version (agents' additions lead back to before); one reported at a made-up
+    version (the one there now is from before); and one you edited after it was served, reported at the version served
+    (the run read that)."""
+    orch, agent = curator_run(app, owner, conn)
+    pace(owner, mixed, "now")
+    run = run_as(app, owner, orch, agent)
+    added, made_up, edited = [s for s in served(run, job(conn)["name"]) if s.get("from_before")][:3]
+    assert run.patch(f"{API}/vaults/{mixed}/notes/{added['path']}", json={"append": "\n\n### Related to\n- [[Garden]]\n"}).status_code == 200
+    added = added | {"sha": owner.get(f"{UI}/vaults/{mixed}/notes/{added['path']}").json()["etag"]}
+    etag = owner.get(f"{UI}/vaults/{mixed}/notes/{edited['path']}").json()["etag"]
+    assert put(owner, mixed, edited["path"], "Changed by me after it was served.\n", etag).status_code == 200
+    for s, sha in ((added, added["sha"]), (made_up, "f" * 40), (edited, edited["sha"])):
+        report(run, job(conn)["id"], [s | {"sha": sha}], followups=[{"title": f"Water the beds ({s['path']})"}])
+        assert conn.execute("SELECT count(*) FROM unplanned WHERE source = ?", (ingest.FOLLOWUPS,)).fetchone()[0] == 0, s["path"]
+
+
+def test_a_run_that_used_up_the_days_pace_asks_for_no_other(owner, app, conn, mixed):
+    """`ended`: notes from before still wait, but today's are done, so the next run is the evening's, not one now."""
+    orch, agent = curator_run(app, owner, conn)
+    pace(owner, mixed, 5)
+    conn.execute("UPDATE ingest_job SET backlog_pace = 2")  # two a day: the day's pace is used up before the backlog is
+    conn.commit()
+    run = run_as(app, owner, orch, agent)
+    assert len(drain(run, job(conn))) == 2
+    end(run)
+    assert backlog(owner, mixed)["left"] == 3 and asked(conn, agent.id) == 0
+
+
+def test_working_through_now_runs_under_the_repeating_filing_tasks_ceiling(owner, app, conn, mixed):
+    """The one-off filing task "now" asks for reads no more than the evening's: it has the repeating one's ceiling."""
+    from loam import levels
+    curator = conn.execute("SELECT id FROM agent WHERE name = 'Curator'").fetchone()["id"]
+    conn.execute("UPDATE goal SET ceiling = ? WHERE assignee_id = ? AND title = ? AND recur_freq IS NOT NULL",
+                 (levels.rank("restricted"), curator, knowledge_setup.FILING_TITLE))
+    conn.commit()
+    pace(owner, mixed, "now")
+    assert [r[0] for r in conn.execute("SELECT ceiling FROM goal WHERE assignee_id = ? AND title = ? AND recur_freq IS NULL",
+                                       (curator, knowledge_setup.FILING_TITLE))] == [levels.rank("restricted")]
+
+
+def test_a_meeting_loam_filed_renamed_by_hand_is_never_a_note_to_work_through(owner, app, conn, ready):
+    """A Granola meeting note keeps its granola_id when you rename it: still loam's, never one of your notes, whatever
+    the pace (meeting_file keeps the path loam wrote until the meeting changes)."""
+    write(owner, ready, "Meetings/Standup.md", "---\ngranola_id: gr-standup-1\ntype: meeting\n---\nA meeting loam filed.\n")
+    source = conn.execute("SELECT source_id FROM item WHERE remote_key = 'Meetings/Standup.md'").fetchone()[0]
+    meeting = conn.execute("INSERT INTO item (source_id, remote_key, item_type, title, content_hash, fetched_at) VALUES (?, 'gr-standup-1', 'meeting', 'Standup', 'h', 'x')",
+                           (source,)).lastrowid
+    conn.execute("INSERT INTO meeting_file (item_id, vault_id, path, content_hash, region_sha, state, at) VALUES (?, ?, 'Meetings/Standup.md', 'h', 'x', 'written', 'x')",
+                 (meeting, ready))
+    conn.commit()
+    assert press(owner, ready).json()["complete"]
+    pace(owner, ready, 5)
+    assert backlog(owner, ready)["notes"] == 1  # yours alone: MINE
+    assert owner.patch(f"{UI}/vaults/{ready}/notes/Meetings/Standup.md", json={"rename": "Meetings/Monday standup.md"}).status_code == 200
+    got = backlog(owner, ready)
+    assert (got["notes"], got["left"]) == (1, 1)
+    orch, agent = curator_run(app, owner, conn)
+    run = run_as(app, owner, orch, agent)
+    assert [s["path"] for s in served(run, job(conn)["name"])] == [MINE]

@@ -132,16 +132,21 @@ def _widened(grants: list[dict], need: dict[int, str]) -> list[dict]:
     return [{"vault_id": v, "level": level} for v, level in sorted(have.items())]
 
 
-def _tasked(conn: sqlite3.Connection, agent_id: int, title: str, line: str, level: str, today: date) -> bool | None:
-    """Whether you gave the agent an open repeating task with this title and this line in its notes (any segment of a
-    series: each has its own title and notes) whose run may read `level` (no ceiling, or one at it or above): True;
-    None when such tasks are there but each one's ceiling is below it; False when there's none."""
+def ceilings(conn: sqlite3.Connection, agent_id: int, title: str, line: str, today: date) -> list[int | None]:
+    """The ceilings (ranks, None for none) of the open repeating tasks you gave the agent with this title and this line
+    in its notes (any segment of a series: each has its own title and notes)."""
     named = re.compile(rf"^\s*{re.escape(line)}\s*$", re.MULTILINE | re.IGNORECASE)
-    ceilings = [r["ceiling"] for r in conn.execute(
+    return [r["ceiling"] for r in conn.execute(
         "SELECT title, notes_md, ceiling FROM goal WHERE assignee_id = ? AND created_by_id = ? AND recur_freq IS NOT NULL"
         " AND deleted_at IS NULL AND (recur_until IS NULL OR recur_until >= ?)", (agent_id, agents.OWNER_ID, today.isoformat()))
         if r["title"].strip() == title and named.search(r["notes_md"] or "")]
-    return True if any(c is None or c >= levels.rank(level) for c in ceilings) else None if ceilings else False
+
+
+def _tasked(conn: sqlite3.Connection, agent_id: int, title: str, line: str, level: str, today: date) -> bool | None:
+    """Whether you gave the agent such a task (`ceilings`) whose run may read `level` (no ceiling, or one at it or
+    above): True; None when such tasks are there but each one's ceiling is below it; False when there's none."""
+    found = ceilings(conn, agent_id, title, line, today)
+    return True if any(c is None or c >= levels.rank(level) for c in found) else None if found else False
 
 
 def _task_items(key: str, tasked: bool | None, name: str, title: str, level: str, missing: str) -> list[dict]:

@@ -270,14 +270,23 @@ def _dealt(settled: Callable[[str, str], bool], path: str, sha: str, added: dict
     return False
 
 
+def filed(conn: sqlite3.Connection, vault_id: int) -> frozenset[str]:
+    """The meetings loam filed from Granola into the vault (meeting_file): where it wrote each, and the `granola_id` it
+    wrote there, which a note you renamed or moved keeps (loam.meetings finds it by that too)."""
+    return frozenset(x for r in conn.execute("SELECT m.path, i.remote_key FROM meeting_file m JOIN item i ON i.id = m.item_id WHERE m.vault_id = ?",
+                                             (vault_id,)) for x in r)
+
+
 def _material(acc: notes.Access, path: str, entry: dict, filed: frozenset[str]) -> bool:
     """Whether a note can be new material: in a base kept in loam only your writing, never agents' instructions
     (AGENTS.md), one of its index notes (they list the others), a note an agent wrote (`written_by: agent`) or a meeting
-    loam filed from Granola there (`filed`: meeting_file), so the curator never files its own output or loam's (#93)."""
+    loam filed from Granola there (`filed`: by its path or its granola_id), so the curator never files its own output or
+    loam's (#93)."""
     if not acc.config.local:  # a git vault keeps its rules (#92)
         return True
     return not (vault.nfc(PurePosixPath(path).name).casefold() in vault.INSTRUCTIONS or vault.nfc(path).casefold() in {
-        vault.nfc(p).casefold() for p in acc.config.index_paths} or notes.by_agent(entry["_frontmatter"]) or path in filed)
+        vault.nfc(p).casefold() for p in acc.config.index_paths} or notes.by_agent(entry["_frontmatter"]) or path in filed
+        or str(entry["_frontmatter"].get("granola_id") or "") in filed)
 
 
 # The ledger's run for the notes a base had when it was made intelligent (#93): no run has it (ids start at 1; the e2e
@@ -381,19 +390,19 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
                           sees_private=False)  # below the vault's level, so below `private`: never a #private note
             dormant = unread(conn, agent, vault_id, acc.vault["name"], acc.vault["name"], agents.vault_level_of(acc.vault))
         added = _added(conn, vault_id) if acc.config.local else {}
-        filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (vault_id,))) if acc.config.local else frozenset()
+        meetings = filed(conn, vault_id) if acc.config.local else frozenset()
         loose = _loose(added)
         index = notes.index(conn, acc)
         # A #private note it may not see isn't in its index: counted as staying out, from yours, if it's from before.
         hidden = acc.marked - index.keys()
         mine = {p: e for p, e in notes.index(conn, notes.access_for(conn, agents.OWNER_ID, vault_id)).items() if p in hidden} if hidden else {}
         for path, entry in mine.items():
-            if _source_of(by_vault, vault_id, path) and _material(acc, path, entry, filed) and _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose):
+            if _source_of(by_vault, vault_id, path) and _material(acc, path, entry, meetings) and _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose):
                 counts["notes"] += 1
                 counts["private"] += 1
         for path, entry in index.items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if not (source and _material(acc, path, entry, filed)):
+            if not (source and _material(acc, path, entry, meetings)):
                 continue
             reported = _dealt(lambda p, sha: (vault_id, p, sha) in done, path, entry["etag"], added)
             if _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose):

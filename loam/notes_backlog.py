@@ -83,7 +83,8 @@ def state(conn: sqlite3.Connection, vault_id: int, tz: ZoneInfo) -> dict:
 
 def ask(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Row, now: datetime) -> None:
     """A run for the curator, in the caller's write: a one-off filing task naming the job, today, which reaches it at
-    once; or, while one is still open, Run now, which hands it that task."""
+    once; or, while one is still open, Run now, which hands it that task. It has the repeating filing task's ceiling
+    (the lowest, if there are several), so working through now reads no more than the evening's run would."""
     title, line = knowledge_setup.FILING_TITLE, knowledge_setup.FILING_NOTES.format(job=job["name"])
     if conn.execute("SELECT 1 FROM goal WHERE assignee_id = ? AND created_by_id = ? AND title = ? AND notes_md = ? AND recur_freq IS NULL"
                     " AND done_date IS NULL AND deleted_at IS NULL", (agent["id"], agents.OWNER_ID, title, line)).fetchone():
@@ -91,6 +92,8 @@ def ask(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Row, now: dat
         return
     goal, _ = goals.create(conn, {"title": title, "notes_md": line, "horizon": "day", "date": now.date(), "assignee_id": agent["id"]},
                            agents.OWNER_ID, now.date())
+    ceiling = min((c for c in knowledge_setup.ceilings(conn, agent["id"], title, line, now.date()) if c is not None), default=None)
+    conn.execute("UPDATE goal SET ceiling = ? WHERE id = ?", (ceiling, goal["id"]))
     inbox.goal_written(conn, agents.OWNER_ID, 0, goal, {"title": title, "notes": line}, agent["id"], now.tzinfo)
 
 

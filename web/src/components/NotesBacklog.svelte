@@ -48,7 +48,7 @@
   async function load() {
     try {
       st = await api.get<Backlog>(`/vaults/${vault.id}/backlog`);
-      if (picked === null || mode === 'line') picked = (st.pace ?? (st.chosen ? 'new' : st.suggested)) as Pace;
+      if (picked === null || (mode === 'line' && !open)) picked = (st.pace ?? (st.chosen ? 'new' : st.suggested)) as Pace;
     } catch {
       st = null; // said nowhere: the rest of the page works without it
     }

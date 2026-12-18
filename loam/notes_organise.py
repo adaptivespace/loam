@@ -102,7 +102,7 @@ def offerable(conn: sqlite3.Connection, acc: notes.Access) -> tuple[dict[str, di
     """The notes of the base the curator is offered (the module's docstring), path → index entry, and how many #private
     notes are left out."""
     index, kept = notes.index(conn, acc), _items(conn, acc)
-    filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (acc.id,)))
+    filed = ingest.filed(conn, acc.id)
     out, private = {}, 0
     for path, entry in index.items():
         if entry.get("hidden") or not ingest._material(acc, path, entry, filed):

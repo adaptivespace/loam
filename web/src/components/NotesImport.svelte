@@ -11,7 +11,7 @@
 
   type Preview = { plan: string; notes: number; images: number; identical: number; taken: { path: string; as: string }[]; taken_total: number;
     skipped: { path: string; why: string }[]; skipped_total: number };
-  type Done = { commit: string | null; notes: number; images: number; curator: boolean; pace: 'now' | number | null };
+  type Done = { commit: string | null; notes: number; images: number; curator: boolean; pace: 'now' | 'later' | number | null };
   type Last = { commit: string; at: string; message: string; files: number; undo: boolean; why: string | null };
 
   let { vault, onclose, onchanged }: { vault: { id: number; name: string }; onclose: () => void; onchanged: () => void } = $props();
@@ -130,6 +130,7 @@
     <h3 tabindex="-1" bind:this={heading}>{done.commit ? 'Imported' : 'Nothing to import'}</h3>
     <p role="status">{done.commit ? `${what(done.notes, done.images)} ${notesAndImages(done.notes, done.images).verb} in ${vault.name} now.` : 'Everything in it is in your notes already.'}</p>
     {#if done.curator}<p class="notice">The imported notes join the notes you had in {vault.name}: {done.pace === 'now' ? 'your curator works through them now, with the rest.'
+      : done.pace === 'later' ? 'your curator works through them with the rest once it can run again: the Notes page says why it can’t now.'
       : done.pace ? `your curator works through them, ${done.pace} each evening.` : 'they stay as they are, unless you have your curator work through them on the Notes page.'}</p>{/if}
     {#if said}<p class="error" role="alert">{said}</p>{/if}
     <div class="row">

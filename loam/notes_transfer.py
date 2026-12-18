@@ -427,8 +427,9 @@ def _import(request: Request, conn: sqlite3.Connection, acc: notes.Access, form,
 
 def _pace(conn: sqlite3.Connection, request: Request, vault_id: int) -> str | int | None:
     """The pace the imported notes are worked through at (loam.notes_backlog): they join the notes from before. All of
-    them now asks for a run, as choosing it does, or becomes the suggested number each evening once more than NOW_MAX
-    are left, so an import never starts run after run."""
+    them now asks for a run, as choosing it does ("later" while the curator is paused or has had its runs for today:
+    none is asked), or becomes the suggested number each evening once more than NOW_MAX are left, so an import never
+    starts run after run."""
     from loam import notes_backlog  # it reads loam.knowledge_setup, which reads much of loam: imported here
     found = notes_backlog._job(conn, vault_id)
     if found is None or found[0]["backlog_pace"] is None:
@@ -445,8 +446,9 @@ def _pace(conn: sqlite3.Connection, request: Request, vault_id: int) -> str | in
         if left > notes_backlog.NOW_MAX:
             conn.execute("UPDATE ingest_job SET backlog_pace = ? WHERE id = ?", (notes_backlog.SUGGESTED, job["id"]))
             return notes_backlog.SUGGESTED
-        if notes_backlog._runnable(conn, agent, tz):  # all of them now: these too, at once
-            notes_backlog.ask(conn, job, agent, datetime.now(tz))
+        if not notes_backlog._runnable(conn, agent, tz):
+            return "later"
+        notes_backlog.ask(conn, job, agent, datetime.now(tz))  # all of them now: these too, at once
     return "now"
 
 

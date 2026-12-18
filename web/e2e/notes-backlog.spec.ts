@@ -73,7 +73,7 @@ async function run(request: APIRequestContext, base: number, orchestrator: strin
 test.describe('desktop', () => {
   test.use({ freshEnv: ENV });
 
-  test('with ten notes, all of them now: the count rises, new notes first, and it finishes without you, by keyboard', async ({ page, fresh }) => {
+  test('with ten notes, all of them now: the count rises, Change keeps your tick, new notes first, and it finishes without you, by keyboard', async ({ page, fresh }) => {
     await firstRun(page, fresh.token);
     const { base, orchestrator } = await pressed(page, 10);
     // Criterion 1: counted at once; the empty first note stays out; "now" is suggested
@@ -87,6 +87,16 @@ test.describe('desktop', () => {
     await expect(line(page)).toContainText('Working through your notes: 0 of 10.');
     await expect(line(page).getByRole('button', { name: 'Stop' })).toBeVisible();
     await audit(page);
+    // Change while it works: the line reads again every 5 s, and your tick stays yours until you choose or cancel
+    await line(page).getByRole('button', { name: 'Change' }).press('Enter');
+    const d = page.getByRole('dialog', { name: 'The notes you had' });
+    await d.getByRole('radio', { name: /5 each evening/ }).check();
+    await page.waitForTimeout(6_500); // staff-engineer: past one read (EVERY = 5 s); nothing to wait for but the clock
+    await expect(d.getByRole('radio', { name: /5 each evening/ })).toBeChecked();
+    await expect(d.getByRole('radio', { name: /All of them now/ })).not.toBeChecked();
+    await d.getByRole('button', { name: 'Cancel' }).press('Enter');
+    await expect(d).toHaveCount(0);
+    await expect(line(page)).toContainText('Working through your notes: 0 of 10.');
     // Criterion 4: a note you write during it comes first
     const fresh_ = await page.request.put(`/ui/api/vaults/${base}/notes/Fresh/Today.md`, { headers: await writeHeaders(page), data: { body: 'Today: buy seeds.\n' } });
     expect(fresh_.status()).toBe(201);
