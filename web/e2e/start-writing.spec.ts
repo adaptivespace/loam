@@ -103,7 +103,10 @@ test('Start writing in two tabs at once makes one base, and both write in the sa
   await firstRun(page, fresh.token);
   const other = await page.context().newPage();
   await Promise.all([page, other].map((p) => p.goto('/#/knowledge')));
-  await Promise.all([page, other].map((p) => p.getByRole('button', { name: 'Start writing' }).click()));
+  // both show it before either presses: a tab whose vaults load after the other's press shows the base, rightly
+  const start = (p: Page) => p.getByRole('button', { name: 'Start writing' });
+  for (const p of [page, other]) await expect(start(p)).toBeVisible();
+  await Promise.all([page, other].map((p) => start(p).click()));
   for (const p of [page, other]) await expect(pane(p).getByRole('heading', { name: 'Untitled', level: 1 })).toBeVisible();
   expect(page.url()).toBe(other.url());
   const { vaults } = await (await page.request.get('/ui/api/vaults')).json();
