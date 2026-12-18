@@ -590,7 +590,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
         return written
     head = vault.Repo(writer.ctx).head()
     with db.write(conn):  # a note in a hidden path is never an item, whoever wrote it (ADR 0019); a file never is
-        if "data" not in op.fields:
+        if "data" not in op.fields and op.action != "batch":  # a batch's notes are all `also`
             store.store_item(conn, acc.source, kind, None if hidden(acc, written.remote_key) else written.item, written.remote_key)
         for key in written.removed:
             store.store_item(conn, acc.source, kind, None, key)
@@ -603,7 +603,8 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
                          (store.now_iso(), principal, run_id, acc.id, written.remote_key, action, head))
         if then is not None:
             then(written)
-    store.add_log(conn, acc.id, trigger="write", action="write", outcome="ok", message=f"{acc.source['name']}: {op.action} {written.remote_key}",
+    what = written.remote_key if op.action == "batch" else f"{op.action} {written.remote_key}"  # a batch's: its commit message
+    store.add_log(conn, acc.id, trigger="write", action="write", outcome="ok", message=f"{acc.source['name']}: {what}",
                   details={"remote_key": written.remote_key, "commit": head}, by=principal)
     return written
 

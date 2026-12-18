@@ -35,7 +35,7 @@
   - **One pathological start:** a source made after such a restore may find a git vault's old clone in its folder. It needs attention rather than clearing it; deleted and added again, it gets a new folder.
   - **A write costs a few more git commands and disk syncs** than a git vault's, and no network.
 
-Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is). Its notes can be exported as a zip (#96, below).
+Status: accepted; implemented in #88; in loam's backup (#89, below). Start writing, on the Notes page and in Setup, makes it (#90: `POST /vaults/start`, one write that answers the one there is). Its notes can be exported as a zip, and notes imported from one or a folder (#96, below).
 
 **Amendment (#89): the notes are in loam's backup, and a restore takes them back.**
 - **Context:** the base is the only copy of someone's notes, and loam's backup left vaults out (ADR 0019). Every way loam is backed up and restored must hold them: the nightly backup, `scripts/backup.sh`, the backup before an update, `scripts/restore.sh` and its `--undo`, and `update.sh --restore`.
@@ -65,17 +65,35 @@ Status: accepted; implemented in #88; in loam's backup (#89, below). Start writi
   - **After an offline undo, then a restore of a newer backup without notes,** the notes stay at the newer version: nothing is lost, and the index follows them.
   - **A sync that started before a restore and ends after it** can move the restored cursor on; the start then keeps the notes as the backup has them and lists every note again.
 
-**Amendment (#96): your notes out of loam, as a zip.**
-- **Context:** the base is backed up and restored (#89), but its notes can't simply be taken elsewhere: to another app, another computer, a folder of your own.
+**Amendment (#96): your notes out of loam as a zip, and notes brought in.**
+- **Context:** the base is backed up and restored (#89), but its notes can't simply be taken elsewhere: to another app, another computer, a folder of your own. And someone with a folder of Markdown files has no way to start from it.
 - **Facing:**
   - **Yours alone:** the zip holds every note, `#private` ones too, so no agent may ask for it.
   - **It opens anywhere:** plain Markdown files in their folders, with their images, and nothing of git's.
   - **A large base never in memory,** and a download that's stopped stops the work.
+  - **An upload is untrusted:** a zip can't write outside the base, exhaust the disk or memory, or instruct an agent.
+  - **Nothing you have is lost:** nothing is replaced, an import is one change you can take out, and one stopped halfway leaves nothing.
+  - **What you confirm is what's imported.**
 - **We decided for:**
   - **`git archive --format=zip` of the commit the base is at** (`GET /ui/api/vaults/{id}/export`, `loam.notes_transfer`), streamed as git writes it (`vault.Repo.archive`); a download that stops stops git. One commit, so a write meanwhile is never half in it; no lock, as the backup's bundle needs none. Names in it are UTF-8, as git marks them.
   - **Your session only** (`owner_router`, on `/ui/api`), and only for the base kept in loam: a git vault's notes are in its repository already. The Notes page says beside **Export notes** that your `#private` notes are in it.
+  - **Import: a preview, then the same upload again with its `plan`** (`POST /ui/api/vaults/{id}/import`, as skills are imported): the plan is a digest of the commit the base is at and of every file to write, where, with what bytes. Anything else is `409 changed`, and the write checks the commit again under the run lock. No state is kept between the two, so there's nothing to expire or clean up.
+  - **Refused whole, or skipped and listed.** What could write outside the base, clash on a Mac's disk, or exhaust loam is refused, nothing written (`loam.notes_transfer`'s docstring has the list): a zip's table of contents is bounded before zipfile reads it (16 MB, 20,000 members), each file is read no further than its size, which must match, and all read is counted as it's read (1 GB). Names are UTF-8 or refused, never guessed. What simply isn't a note is skipped with why: hidden and tools' files, agents' instructions, anything but a `.md` note or an image in `Attachments/` (by its name and its bytes, as pasting reads one), what's over loam's sizes (unread), a note that isn't UTF-8 text. A zip inside is a file like any other: never opened.
+  - **Beside, never over:** a taken path gets the first numbered name free (`Plans 1.md`); a file identical to yours, there or beside it from an earlier import, is skipped. The text is never changed, so folders, links and properties (`written_by`, #92) stay as they are.
+  - **One commit, through the vault's own write** (`Vault._batch`, a `WriteOp` of its own, under the run lock, after the settling every write begins with, yours alone and only here): git's objects, then an index of its own (`.git/loam-batch-index`), the commit, the branch moved only from the planned commit, and the folder last (`reset --hard`). Stopped before the branch moves, the base, its index and its folder are as they were (settling removes a leftover index); after, the next settle writes the folder, and the next sync indexes it. The notes' items, the cursor and the log row are one database write, as for any write. #94's organising can use the same batch.
+  - **Undo import is a commit forward,** taking out exactly what the import added, while each file is as it left it (else `409 changed`, in words). Never a branch reset: `_kept` moves a branch that's behind the cursor on again, and the history keeps the import.
+  - **A curator that files notes from the base** is said after an import. loam starts nothing for them; #95 will offer the choices.
 - **And neglected:**
   - **A zip written by loam from the tree:** more code for what git does, and the same bytes.
   - **Exporting the history:** the backup has it; a zip of Markdown files is what other apps open.
-- **To achieve:** tests/test_notes_transfer.py (every file at the commit, a `#private` note and an image included, nothing of `.git`; a write meanwhile not in it; no agent's token).
-- **Accepting that:** `git archive` follows a `.gitattributes` in the base (`export-ignore`). loam writes none (only notes and pasted images), so only a file someone put in the folder by hand, kept with **Keep the notes as they are now**, can change what's exported.
+  - **Keeping the upload between preview and import:** a file to expire, clean up and keep from others, for a second upload's time.
+  - **Writing the notes into the folder, then committing** (`_commit`, a note's write): a stop in between leaves files git doesn't know, which settling keeps and Keep would commit.
+  - **Refusing a whole import for a name that's taken:** the reason to import is usually a folder of notes much like yours.
+  - **Unwrapping a zip's one top folder:** a zip of a folder imports as that folder, as its folders are kept. A folder picked in the browser comes without its own name, as its contents.
+- **To achieve:** tests/test_notes_transfer.py: every file at the commit, a `#private` note and an image included, nothing of `.git`, a write meanwhile not in it; export, then import into an empty base gives the same files, and again skips them all; a taken name, a PDF, a `.txt`, hidden files and instructions; each path trick, link, twin and damaged zip refused with nothing written; too many members, a large table of contents, too much unpacked, refused before reading, a large note skipped unread; the plan changed, or the base changed under the lock; stopped at each step, nothing left or the import whole; Undo import and its refusals; no agent's token. web/e2e/notes-transfer.spec.ts at both widths.
+- **Accepting that:**
+  - `git archive` follows a `.gitattributes` in the base (`export-ignore`). loam writes none (only notes and pasted images), so only a file someone put in the folder by hand, kept with **Keep the notes as they are now**, can change what's exported.
+  - **An upload goes twice,** once to preview and once to import: up to 1 GB on loam's own network. staff-engineer: a kept upload is the upgrade if imports of that size become usual.
+  - **A stop before the branch moves leaves git objects nothing reaches,** as an interrupted git command does. They take room until a `git gc`, which loam doesn't run here (DURABLE); no backup, history or export has them.
+  - **An image is imported only from `Attachments/`,** where loam shows images from; another app's layout comes in without them, listed.
+  - **Until #95, an ingest job that takes notes from the base files imported notes on its own next runs,** a few at a time, as it does new notes you write; the dialog says so rather than promise otherwise.

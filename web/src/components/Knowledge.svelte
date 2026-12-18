@@ -87,6 +87,7 @@
   import NoteConflict from './NoteConflict.svelte';
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
+  import NotesImport from './NotesImport.svelte';
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
@@ -220,6 +221,7 @@
   const editable = $derived(editableIn(note, vaultNow));
   const askable = $derived(!!note && !note.hidden && !!vaultNow?.agent_reads); // an agent may read it now (#90)
   const local = $derived(!!vaultNow?.local); // kept in loam (ADR 0072): no git host to name
+  let importing = $state<{ id: number; name: string } | null>(null); // Import notes' dialog, open on this base (#96)
   const marked = $derived(note?.conflict ? sides(note.body) : null); // a sync's conflict, both sides
   const paths = $derived(note ? (knowledge.notes[note.vault_id] ?? []).map((e) => e.path) : []);
   const resolve = $derived(resolver(paths));
@@ -1157,6 +1159,10 @@
   <button class="btn quiet" aria-label="{way}, reverse" title="Reverse the order" onclick={run}><span aria-hidden="true">⇅</span>{way}</button>
 {/snippet}
 
+{#if importing}
+  <NotesImport vault={importing} onclose={() => (importing = null)} onchanged={() => void knowledge.load()} />
+{/if}
+
 {#if form}
   <NoteForm mode={form.mode} vaults={writable} start={form.start} notesOf={(v) => knowledge.notes[v] ?? []} onsubmit={submitForm} onclose={() => (form = null)} />
 {/if}
@@ -1195,6 +1201,7 @@
           <div class="transfer" role="group" aria-label="Your notes as files">
             <a class="btn quiet" href="/ui/api/vaults/{v.id}/export" download aria-describedby="export-{v.id}">Export notes</a>
             <span id="export-{v.id}" class="muted">A zip of every note and image, your #private ones too.</span>
+            {#if v.level === 'write'}<button class="btn quiet" onclick={() => (importing = v)}>Import notes</button>{/if}
           </div>
         {/if}
         {#if ['failing', 'needs_attention'].includes(v.health)}

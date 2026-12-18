@@ -106,6 +106,7 @@ SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "cor
 DURABLE = ("-c", "core.fsync=added", "-c", "maintenance.auto=false")
 KEPT = "refs/loam/kept/"  # in such a repository: each version a restore took it back from, named for its commit (Repo.turn)
 ONLY_COPY = "loam-only-copy"  # a file in such a repository's .git: loam never clones over a folder that has it, whatever the config says
+BATCH_INDEX = "loam-batch-index"  # in its .git: the index a batch builds its commit in (Vault._batch), never the repository's own
 # A wikilink or embed: `!`, the target, its heading or block (`#…`, `^…`) and its alias, as lib/knowledge.ts reads them.
 WIKILINK = re.compile(r"(!?)\[\[([^\[\]|#^\n]+)([#^][^\[\]|\n]*)?(?:\|([^\[\]\n]*))?\]\]")
 # Where a link to an Obsidian URI starts: a Markdown link's address, `](…)` or `](<…>)` (spaces and one line end
@@ -182,6 +183,48 @@ def in_the_way(path: str, paths) -> str | None:
         if (prefix := "/".join(parts[:i])) in paths:
             return prefix
     return path if any(p.startswith(path + "/") for p in paths) else None
+
+
+class Names:
+    """The files of a tree, and what's added to them, to tell in one look whether a new path clashes with one: the same
+    file or folder spelled otherwise (by case, or by Unicode's two ways of writing an accent: on a Mac's disk they're
+    one), or a file where a folder is, or the other way round. `case_twin` and `in_the_way` for many paths at once."""
+
+    def __init__(self, paths: Iterable[str] = ()):
+        self.files: set[str] = set()
+        self.spelled: dict[str, set[str]] = {}
+        for p in paths:
+            self.add(p)
+
+    def add(self, path: str) -> None:
+        self.files.add(path)
+        parts = path.split("/")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            self.spelled.setdefault(nfc(prefix).casefold(), set()).add(prefix)
+
+    def clash(self, path: str) -> str | None:
+        """What's in the way of a new file at `path`: a file there, or its or a folder's name spelled otherwise, or a file
+        where one of its folders would be, or a folder at it; None for nothing."""
+        parts = path.split("/")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            spelled = self.spelled.get(nfc(prefix).casefold(), set())
+            if spelled and prefix not in spelled:
+                return sorted(spelled)[0]
+            if prefix in self.files or (i == len(parts) and spelled):
+                return prefix
+        return None
+
+
+def blob_sha(data: bytes) -> str:
+    """The sha git gives a file of these bytes: the etag a note at them has."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def attached(path: str) -> bool:
+    """A file a note embeds, as loam writes one: in the top folder Attachments/ (any case), and not a note."""
+    return not path.endswith(".md") and "/" in path and nfc(path.split("/", 1)[0]).casefold() == "attachments"
 
 
 def repository_key(url: str) -> str:
@@ -681,10 +724,12 @@ class Repo:
 
     def git(self, *args: str, cwd: Path | None = None, network: bool = False, check: bool = True, author: str = "loam",
             stdin: bytes | None = None, timeout: float = GIT_TIMEOUT, email: str = AUTHOR_EMAIL,
-            config: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+            config: tuple[str, ...] = (), index: Path | None = None) -> subprocess.CompletedProcess:
+        """`index`: an index file of the caller's own instead of the repository's (a batch's, `Vault._batch`)."""
+        env = self._env(network, author, email) | ({"GIT_INDEX_FILE": str(index)} if index else {})
         try:
             res = subprocess.run(self._argv(args, config), cwd=cwd or self.dir or tempfile.gettempdir(),
-                                 env=self._env(network, author, email), input=stdin, capture_output=True, timeout=timeout, check=False)
+                                 env=env, input=stdin, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise (Unreachable if network else RetryableError)(f"{self.host}: git {args[0]} timed out after {timeout:.0f} s") from None
         except OSError:
@@ -889,22 +934,32 @@ class Repo:
                 data = (self.dir / path).read_bytes()
             except OSError:
                 continue
-            raw = b"blob %d\0" % len(data) + data
-            if hashlib.sha1(raw).hexdigest() != sha:
+            if blob_sha(data) != sha:
                 continue
-            loose = self.dir / ".git" / "objects" / sha[:2] / sha[2:]
-            aside = loose.parent / f"tmp_obj_{uuid.uuid4().hex}"
             try:
-                loose.parent.mkdir(exist_ok=True)
-                with open(aside, "wb") as f:
-                    f.write(zlib.compress(raw))
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(aside, loose)
+                self.store(data)
                 return True
             except OSError:
-                aside.unlink(missing_ok=True)
+                pass
         return False
+
+    def store(self, data: bytes) -> str:
+        """`data` as one of git's loose objects, written aside, synced and moved in over any copy there (git reads a loose
+        copy before a damaged pack's): its sha. Nothing reaches it until a commit does."""
+        raw = b"blob %d\0" % len(data) + data
+        sha = hashlib.sha1(raw).hexdigest()
+        loose = self.dir / ".git" / "objects" / sha[:2] / sha[2:]
+        aside = loose.parent / f"tmp_obj_{uuid.uuid4().hex}"
+        try:
+            loose.parent.mkdir(exist_ok=True)
+            with open(aside, "wb") as f:
+                f.write(zlib.compress(raw, 1))  # git's own level for a loose object (core.looseCompression)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(aside, loose)
+        finally:
+            aside.unlink(missing_ok=True)
+        return sha
 
     def origin(self) -> str:
         """The address the clone was made from, as written (not rewritten by any insteadOf)."""
@@ -1312,7 +1367,7 @@ class Vault:
         nothing else in the folder) is listed as it is (`pull`)."""
         try:
             repo.whole()
-            for lock in ("index.lock", "HEAD.lock", f"refs/heads/{repo.branch()}.lock"):  # a dead write's; a clone is made again instead
+            for lock in ("index.lock", "HEAD.lock", f"refs/heads/{repo.branch()}.lock", BATCH_INDEX, f"{BATCH_INDEX}.lock"):  # a dead write's; a clone is made again instead
                 (repo.dir / ".git" / lock).unlink(missing_ok=True)
             if cur is not None:  # first: a restore took it back from that commit, which a version it kept has (loam.notes_backup.finish too)
                 repo.back(cur.head)
@@ -1459,7 +1514,11 @@ class Vault:
         repo = Repo(ctx)
         if ctx.config.local and source.cursor is None:  # only a pull makes the repository, and the cursor is how it knows it did
             raise RetryableError("these notes are still being set up; try again in a moment")
+        if op.action == "batch" and not (ctx.config.local and op.fields.get("owner")):
+            raise Refused("only your owner changes many notes at once, and only in the notes kept in loam")
         self._ready(ctx, repo, Cursor.load(source.cursor))
+        if op.action == "batch":
+            return self._batch(ctx, source, repo, op)
         hidden = HIDDEN_ALWAYS if op.fields.get("owner") else ctx.config.hidden()
         try:
             path = clean_path(op.fields.get("path") or "") if op.action == "create" else clean_path(op.remote_key or "", normalize=False)
@@ -1467,18 +1526,11 @@ class Vault:
         except ValueError as exc:
             raise Refused(str(exc)) from None
         data = op.fields.get("data")
-        if data is not None and not (isinstance(data, bytes) and op.action == "create" and op.fields.get("owner") and not path.endswith(".md")
-                                     and "/" in path and nfc(path.split("/", 1)[0]).casefold() == "attachments"):
+        if data is not None and not (isinstance(data, bytes) and op.action == "create" and op.fields.get("owner") and attached(path)):
             raise Refused("only your owner adds a file, and only a new one in Attachments/ that isn't a note")
         for p in (path, renamed):
-            if p is not None and any(len(part.encode()) > NAME_MAX for part in p.split("/")):  # the disk's limit: else an OSError
-                raise Refused(f"a note's or a folder's name is at most {NAME_MAX} bytes: give it a shorter one")
-            if p is not None and not p.endswith(".md") and data is None:
-                raise Refused("only Markdown notes (.md) can be written")
-            if p is not None and concealed(p, hidden):
-                raise Refused(f"{p} is in a hidden path of this vault")
-            if p is not None and not op.fields.get("owner") and nfc(PurePosixPath(p).name).casefold() in INSTRUCTIONS:
-                raise Refused(f"{p} holds agents' instructions: only your owner changes it")
+            if p is not None:
+                self._check(p, hidden, bool(op.fields.get("owner")), data is not None)
         if renamed is not None and op.action != "update":
             raise Refused("only a note that's there can be renamed")
         appendonly = tuple(ctx.config.append_only_paths)
@@ -1559,6 +1611,74 @@ class Vault:
         marked = [i.remote_key for i in (item, *items.values()) if i is not None and i.data["conflict"]]
         return Written(key, landed.get(key), item, removed=(path,) if renamed else (), also=tuple(items.values()),
                        cursor=self._recorded(ctx, source, repo, changes, marked))
+
+    @staticmethod
+    def _check(path: str, hidden: tuple[str, ...], owner: bool, file: bool) -> None:
+        """Refuses a path no write may change: a name in it longer than a disk takes, not a note (`file`: a file a note
+        embeds may be another), in a hidden path, or agents' instructions for any writer but you."""
+        if any(len(part.encode()) > NAME_MAX for part in path.split("/")):  # the disk's limit: else an OSError
+            raise Refused(f"a note's or a folder's name is at most {NAME_MAX} bytes: give it a shorter one")
+        if not path.endswith(".md") and not file:
+            raise Refused("only Markdown notes (.md) can be written")
+        if concealed(path, hidden):
+            raise Refused(f"{path} is in a hidden path of this vault")
+        if not owner and nfc(PurePosixPath(path).name).casefold() in INSTRUCTIONS:
+            raise Refused(f"{path} holds agents' instructions: only your owner changes it")
+
+    def _batch(self, ctx: Ctx, source: SourceState, repo: Repo, op: WriteOp) -> Written:
+        """Many files in one commit, yours alone, in the notes kept in loam (an import and its undo, loam.notes_transfer):
+        `files`, path → a callable that reads its bytes when they're written (so they're never all in memory), or None to
+        delete it; `head`, the commit the batch was planned against (any other: refused, nothing written); `message`.
+        Each path as a write's (`_check`), a file only in Attachments/; a new one where nothing is, whatever the case, and a
+        deleted one there. git's objects first, then an index of the batch's own (BATCH_INDEX), the commit and the branch,
+        and the folder last: stopped before the branch moves, the base is as it was, and after, the next settle finishes it.
+        `Written.remote_key` is the message, for the log."""
+        files: dict[str, Any] = op.fields["files"]
+        head, message = repo.head(), op.fields["message"]
+        if head != op.fields["head"]:
+            raise Refused("your notes changed since this was planned, so nothing was written: look at it again")
+        tree = repo.tree()
+        names = Names(tree)
+        for path, read in files.items():
+            try:
+                if clean_path(path) != path:
+                    raise ValueError(path)
+            except ValueError:
+                raise Refused(f"{path!r} isn't a path inside the vault") from None
+            self._check(path, HIDDEN_ALWAYS, True, attached(path))
+            if read is None and path not in tree:
+                raise Refused(f"{path} isn't there")
+            if read is None and under(path, tuple(ctx.config.append_only_paths)):
+                raise Refused(f"{path} is append-only: it can't be taken out")
+            if read is not None and (clash := names.clash(path)):
+                raise Refused(f"{clash} is there already, so nothing can be written at {path}")
+            if read is not None:
+                names.add(path)
+        items: list[Item] = []
+        index = repo.dir / ".git" / BATCH_INDEX
+        try:
+            repo.git("read-tree", head, index=index)  # the repository's own index and the folder stay as they are till the branch moves
+            lines = []
+            for path, read in files.items():
+                if read is None:
+                    lines.append(f"0 {'0' * 40}\t{path}")  # mode 0: out of the index
+                    continue
+                data = read()
+                lines.append(f"100644 {repo.store(data)}\t{path}")
+                if path.endswith(".md") and not concealed(path, ctx.config.hidden()):
+                    items.append(note(path, blob_sha(data), data if len(data) <= MARK_MAX else None, ctx.now, len(data)))
+            repo.git("update-index", "-z", "--index-info", stdin="".join(f"{line}\0" for line in lines).encode("utf-8"), index=index)
+            who = f"loam ({op.fields.get('author') or 'me'})"
+            commit = repo.git("commit-tree", repo.git("write-tree", index=index).stdout.decode().strip(), "-p", head, "-m", message,
+                              author=who).stdout.decode().strip()
+            repo.git("update-ref", f"refs/heads/{repo.branch()}", commit, head)  # only from `head`: the write is this line
+        finally:
+            index.unlink(missing_ok=True)  # stopped harder than this, settling removes it (`_kept`)
+            index.with_name(f"{BATCH_INDEX}.lock").unlink(missing_ok=True)
+        repo.git("reset", "-q", "--hard")  # the folder follows: stopped before, the next settle finishes it
+        marked = [i.remote_key for i in items if i.data["conflict"]]
+        return Written(message, commit, None, removed=tuple(p for p, r in files.items() if r is None), also=tuple(items),
+                       cursor=self._recorded(ctx, source, repo, files, marked))
 
     @staticmethod
     def _recorded(ctx: Ctx, source: SourceState, repo: Repo, changed: Iterable[str], marked: Iterable[str] = ()) -> str | None:

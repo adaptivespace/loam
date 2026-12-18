@@ -167,7 +167,7 @@ class Pushed:
 
 @dataclass(frozen=True)
 class WriteOp:
-    action: Literal["create", "update", "delete"]
+    action: Literal["create", "update", "delete", "batch"]  # batch: many files in one commit (vault.Vault._batch)
     remote_key: str | None = None
     etag: str | None = None
     fields: dict[str, Any] = field(default_factory=dict)
