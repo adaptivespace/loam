@@ -31,8 +31,9 @@
   let result = $state<{ moved: number; left: Left[]; back: boolean } | null>(null);
 
   const key = () => `loam.organise.${vault.id}.${st?.id}`;
-  const count = $derived((st?.folders ?? []).reduce((n, f) => n + f.notes.length, 0));
-  const ticked = $derived(count - leave.length);
+  const shown = $derived(new Set((st?.folders ?? []).flatMap((f) => f.notes.map((n) => n.path))));
+  // an unticked note left out of the preview since (changed, say) is no longer one of them: it counts for nothing
+  const ticked = $derived(shown.size - leave.filter((p) => shown.has(p)).length);
   const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
   const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
 

@@ -441,19 +441,29 @@ def frontmatter(text: str) -> tuple[dict, str, bool]:
     return loaded, body, True
 
 
+FENCE = re.compile(r"[ \t>]*(`{3,}|~{3,})(.*)")  # a fence's line, in a quote too: its run of ``` or ~~~, and what follows it
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")  # inline code on one line, of any number of backticks
+
+
+def _fenced(lines: list[str]) -> Iterator[tuple[str, bool]]:
+    """Each line, and whether it's fenced code (its fences too): a fence closes on a run of its own character at least
+    as long, with nothing after it, as CommonMark has it."""
+    fence = None
+    for line in lines:
+        m = FENCE.match(line)
+        if fence is None:
+            if m:
+                fence = m.group(1)
+            yield line, fence is not None
+        else:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = None
+            yield line, True
+
+
 def _unfenced(body: str) -> str:
     """The body without its fenced code blocks (``` or ~~~), line by line."""
-    out, fence = [], None
-    for line in body.split("\n"):
-        stripped = line.lstrip()
-        if fence:
-            if stripped.startswith(fence):
-                fence = None
-        elif stripped.startswith(("```", "~~~")):
-            fence = stripped[:3]
-        else:
-            out.append(line)
-    return "\n".join(out)
+    return "\n".join(line for line, code in _fenced(body.split("\n")) if not code)
 
 
 def outgoing(body: str) -> tuple[list[str], list[str], list[dict]]:
@@ -624,7 +634,7 @@ class Resolver:
 
 
 def relink(text: str, target: Any) -> str:
-    """The text with each wikilink outside fenced code given the target `target` returns for it (None: as it is), keeping
+    """The text with each wikilink outside code (fenced or inline) given the target `target` returns for it (None: as it is), keeping
     its heading, block, alias and `!`."""
     def swap(m: re.Match) -> str:
         new = target(m.group(2))
@@ -633,15 +643,14 @@ def relink(text: str, target: Any) -> str:
         start, end = m.start(2) - m.start(0), m.end(2) - m.start(0)
         return m.group(0)[:start] + new + m.group(0)[end:]
 
-    out, fence = [], None
-    for line in text.split("\n"):
-        stripped = line.lstrip()
-        if fence:
-            fence = None if stripped.startswith(fence) else fence
-        elif stripped.startswith(("```", "~~~")):
-            fence = stripped[:3]
-        else:
-            line = WIKILINK.sub(swap, line)
+    out = []
+    for line, code in _fenced(text.split("\n")):
+        if not code:  # between its inline code
+            parts, at = [], 0
+            for m in CODE_SPAN.finditer(line):
+                parts += [WIKILINK.sub(swap, line[at:m.start()]), m.group(0)]
+                at = m.end()
+            line = "".join(parts) + WIKILINK.sub(swap, line[at:])
         out.append(line)
     return "\n".join(out)
 
@@ -1764,7 +1773,7 @@ class Vault:
         A new path is refused where anything is, in git (a link too) or in the folder, or where there isn't room for it all;
         `over`, the paths of notes there it may write over (a note whose links a move rewrites, Organise my notes);
         `details`, more of the commit's message after a blank line (Organise's moves). Each note keeps the date its history
-        gives it (`Repo.committed`). `Written.remote_key` is the message's first line, for the log."""
+        gives it (`Repo.committed`), read before the branch moves. `Written.remote_key` is the message's first line, for the log."""
         files: dict[str, Any] = op.fields["files"]
         over = frozenset(op.fields.get("over", ()))
         head, message = repo.head(), op.fields["message"]
@@ -1815,6 +1824,8 @@ class Vault:
             if (free := shutil.disk_usage(repo.dir).free) < size + ROOM:  # the folder must take it all, or the base would stall
                 raise Refused(f"there isn't room on the disk for these files ({size // 2**20:,} MB, with {free // 2**20:,} MB free and"
                               f" {ROOM // 2**20} MB kept free), so nothing was written")
+            # each note's dates before the branch moves: failing, nothing was written (`committed` reads them at `commit`)
+            when = repo.committed({p for p, *_ in written}, None, at=commit) if written else {}
             repo.git("update-ref", f"refs/heads/{branch}", commit, head)  # only from `head`: the write is this line
         finally:
             index.unlink(missing_ok=True)  # stopped harder than this, settling removes it (`_kept`)
@@ -1831,7 +1842,6 @@ class Vault:
                     (repo.dir / folder).rmdir()
             repo.git("reset", "-q", "--hard")
             raise Refused(f"loam couldn't write these files into the folder, so nothing was changed ({exc})") from None
-        when = repo.committed({p for p, *_ in written}, None) if written else {}
         items = [note(path, sha, data, when.get(path, ctx.now), size) for path, sha, data, size in written]
         marked = [i.remote_key for i in items if i.data["conflict"]]
         return Written(message, commit, None, removed=tuple(p for p, r in files.items() if r is None), also=tuple(items),

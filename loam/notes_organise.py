@@ -11,7 +11,8 @@ moves. Never rewritten: a note moves, and gets the properties the index needs th
   `organise_inputs` (GET) gives the notes not placed yet, as it may read them, a page at a time: path, blob, title, the
   folder it's in, tags and the first lines loam keeps; `propose_places` (POST) answers a folder (FOLDERS) and a one-line
   summary for each, by the blob it read: one changed since isn't kept, and is said. Only the agent asked answers, and
-  it moves nothing. The proposal is ready once every note still there has a place.
+  it moves nothing. The proposal is ready once every note still offered has a place (`_live`), and your Inbox says so
+  (`_tell`).
 - **The preview** (GET, yours) is the plan Organise would carry out (`plan`): each note into its folder inside the
   curator's folder (the base's first `lint_paths`), by its own name. Left out, and listed: a note changed or gone since
   the proposal, #private since, whose properties don't read, or whose name a note there has, or another proposed there
@@ -27,13 +28,15 @@ moves. Never rewritten: a note moves, and gets the properties the index needs th
   what you changed since and the properties it got. One moved or deleted since, or whose old place is taken, stays, and
   is listed.
 - **Neither makes a note new material** (#92): each note either moves or rewrites is a note_log row of yours from its
-  old path and blob to its new (`path_before`), so loam.ingest `_dealt` takes it as the version it was.
+  old path and blob to its new (`path_before`), so loam.ingest `_dealt` takes it as the version it was; written before
+  the commit, so loam stopping after it changes nothing, and the commit itself found then by its message (`_landed`).
 """
 
 import json
 import sqlite3
+from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
@@ -41,7 +44,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from loam import agents, db, goals, inbox, ingest, notes
+from loam import agents, db, goals, inbox, ingest, notes, unplanned
 from loam.errors import NotFound
 from loam.http import ANSWER_MAX, ApiError, fill, get_db, get_principal
 from loam.integrations import core, store, vault
@@ -51,6 +54,8 @@ FOLDERS = {"Concepts": "concept", "People": "person", "Sources": "source", "Jour
 PLACES_MAX = 200  # places in one propose_places
 CHANGED_SHOWN = 20  # paths of notes changed since, in its answer: changed_total counts them all
 TASK_TITLE = "Propose places for your owner's notes"
+INBOX = "organise"  # the source of your Inbox's entry that the proposal is ready, by the ask (`_key`)
+READY = "The places for your notes are ready: look at them on the Notes page"
 TASK_NOTES = """Vault: {vault_id}
 
 Your owner's notes from before the wiki get a place in it, as its starting point. You propose a place for each; your owner decides; loam moves them. You never move, rename or change a note for this.
@@ -58,7 +63,7 @@ Your owner's notes from before the wiki get a place in it, as its starting point
 1. `organise_inputs` with vault_id {vault_id}. It gives the notes still to place, as many as fit: each one's path, sha, title, the folder it's in now, its tags and its first lines. `pending` counts all that wait, these included.
 2. For each, choose the folder it belongs in: Concepts (an idea, a mental model, an insight), People (a thinker or an author whose ideas it's about), Sources (an article, a book or a talk), Journal (a day or an event), or Notes for anything else. Write what it says in one line of your own words, without links.
 3. `propose_places` with them, at most 200 a call, each with its path and sha as given. One that changed since you read it isn't kept: it comes again. Call `organise_inputs` again, until `pending` is 0.
-4. Tell your chief of staff that the places for your owner's notes are ready to look at on the Notes page. Mark this task done (`update_goal` with `done_date` today), then `inbox_done` on its item."""
+4. Mark this task done (`update_goal` with `done_date` today), then `inbox_done` on its item. loam tells your owner the places are ready."""
 
 router = APIRouter()  # /api/v1: the curator's
 owner_router = APIRouter()  # /ui/api only: yours
@@ -78,6 +83,11 @@ def _curator(conn: sqlite3.Connection, vault_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT a.* FROM ingest_job j JOIN agent a ON a.id = j.agent_id, json_each(j.sources_json) s"
                         " WHERE json_extract(s.value, '$.vault_id') = ? AND json_extract(s.value, '$.target_vault_id') = ?"
                         " AND a.deleted_at IS NULL ORDER BY j.id LIMIT 1", (vault_id, vault_id)).fetchone()
+
+
+def _key(row: sqlite3.Row) -> str:
+    """The ask's Inbox entry: its own, as an ask's id is never given twice, so a new ask's is never one you dismissed."""
+    return f"{row['vault_id']}/{row['id']}"
 
 
 def _items(conn: sqlite3.Connection, acc: notes.Access) -> dict[str, dict]:
@@ -118,6 +128,8 @@ def ask(conn: sqlite3.Connection, vault_id: int, now: datetime) -> sqlite3.Row |
     offered, _ = offerable(conn, acc)
     if not offered:
         return None
+    if (before := _current(conn, vault_id)) is not None:  # a new ask: what the last one said goes
+        unplanned.close(conn, INBOX, _key(before))
     title, text = TASK_TITLE, TASK_NOTES.format(vault_id=vault_id)
     goal, _ = goals.create(conn, {"title": title, "notes_md": text, "horizon": "day", "date": now.date(), "assignee_id": curator["id"]},
                            agents.OWNER_ID, now.date())
@@ -136,7 +148,7 @@ def _asked(conn: sqlite3.Connection, request: Request, vault_id: int) -> tuple[n
     """The caller's access to the base, and the ask it answers: only the agent asked, while you haven't organised. Any
     other: `404`, as for a job that isn't its own."""
     acc = notes.access(conn, request, vault_id)
-    row = _current(conn, vault_id)
+    row = _row(conn, request, acc)
     if row is None or row["agent_id"] != get_principal(request) or row["commit_sha"] is not None or not acc.config.local:
         raise NotFound("No notes of this vault wait for a place from you")
     return acc, row
@@ -148,8 +160,9 @@ def get_inputs(conn: Conn, request: Request, vault_id: int) -> dict:
     "folders", "notes": [{"path", "sha", "title", "folder", "tags", "text"}]}`."""
     acc, row = _asked(conn, request, vault_id)
     index, kept = notes.index(conn, acc), _items(conn, acc)
-    waiting = [p for (p,) in conn.execute("SELECT path FROM note_organise_place WHERE organise_id = ? AND folder IS NULL ORDER BY path", (row["id"],))
-               if p in index and notes.listed(acc, p)]
+    waiting = [p for p, folder in _live(conn, acc, row) if folder is None and notes.listed(acc, p)]
+    if not waiting:  # none left: the last one made #private, emptied or deleted since counts too
+        _tell(conn, row)
     shown = [{"path": p, "sha": index[p]["etag"], "title": index[p]["title"], "folder": str(PurePosixPath(p).parent).removeprefix("."),
               "tags": index[p]["tags"], "text": kept.get(p, {}).get("excerpt", "")} for p in waiting]
     answer = fill(shown, 0, len(shown) or 1, lambda page, _: {"pending": len(shown), "folders": list(FOLDERS), "notes": list(page)}, ANSWER_MAX)
@@ -205,8 +218,9 @@ def post_places(conn: Conn, request: Request, vault_id: int, body: PlacesIn) -> 
             if p.path not in changed:
                 placed += conn.execute("UPDATE note_organise_place SET blob = ?, folder = ?, summary = ? WHERE organise_id = ? AND path = ?"
                                        " AND folder IS NULL", (p.sha, p.folder, p.summary, row["id"], p.path)).rowcount
-        pending = sum(1 for (p,) in conn.execute("SELECT path FROM note_organise_place WHERE organise_id = ? AND folder IS NULL", (row["id"],))
-                      if p in index and notes.listed(acc, p))
+        pending = sum(1 for p, folder in _live(conn, acc, row) if folder is None and notes.listed(acc, p))
+        if pending == 0:
+            _tell(conn, row)
     return {"placed": placed, "changed": changed[:CHANGED_SHOWN], "changed_total": len(changed), "pending": pending}
 
 
@@ -214,11 +228,12 @@ def post_places(conn: Conn, request: Request, vault_id: int, body: PlacesIn) -> 
 
 
 def with_properties(text: str, props: dict[str, Any]) -> str | None:
-    """`text` with each of `props` it lacks (key → value: a str is written quoted, a date as YYYY-MM-DD) added at the end
-    of its frontmatter, line by line, or as a frontmatter of its own for a note with none; the rest byte for byte. None
-    when its frontmatter doesn't read, or wouldn't with them (then nothing is added)."""
+    """`text` with each of `props` it lacks, in any case (key → value: a str is written quoted, a date as YYYY-MM-DD),
+    added at the end of its frontmatter, line by line, or as a frontmatter of its own for a note with none; the rest
+    byte for byte. None when its frontmatter doesn't read, or wouldn't with them (then nothing is added)."""
     fm, _, parsed = vault.frontmatter(text)
-    add = {k: v for k, v in props.items() if k not in fm}
+    have = {str(k).casefold() for k in fm}  # `Title:` is a title: none added beside it
+    add = {k: v for k, v in props.items() if k.casefold() not in have}
     if not add:
         return text if parsed else None
     bom = "﻿" if text.startswith("﻿") else ""
@@ -347,15 +362,69 @@ def _local(conn: sqlite3.Connection, request: Request, vault_id: int, need: str 
     return acc
 
 
+def _unstored(kind: str, row: sqlite3.Row) -> str:
+    """What note_log's rows of Organise's (`kind` organise) or Put back's (back) commit for the ask say for it till loam
+    stored it (`_write`)."""
+    return f"{kind}:{row['id']}"
+
+
+def _landed(conn: sqlite3.Connection, repo: vault.Repo, row: sqlite3.Row) -> sqlite3.Row:
+    """The ask as git has it: Organise's or Put back's commit that loam made and stopped before storing (an error, or
+    loam stopping, between the branch moving and its database write) is found by its moves' line, which names the ask,
+    and stored now, with its note_log rows' commit; the commits since the ask only, and loam's own (`Repo.moves`)."""
+    for kind, column, when in (("organise", "commit_sha", "organised_at"), ("back", "back_sha", "back_at")):
+        if row[column]:
+            continue
+        if kind == "back" and not row["commit_sha"]:
+            break
+        listed = repo.out("log", "--first-parent", "--fixed-strings", f'--grep={{"{kind}": {row["id"]}, "moved": ', f"--since={row['asked_at']}",
+                          "--format=%H %ct", "HEAD")
+        found = [line.split() for line in listed.splitlines() if repo.moves(line.split()[0]) is not None]
+        if not found:
+            break
+        commit, at = found[-1]
+        with db.write(conn):
+            conn.execute(f"UPDATE note_organise SET {column} = ?, {when} = ? WHERE id = ?", (commit, store.now_iso(datetime.fromtimestamp(int(at), UTC)), row["id"]))
+            conn.execute("UPDATE note_log SET commit_sha = ? WHERE vault_id = ? AND commit_sha = ?", (commit, row["vault_id"], _unstored(kind, row)))
+            if kind == "organise":
+                unplanned.close(conn, INBOX, _key(row))
+        row = conn.execute("SELECT * FROM note_organise WHERE id = ?", (row["id"],)).fetchone()
+    return row
+
+
+def _row(conn: sqlite3.Connection, request: Request, acc: notes.Access) -> sqlite3.Row | None:
+    """The base's last ask (`_current`), as git has it (`_landed`)."""
+    row = _current(conn, acc.id)
+    if row is None or row["back_sha"]:
+        return row
+    with notes.reading():
+        return _landed(conn, notes._repo(request, acc), row)
+
+
+def _live(conn: sqlite3.Connection, acc: notes.Access, row: sqlite3.Row) -> list[tuple[str, str | None]]:
+    """The notes of the ask still offered, as `acc` sees the base (`offerable`: not one made #private, emptied or
+    deleted since), each with its place (None: none yet)."""
+    offered, _ = offerable(conn, acc)
+    return [(r[0], r[1]) for r in conn.execute("SELECT path, folder FROM note_organise_place WHERE organise_id = ? ORDER BY path", (row["id"],))
+            if r[0] in offered]
+
+
+def _tell(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """Your Inbox says the proposal is ready, once every note still offered has a place, as you see them; the entry
+    goes once you organise or ask again."""
+    offered, placed = _counts(conn, notes.access_for(conn, agents.OWNER_ID, row["vault_id"]), row)
+    if offered and placed == offered:
+        unplanned.add(conn, INBOX, _key(row), READY, horizon="day")
+
+
 def _tz(request: Request) -> ZoneInfo:
     return ZoneInfo(request.app.state.settings.timezone)
 
 
 def _counts(conn: sqlite3.Connection, acc: notes.Access, row: sqlite3.Row) -> tuple[int, int]:
-    """How many notes offered in the ask are still there, and how many of them have a place."""
-    index = notes.index(conn, acc)
-    live = [r for r in conn.execute("SELECT path, folder FROM note_organise_place WHERE organise_id = ?", (row["id"],)) if r[0] in index]
-    return len(live), sum(1 for r in live if r[1])
+    """How many notes offered in the ask are still offered (`_live`), and how many of them have a place."""
+    live = _live(conn, acc, row)
+    return len(live), sum(1 for _, folder in live if folder)
 
 
 def _state(conn: sqlite3.Connection, request: Request, acc: notes.Access) -> dict:
@@ -363,7 +432,7 @@ def _state(conn: sqlite3.Connection, request: Request, acc: notes.Access) -> dic
     hasn't placed every note yet: `placed` of `offered`), ready (the preview: `folders`, each with its notes, `left`,
     `private`, `relinked`, `head`), organised (`organised`: when, how many, and Put back's `back`, what it would leave),
     or back (put back: `back_at`)."""
-    row = _current(conn, acc.id)
+    row = _row(conn, request, acc)
     if row is None:
         return {"state": "none", "curator": _curator(conn, acc.id) is not None}
     base = {"id": row["id"], "asked_at": row["asked_at"], "curator": _curator(conn, acc.id) is not None}
@@ -400,6 +469,7 @@ def post_ask(conn: Conn, request: Request, vault_id: int) -> dict:
     """Ask the curator again (or for the first time, for a base made intelligent before this): a new ask, its task at
     once. `409` once you organised (put them back first) or while no curator files the base."""
     acc = _local(conn, request, vault_id, "write")
+    _row(conn, request, acc)  # an Organise loam didn't store counts
     with db.write(conn):
         row = _current(conn, vault_id)
         if row is not None and row["commit_sha"] and not row["back_sha"]:
@@ -415,29 +485,38 @@ class OrganiseIn(BaseModel):
     leave: Annotated[list[str], Field(max_length=100_000)] = []  # the notes you unticked: they stay where they are
 
 
-def _write(conn: sqlite3.Connection, request: Request, acc: notes.Access, planned: Plan, message: str, done: Any) -> core.Written:
-    """The plan as one commit through the vault's batch write, under its run lock; in the same database write, each note
-    it moved or rewrote a note_log row of yours from its old path and blob to its new, and `done(written)`, the ask's
-    own row."""
+def _write(conn: sqlite3.Connection, request: Request, acc: notes.Access, planned: Plan, message: str, kind: str, row: sqlite3.Row,
+           done: Any) -> core.Written:
+    """The plan as one commit through the vault's batch write, under its run lock: Organise's (`kind` organise) or Put
+    back's (back) for the ask `row`, which its moves' line names (`_landed`). Each note it moves or rewrites is a
+    note_log row of yours from its old path and blob to its new, written before the commit, in a write of its own, so
+    loam stopping after the commit leaves none new material; its commit (`_unstored` till then) is set in the database
+    write that stores the commit, with `done(written)`, the ask's own row."""
     tree = planned.tree
     back = {new: old for old, new in planned.moves.items()}
-    body = json.dumps({"moved": sorted([old, new] for old, new in planned.moves.items())}, ensure_ascii=False)
+    body = json.dumps({kind: row["id"], "moved": sorted([old, new] for old, new in planned.moves.items())}, ensure_ascii=False)
     files = {p: (None if c is None else (lambda c=c: c)) for p, c in planned.files.items()}
     op = core.WriteOp("batch", fields={"files": files, "over": planned.over, "head": planned.head, "message": message, "details": body})
+    unstored, at = _unstored(kind, row), store.now_iso()
+    rows = [(at, agents.OWNER_ID, acc.id, p, unstored, tree[was], vault.blob_sha(c), was if was != p else None)
+            for p, c in planned.files.items() if c is not None and (was := back.get(p, p)) in tree]
 
     def then(written: core.Written) -> None:
-        at = store.now_iso()
-        rows = []
-        for item in written.also:
-            was = back.get(item.remote_key, item.remote_key)
-            if was in tree and (tree[was], was) != (item.etag, item.remote_key):
-                rows.append((at, agents.OWNER_ID, acc.id, item.remote_key, written.etag, tree[was], item.etag, was if was != item.remote_key else None))
-        conn.executemany("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha, blob_before, blob, path_before)"
-                         " VALUES (?, ?, NULL, ?, ?, 'update', ?, ?, ?, ?)", rows)
+        conn.execute("UPDATE note_log SET commit_sha = ? WHERE vault_id = ? AND commit_sha = ?", (written.etag, acc.id, unstored))
         done(written)
 
     with request.app.state.scheduler.holding(acc.id, place="vault"):
-        return notes.land_locked(request.app.state.integrations, conn, acc, op, get_principal(request), then=then)
+        with db.write(conn):
+            conn.executemany("INSERT INTO note_log (at, agent_id, run_id, vault_id, path, action, commit_sha, blob_before, blob, path_before)"
+                             " VALUES (?, ?, NULL, ?, ?, 'update', ?, ?, ?, ?)", rows)
+        try:
+            return notes.land_locked(request.app.state.integrations, conn, acc, op, get_principal(request), then=then)
+        except BaseException:
+            with suppress(Exception):  # its own error is the one said
+                if notes._repo(request, acc).head() == planned.head:  # nothing written: nor are they (else `_landed` sets theirs)
+                    with db.write(conn):
+                        conn.execute("DELETE FROM note_log WHERE vault_id = ? AND commit_sha = ?", (acc.id, unstored))
+            raise
 
 
 @owner_router.post("/vaults/{vault_id}/organise")
@@ -447,7 +526,7 @@ def post_organise(conn: Conn, request: Request, vault_id: int, body: OrganiseIn)
     `{"moved", "organised", "left"}`: the notes moved, those organised in all (moved, or given properties where they are),
     and those left out, with why."""
     acc = _local(conn, request, vault_id, "write")
-    row = _current(conn, vault_id)
+    row = _row(conn, request, acc)
     if row is None or row["commit_sha"] or row["back_sha"] or (counts := _counts(conn, acc, row))[0] == 0 or counts[1] < counts[0]:
         raise ApiError(409, "not_ready", "There's no proposal ready to organise your notes by")
     with notes.reading():
@@ -459,8 +538,9 @@ def post_organise(conn: Conn, request: Request, vault_id: int, body: OrganiseIn)
 
     def done(written: core.Written) -> None:
         conn.execute("UPDATE note_organise SET commit_sha = ?, organised_at = ? WHERE id = ?", (written.etag, store.now_iso(), row["id"]))
+        unplanned.close(conn, INBOX, _key(row))
     n = len(planned.places)
-    _write(conn, request, acc, planned, f"Organise {n} note{'s' * (n != 1)}", done)
+    _write(conn, request, acc, planned, f"Organise {n} note{'s' * (n != 1)}", "organise", row, done)
     return {"moved": len(planned.moves), "organised": n, "left": planned.left}
 
 
@@ -468,7 +548,7 @@ def post_organise(conn: Conn, request: Request, vault_id: int, body: OrganiseIn)
 def post_back(conn: Conn, request: Request, vault_id: int) -> dict:
     """Put them back: Organise's moves reversed, as one commit; `{"moved", "left"}`. `409` unless your notes are organised."""
     acc = _local(conn, request, vault_id, "write")
-    row = _current(conn, vault_id)
+    row = _row(conn, request, acc)
     if row is None or not row["commit_sha"] or row["back_sha"]:
         raise ApiError(409, "not_organised", "Your notes aren't organised, so there's nothing to put back")
     with notes.reading():
@@ -478,8 +558,8 @@ def post_back(conn: Conn, request: Request, vault_id: int) -> dict:
         conn.execute("UPDATE note_organise SET back_sha = ?, back_at = ? WHERE id = ?", (written.etag, store.now_iso(), row["id"]))
     n = len(planned.moves)
     if n:
-        _write(conn, request, acc, planned, f"Put back {n} note{'s' * (n != 1)}", done)
-    else:
+        _write(conn, request, acc, planned, f"Put back {n} note{'s' * (n != 1)}", "back", row, done)
+    else:  # none left to move back: put back all the same, at the commit it's at, so you can ask again
         with db.write(conn):
-            done(core.Written("", None, None))
+            done(core.Written("", planned.head, None))
     return {"moved": n, "left": planned.left}

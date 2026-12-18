@@ -348,6 +348,7 @@ def test_organise_is_all_or_nothing_when_the_folder_cant_follow(owner, app, conn
     assert git(folder, "status", "--porcelain", "--untracked-files=all") == ""
     assert (folder / "Work" / "Plan.md").read_text() == "The work plan, after [[Ideas/Compost]].\n"
     assert not (folder / "knowledge" / "Concepts").exists()
+    assert conn.execute("SELECT count(*) FROM note_log WHERE vault_id = ? AND path_before IS NOT NULL", (mixed,)).fetchone()[0] == 0  # nor its rows
     assert state(owner, mixed)["state"] == "ready"
     assert organise(owner, mixed)["moved"] > 0
 
@@ -384,3 +385,158 @@ def test_the_tools_are_the_curators_and_listed(owner, app, conn, mixed):
     called = agent.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "organise_inputs", "arguments": {"vault_id": mixed}}})
     assert json.loads(called.json()["result"]["content"][0]["text"])["pending"] == 7
     drive(app, app.state.scheduler.wait_idle())
+
+
+# --- the review's fixes -------------------------------------------------------------------------------------------------
+
+
+def unplanned(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT source, key, title, state FROM unplanned WHERE source = 'organise' ORDER BY id")]
+
+
+@pytest.mark.parametrize("how", ["failure", "crash"])
+def test_a_commit_whose_database_write_never_happened_is_still_organised(owner, app, conn, mixed, settings, monkeypatch, how):
+    """Stopped after the branch moved, before loam stored it (an error, or loam dying): nothing becomes new material, and
+    the next look finds the commit, so it's organised and Put back works."""
+    from loam.integrations import core
+    from loam.integrations import store
+    folder = folder_of(settings, mixed)
+    propose(curator_of(app, owner, conn), mixed, {"Ideas/Compost.md": "Concepts"})
+    head = state(owner, mixed)["head"]
+    if how == "failure":
+        def failed(*args, **kw):
+            raise core.IntegrationError("the disk went away")
+        monkeypatch.setattr(vault.Vault, "_recorded", staticmethod(failed))
+        r = owner.post(f"{UI}/vaults/{mixed}/organise", json={"head": head, "leave": []})
+        assert r.status_code == 502, r.text
+    else:
+        def died(*args, **kw):
+            raise RuntimeError("loam stopped here")
+        monkeypatch.setattr(store, "store_cursor", died)
+        with pytest.raises(RuntimeError):
+            owner.post(f"{UI}/vaults/{mixed}/organise", json={"head": head, "leave": []})
+    monkeypatch.undo()
+    assert git(folder, "rev-parse", "HEAD~1").strip() == head  # the commit landed
+    assert conn.execute("SELECT commit_sha FROM note_organise").fetchone()[0] is None  # and loam didn't store it
+    sync(app, mixed)
+    assert pending(conn) == []  # by the rows written before the commit, not by the look that follows
+    got = state(owner, mixed)
+    assert got["state"] == "organised" and got["organised"]["commit"] == git(folder, "rev-parse", "HEAD").strip()
+    shas = {r[0] for r in conn.execute("SELECT commit_sha FROM note_log WHERE path_before IS NOT NULL")}
+    assert shas == {got["organised"]["commit"]}
+    back = owner.post(f"{UI}/vaults/{mixed}/organise/back")
+    assert back.status_code == 200 and back.json()["moved"] == got["back"]["notes"] > 0, back.text
+    assert pending(conn) == [] and state(owner, mixed)["state"] == "back"
+
+
+def test_a_batch_that_cant_date_its_notes_writes_nothing(owner, app, conn, mixed, settings, monkeypatch):
+    """The notes' dates are read before the branch moves: failing there, nothing is written."""
+    folder = folder_of(settings, mixed)
+    propose(curator_of(app, owner, conn), mixed, {})
+    head = state(owner, mixed)["head"]
+    real = vault.Repo.committed
+
+    def committed(self, paths, since, at="HEAD", oldest=False):
+        if at != "HEAD":
+            raise vault.IntegrationError("git log failed")
+        return real(self, paths, since, at, oldest)
+    monkeypatch.setattr(vault.Repo, "committed", committed)
+    r = owner.post(f"{UI}/vaults/{mixed}/organise", json={"head": head, "leave": []})
+    monkeypatch.undo()
+    assert r.status_code == 502, r.text
+    assert git(folder, "rev-parse", "HEAD").strip() == head and state(owner, mixed)["state"] == "ready"
+    assert conn.execute("SELECT count(*) FROM note_log WHERE path_before IS NOT NULL OR commit_sha LIKE 'organise%'").fetchone()[0] == 0
+    assert organise(owner, mixed)["moved"] > 0
+
+
+def test_put_back_when_every_moved_note_is_gone_ends_it(owner, app, conn, mixed):
+    """Nothing left to move back: put back all the same, so you can ask again."""
+    propose(curator_of(app, owner, conn), mixed, {})
+    organise(owner, mixed)
+    moved = [n["path"] for n in owner.get(f"{UI}/vaults/{mixed}/notes").json()["notes"] if n["path"].startswith("knowledge/Notes/")]
+    assert moved
+    for path in moved:
+        assert owner.delete(f"{UI}/vaults/{mixed}/notes/{path}", params={"etag": read(owner, mixed, path)["etag"]}).status_code in (200, 204)
+    r = owner.post(f"{UI}/vaults/{mixed}/organise/back")
+    assert r.status_code == 200 and r.json()["moved"] == 0 and len(r.json()["left"]) == len(moved), r.text
+    assert state(owner, mixed)["state"] == "back"
+    assert owner.post(f"{UI}/vaults/{mixed}/organise/ask").status_code == 200
+
+
+def test_a_note_made_private_after_the_ask_doesnt_hold_the_proposal_and_you_are_told(owner, app, conn, mixed):
+    """The proposal is ready once every note still offered has a place: one made #private since isn't waited for, nor
+    given to the curator. Ready, your Inbox says so; organising, or asking again, takes it away."""
+    agent = curator_of(app, owner, conn)
+    propose(agent, mixed, {})
+    row = conn.execute("SELECT id FROM note_organise").fetchone()[0]
+    assert unplanned(conn) == [{"source": "organise", "key": f"{mixed}/{row}", "title": "The places for your notes are ready: look at them on the Notes page",
+                                "state": "open"}]
+    assert owner.post(f"{UI}/vaults/{mixed}/organise/ask").status_code == 200  # asked again: the old one goes
+    assert unplanned(conn) == []
+    given = agent.get(f"{API}/vaults/{mixed}/organise/inputs").json()["notes"]
+    places = [{"path": n["path"], "sha": n["sha"], "folder": "Notes", "summary": "x"} for n in given if n["path"] != "Home/Plan.md"]
+    assert agent.post(f"{API}/vaults/{mixed}/organise/places", json={"places": places}).json()["pending"] == 1
+    assert state(owner, mixed)["state"] == "asking" and unplanned(conn) == []
+    assert put(owner, mixed, "Home/Plan.md", "The home plan. #private\n", read(owner, mixed, "Home/Plan.md")["etag"]).status_code == 200
+    assert state(owner, mixed)["state"] == "ready"
+    again = agent.get(f"{API}/vaults/{mixed}/organise/inputs").json()
+    assert (again["pending"], again["notes"]) == (0, [])
+    assert [e["key"] for e in unplanned(conn)] == [f"{mixed}/{row + 1}"]
+    organise(owner, mixed)
+    assert unplanned(conn) == []
+
+
+def test_put_back_leaves_a_note_whose_old_place_is_taken(owner, app, conn, mixed):
+    propose(curator_of(app, owner, conn), mixed, {"Ideas/Compost.md": "Concepts"})
+    organise(owner, mixed)
+    write(owner, mixed, "Ideas/Compost.md", "A new note where the old one was.\n")
+    write(owner, mixed, "Ideas/SHED.md", "Another, of the same name but its case.\n")
+    r = owner.post(f"{UI}/vaults/{mixed}/organise/back")
+    assert r.status_code == 200, r.text
+    left = {x["path"]: x["why"] for x in r.json()["left"]}
+    assert left == {"Ideas/Compost.md": "A note is at Ideas/Compost.md now, so it stays at knowledge/Concepts/Compost.md.",
+                    "Ideas/Shed.md": "A note is at Ideas/SHED.md now, so it stays at knowledge/Notes/Shed.md."}
+    assert r.json()["moved"] > 0
+    assert read(owner, mixed, "Ideas/Compost.md")["body"] == "A new note where the old one was.\n"
+    assert read(owner, mixed, "knowledge/Concepts/Compost.md")["body"].endswith("Scraps become soil.\n")
+    assert read(owner, mixed, "Old/Garden.md")["body"].endswith("Beds by the wall.\n")  # the others went back
+
+
+@pytest.mark.parametrize("bad", ["not there", "not a note", "taken out"])
+def test_a_batch_writes_over_only_notes_that_are_there(owner, app, conn, mixed, settings, monkeypatch, bad):
+    """`over` lets the batch write over a note there, and nothing else: no new path past its checks, no other file, and
+    no deletion."""
+    backdated(app, settings, mixed, {"Attachments/pic.png": "not really a picture"})
+    folder = folder_of(settings, mixed)
+    propose(curator_of(app, owner, conn), mixed, {})
+    head = state(owner, mixed)["head"]
+    real = notes_organise.plan
+
+    def plan(*args, **kw):
+        out = real(*args, **kw)
+        path, content = {"not there": ("New/Outside.md", b"x"), "not a note": ("Attachments/pic.png", b"x"), "taken out": ("Home/Plan.md", None)}[bad]
+        out.files[path] = content
+        out.over.add(path)
+        return out
+    monkeypatch.setattr(notes_organise, "plan", plan)
+    r = owner.post(f"{UI}/vaults/{mixed}/organise", json={"head": head, "leave": []})
+    assert r.status_code == 422 and "to write over" in r.json()["error"]["message"], r.text
+    assert git(folder, "rev-parse", "HEAD").strip() == head
+
+
+def test_with_properties_knows_a_property_by_any_case():
+    assert notes_organise.with_properties("---\nTitle: Mine\nTYPE: idea\n---\nT\n", {"title": "x", "type": "note", "summary": "S"}) == \
+        '---\nTitle: Mine\nTYPE: idea\nsummary: "S"\n---\nT\n'
+    assert notes_organise.with_properties("---\n1: one\n---\nT\n", {"title": "x"}) == '---\n1: one\ntitle: "x"\n---\nT\n'
+
+
+def test_links_in_code_are_never_rewritten():
+    """Code is your words as they are: inline code of any number of backticks, a fence of more than three, one in a
+    quote; a link outside them follows."""
+    text = ("See `[[Ideas/X]]` and ``a [[Ideas/X]] b`` and [[Ideas/X]].\n"
+            "````\n```\n[[Ideas/X]]\n```\n[[Ideas/X]]\n````\n"
+            "> ```\n> [[Ideas/X]]\n> ```\n"
+            "~~~\n[[Ideas/X]]\n~~~\n"
+            "After: [[Ideas/X|it]]\n")
+    out = vault.relink(text, lambda link: "New/X" if link == "Ideas/X" else None)
+    assert out == text.replace("and [[Ideas/X]].", "and [[New/X]].").replace("[[Ideas/X|it]]", "[[New/X|it]]")

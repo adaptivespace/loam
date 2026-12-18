@@ -127,6 +127,17 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Look at the places' }).tap();
     const d = dialog(page);
     await expect(d.getByRole('group', { name: /Concepts/ })).toBeVisible();
+    // an unticked note changed since leaves the places: it no longer counts against the rest
+    await d.getByRole('checkbox', { name: /^Compost/ }).tap();
+    await expect(d.getByRole('button', { name: 'Organise my notes (2)' })).toBeVisible();
+    await d.getByRole('button', { name: 'Not now' }).tap();
+    const compost = await (await page.request.get(`/ui/api/vaults/${base}/notes/Ideas/Compost.md`)).json();
+    const changed = await page.request.put(`/ui/api/vaults/${base}/notes/Ideas/Compost.md`, { headers: await writeHeaders(page), data: { body: `${compost.body}And worms.\n`, etag: compost.etag } });
+    expect(changed.status()).toBe(200);
+    await page.reload();
+    await page.getByRole('button', { name: 'Look at the places' }).tap();
+    await expect(d).toContainText('You changed it after the curator proposed a place for it.');
+    await expect(d.getByRole('button', { name: 'Organise my notes (2)' })).toBeEnabled();
     const box = await d.locator('label.note').first().boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44); // a touch target
     await fits(page);
