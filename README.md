@@ -10,7 +10,7 @@ In the Reader, select a passage and it's highlighted. At the article's end, Add 
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/reader-highlight-dark.png"><img alt="An article in the Reader, a passage just highlighted with the mouse, and a toast saying Highlighted, with Undo" src="docs/readme/reader-highlight.png" width="49%"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/reader-add-dark.png"><img alt="The article's highlights at its end, and Add to knowledge with why it matters: For chapter 3 of the book" src="docs/readme/reader-add.png" width="49%"></picture>
 
-In your notes, select a passage and ask an agent about it. It answers beside the note, and a change it proposes is yours to apply.
+In your notes, select a passage and ask an agent about it: it answers beside the note. Or pick Change…, and your chief of staff changes it in place, with Undo.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/notes-select-dark.png"><img alt="A note on compost, a passage of it selected, and its menu offering Ask an agent" src="docs/readme/notes-select.png" width="49%"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/notes-agent-dark.png"><img alt="The panel beside the note: a request to make the passage more concrete, the agent's answer, and its proposed change with Apply to note" src="docs/readme/notes-agent.png" width="49%"></picture>
 

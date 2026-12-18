@@ -14,7 +14,7 @@ initialize, as Claude Code 2.1.306 does.
 
 The tool list is per agent: tools/list shows only the TOOLS its scopes allow, read fresh by the gate on every request
 (an agent with goals `assigned` sees the reads the gate lets it make, tokens.ASSIGNED_READS), and per run: an `anchored`
-tool (propose_change) only to a run of a chat about a passage it may propose a change to (loam.passage.proposable).
+tool (propose_change) only to a change in place's run, for the passage it may propose a change to (loam.passage.proposable).
 tools/call of any other name answers "Unknown tool", as for a name that doesn't exist, and the route's gate checks the
 scope again. A tool's answer is the route's JSON as text. An error status is a tool error (isError) carrying loam's
 {"error": {"code", "message"}}, so the model can correct itself; the route validates, so this layer doesn't.
@@ -265,9 +265,9 @@ TOOLS: list[Tool] = [
          ("q",)),
     # Episodes: every agent's, in a run; loam posts it to Honcho as the agent's message when the run ends.
     Tool("propose_change", None, "POST", "/chat/proposal",
-         "Only in a chat about a passage of your owner's note, or a whole short note, which your prompt quotes: propose the whole"
-         " new text of exactly that passage (or note), when your owner asks you to change it. Your owner sees it beside the note"
-         " and applies it, or doesn't; you never write the note yourself. Calling it again replaces your proposal. Say in your reply what you changed.",
+         "Only when your owner asked for a change in place to a passage of their note, which your prompt quotes: propose the"
+         " whole new text of exactly that passage, once. It replaces the passage in the note, and your owner can undo it; you"
+         " never write the note yourself. Only your first proposal counts. Say in your reply what you changed.",
          {"text": _s("The passage's whole replacement, Markdown as the note has it; empty takes the passage out")}, ("text",), anchored=True),
     Tool("keep_episode", None, "PUT", "/memory/episode",
          "Keep this run's episode for memory: a short account of what the run did and for whom, which your owner's memory keeps"

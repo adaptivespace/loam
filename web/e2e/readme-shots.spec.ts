@@ -7,7 +7,7 @@ import { createGoal, ends, writeHeaders } from './helpers';
 // - reader-highlight: an article in the Reader, a passage just highlighted with the mouse;
 // - reader-add: its highlights at the article's end, and Add to knowledge with why it matters;
 // - notes-select: a note, a passage of it selected, and its menu's Change… and Ask an agent;
-// - notes-agent: the panel beside the note, a question about the passage and the agent's proposed change.
+// - notes-agent: the panel beside the note, a question about the passage and the agent's answer.
 // Only with README_SHOTS=<folder>. Name the file in full: a bare "readme-shots" also matches every spec under a
 // worktree whose path holds it.
 //   cd web && README_SHOTS=../docs/readme npx playwright test e2e/readme-shots.spec.ts --workers=1
@@ -176,7 +176,6 @@ const NOTES: Record<string, string> = {
   'Garden/Spring beds 2026.md': '# Spring beds 2026\n\nBeans in bed 2, squash where the heap was.\n',
   'Home/Kitchen.md': '# Kitchen\n\nTiles: the green samples. Worktop: oak or terrazzo.\n',
 };
-const NEW = 'Compost is what happens when you give the soil’s smallest animals a place to work: bacteria first, then fungi, then worms. Feed them about 30 parts carbon to 1 part nitrogen, and leave them to it.';
 
 test('notes', async ({ page, playwright, baseURL }) => {
   test.setTimeout(120_000);
@@ -207,19 +206,18 @@ test('notes', async ({ page, playwright, baseURL }) => {
   await expect(page.getByRole('menuitem', { name: /Ask an agent/ })).toBeVisible();
   await shoot(page, 'notes-select');
 
-  // Asked; the agent's answer, with the change it proposes to the passage.
+  // Asked; the agent's answer (the panel only answers: a change is Change…, #87).
   await page.getByRole('menuitem', { name: /Ask an agent/ }).click();
   const panel = page.getByRole('complementary', { name: 'About this passage' });
   const box = panel.getByLabel('Ask about the passage');
-  await box.fill('Make this more concrete: name who does the work, and add the ratio from my note on carbon and nitrogen.');
+  await box.fill('Who does the work in a heap, and what does my note on carbon and nitrogen say about feeding it?');
   await box.press('Enter');
   await expect(page).toHaveURL(/\?chat=/);
   const r = await (await s.starter.post(`/api/v1/agents/${s.id}/runs`, { headers: s.auth })).json();
   const own = { Authorization: `Bearer ${r.run_token}` };
   expect((await s.starter.get(`/api/v1/runs/${r.run_id}/bundle`, { headers: own })).ok()).toBe(true); // the run starts, as a runner's does
-  expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: NEW } })).status()).toBe(200);
-  expect((await s.starter.post(`/api/v1/runs/${r.run_id}/end`, { headers: s.auth, data: { status: 'ok',
-    reply: 'Here it is with the three groups that do the work, in the order they arrive, and the 30:1 ratio from Carbon and nitrogen.' } })).status()).toBe(200);
-  await expect(panel.getByRole('region', { name: 'Proposed change' })).toBeVisible();
+  const reply = 'The soil’s smallest animals do it, in the order they arrive: bacteria first, then fungi, then worms. Carbon and nitrogen says to feed them about 30 parts carbon to 1 part nitrogen by weight.';
+  expect((await s.starter.post(`/api/v1/runs/${r.run_id}/end`, { headers: s.auth, data: { status: 'ok', reply } })).status()).toBe(200);
+  await expect(panel.locator('.reply').getByText('bacteria first, then fungi')).toBeVisible();
   await shoot(page, 'notes-agent');
 });

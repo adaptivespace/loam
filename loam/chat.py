@@ -73,7 +73,7 @@ may read the item now; one deleted since is named to an agent that reads its kin
 A chat anchored to a passage (ADR 0046): asked from a selection in a note, a conversation carries its anchor (the
 note, the passage, its range and the note's version: `Anchor`, a `chat_anchor` row), judged when it's created as an
 added note is (`_readable`: `409 note_not_readable`, a private vault's restricting it). The panel beside the note is that
-chat, and loam.passage has the rest: the passage in each run's prompt, the run's proposed change and applying it.
+chat, which only answers, and loam.passage has the rest: the passage in each run's prompt.
 Asked with nothing selected, the anchor is the whole note, with no range, and the note goes with your first
 message as a copy, exactly as one you added with @ (`_anchored`); each later message of yours reads it again and, when
 it has changed, moves the anchor to that version with a fresh copy (`_rewhole`).
@@ -149,7 +149,7 @@ ITEMS_MAX = 10  # tasks, contacts, Reader documents and highlights you add to on
 class Anchor(NamedTuple):
     """The passage a chat is about: a note's text in [range_from, range_to), UTF-16 code units of its whole file,
     at the version `etag`, read as you may read it when you asked. The whole note: no range, and `passage` the
-    note's text when it's within PASSAGE_MAX (a change to all of it may be proposed), else None."""
+    note's text when it's within PASSAGE_MAX (quoted in each run's prompt), else None."""
     vault_id: int
     path: str
     title: str
@@ -1278,7 +1278,7 @@ def _anchored(conn: sqlite3.Connection, request: Request, ref: AnchorIn) -> tupl
 
 def _whole_note(vault_id: int, n: dict) -> tuple[Anchor, NoteCopy]:
     """The whole note `n` (notes.read_note's) as a chat's anchor, and its copy to go with your message."""
-    text = n["body"] if len(n["body"]) <= PASSAGE_MAX else None  # staff-engineer: within it the note is its own passage; past it, asked about only
+    text = n["body"] if len(n["body"]) <= PASSAGE_MAX else None  # staff-engineer: within it the note is quoted in the prompt too; past it, its copy alone
     return Anchor(vault_id, n["path"], n["title"], None, None, text, n["etag"]), NoteCopy(vault_id, n["path"], n["title"], n["etag"], n["body"].encode())
 
 

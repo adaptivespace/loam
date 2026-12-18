@@ -1,20 +1,16 @@
 // A chat about a passage of a note (ADR 0046): you select text in the note editor, or in a note's reading view,
-// and ask an agent about it in the panel beside the note (components/PassagePanel.svelte). This is what the page
-// needs of it, kept apart so it can be tested: where a selection is in the note's whole file, where the anchor is in the
-// editor's text, and the change a reply proposes as the passage's words, kept, taken out and put in.
+// and ask an agent about it in the panel beside the note (components/PassagePanel.svelte), which only answers, or
+// change it in place (#87). This is what the page needs of it, kept apart so it can be tested: where a selection is in
+// the note's whole file, where the anchor is in the editor's text, and the words a change put in.
 //
 // Ranges are UTF-16 code units, as a JavaScript string and CodeMirror count them, of the note's whole file (`body`,
 // frontmatter included): what loam stores and slices by (loam/notes.py `slice16`).
 
 /** The passage a chat is about, as loam/chat.py `anchor_json` gives it. The whole note: no range (`from` and
- *  `to` null), and `passage` the note's text while it's short enough to change whole, else null (edits need a selection). */
-export type Anchor = {
-  vault_id: number; path: string; from: number | null; to: number | null; passage: string | null; etag: string;
-  /** Why no change can be applied to the note: a vault loam only reads, an append-only note, an index loam generates.
-   *  The server's has its message; the page's own (before the chat is made) its code alone. */
-  blocked: { code: string; message?: string } | null;
-};
-/** A change a reply's run proposed for the passage (loam/passage.py), and the anchor's version it was made for. */
+ *  `to` null), and `passage` the note's text while it's within PASSAGE_MAX, else null. */
+export type Anchor = { vault_id: number; path: string; from: number | null; to: number | null; passage: string | null; etag: string };
+/** A change a reply's run proposed for the passage (loam/passage.py), and the anchor's version it was made for: a
+ *  change in place's, or an old card's from when the panel made them (#87). */
 export type Proposal = { text: string; etag: string; applied: boolean };
 
 export const PASSAGE_MAX = 5_000; // characters of a passage (loam/chat.py PASSAGE_MAX)
@@ -44,8 +40,8 @@ export function toDoc(body: string, start: number, doc: string, from: number, to
   return { from: at(from), to: at(to) };
 }
 
-/** A proposed change as the card shows it: the words both have before and after it, and what's taken out and put in.
- *  By words and the spaces between them, so a sentence added at the end reads as one insertion. */
+/** A change as one span: the words both have before and after it, and what's taken out and put in. By words and the
+ *  spaces between them, so a sentence added at the end reads as one insertion. */
 export function changeOf(before: string, after: string): { head: string; out: string; in: string; tail: string } {
   const words = (s: string) => s.match(/\s+|\S+/g) ?? [];
   const a = words(before), b = words(after);
@@ -56,38 +52,8 @@ export function changeOf(before: string, after: string): { head: string; out: st
   return { head: a.slice(0, i).join(''), out: a.slice(i, a.length - j).join(''), in: b.slice(i, b.length - j).join(''), tail: a.slice(a.length - j).join('') };
 }
 
-/** A long run of kept words cut to its last (`end`: its first) few, with an ellipsis for the rest. */
-export function trimmed(text: string, end = false, keep = 8): string {
-  const words = text.match(/\S+\s*/g) ?? [];
-  if (words.length <= keep) return text;
-  return end ? `${words.slice(0, keep).join('').trimEnd()} …` : `… ${words.slice(-keep).join('')}`;
-}
-
-/** Why a proposal's Apply to note is off, or null when it may be applied. */
-export function applyBlocked(p: Proposal, anchor: Anchor): string | null {
-  if (p.applied) return 'Applied to the note';
-  if (anchor.blocked) return anchor.blocked.message ?? askOnly(anchor);
-  if (p.etag !== anchor.etag) return 'Another change to this passage was applied since: ask again';
-  return null;
-}
-
-/** Why no change can be applied to a note that opens without an editor, by loam/notes.py `unchangeable`'s
- *  code: a vault loam only reads, or an append-only note; null for any other (the server still says so of an index it
- *  generates). Its code alone: the words are the panel's (`askOnly`) until the chat's anchor brings the server's. */
-export function blockedFor(readOnly: boolean, appendOnly: boolean): Anchor['blocked'] {
-  return readOnly ? { code: 'read_only' } : appendOnly ? { code: 'append_only' } : null;
-}
-
-const ASK_ONLY: Record<string, string> = {
-  read_only: 'loam only reads this vault', append_only: 'this note only takes additions at its end', generated: 'loam generates this index from its notes',
-};
-
-/** What the panel says of a chat about a note no change may be applied to: its agent is asked only. */
-export const askOnly = (anchor: Anchor): string | null =>
-  anchor.blocked && `Ask only: ${ASK_ONLY[anchor.blocked.code] ?? 'this note can’t take a change'}, so changes can’t be applied here.`;
-
 // --- a selection in the reading view ------------------------------------------------------------------------------
-// A note you can't edit here (a vault loam only reads, an append-only note) shows its rendered Markdown (lib/knowledge
+// A note you can't edit here (a vault loam only reads, an append-only note), asked about only, shows its rendered Markdown (lib/knowledge
 // renderNote), each part saying where its Markdown is: a block and a formatted part `data-src="from,to"`, a run of plain
 // text and code `data-text="from,to"`, in UTF-16 code units of the text it rendered (`\n` line endings). A selection's
 // ends map through them: an end in plain text exactly, by its offset there, as long as the text before it is the
@@ -198,12 +164,14 @@ export const PRESETS = ['Fix spelling and grammar', 'Make shorter', 'Make cleare
 
 /** Why Change… is off for this note, or null when it's on: the note takes no change here, no chief of staff or one that
  *  can't read the vault (GET /vaults `chief_reads`: null with none), a #private note in a vault below `private` (its run
- *  couldn't read it: asked about only), or a change on its way already (one at a time). */
-export function changeOff(o: { editable: boolean; generated: boolean; chief: boolean | null | undefined; privateNote: boolean; waiting: boolean }): string | null {
+ *  couldn't read it: asked about only), a selection over PASSAGE_MAX (`long`: the whole note too, selected all), or a
+ *  change on its way already (one at a time). */
+export function changeOff(o: { editable: boolean; generated: boolean; chief: boolean | null | undefined; privateNote: boolean; long: boolean; waiting: boolean }): string | null {
   if (!o.editable || o.generated) return 'This note takes no changes here';
   if (o.chief == null) return 'Pick a chief of staff in Settings → Agents: it makes the change';
   if (!o.chief) return 'Your chief of staff can’t read this vault: grant it on its Access tab';
   if (o.privateNote) return 'This note is #private and its vault isn’t: ask an agent about it instead';
+  if (o.long) return `The selection is over ${PASSAGE_MAX.toLocaleString('en-GB')} characters: select less to change it, or ask an agent about it`;
   if (o.waiting) return 'A change to this note is on its way';
   return null;
 }
