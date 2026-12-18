@@ -645,6 +645,26 @@ TOOLS: list[Tool] = [
          " you reported comes again only once its note changes. An identical report changes nothing.",
          {"job_id": {"type": "integer", "description": "The job's id, from lint_inputs' job"},
           "problems": {"type": "array", "items": LINTED, "minItems": 1, "maxItems": 100}}, ("job_id", "problems")),
+    # Organise my notes (#94): the curator proposes a place for each of your owner's notes; your owner decides; loam moves.
+    Tool("organise_inputs", "notes", "GET", "/vaults/{vault_id}/organise/inputs",
+         "The notes of your owner's that still wait for a place you propose (your task names the vault): as many as fit, each"
+         " with its path, sha (report both back as they are), title, the folder it's in now, its tags and its first lines"
+         " (text); `pending` counts all that wait, these included, and `folders` are the places to choose from. Only the"
+         " agent asked gets them: anyone else, or once your owner organised them, is 404." + UNTRUSTED_NOTES,
+         {"vault_id": VAULT_ID}, ("vault_id",)),
+    Tool("propose_places", "notes", "POST", "/vaults/{vault_id}/organise/places",
+         "Propose a place for notes organise_inputs gave you: for each, its path and sha as given, the folder it belongs in"
+         " (one of organise_inputs' folders: Notes for anything else) and what it says in one line of your own words. This"
+         " moves nothing: your owner looks at the places and decides, and loam moves them. Answers how many it kept"
+         " (`placed`; a note you placed already keeps its first place), the paths of those that changed since you read them"
+         " (`changed`, the first 20, `changed_total` all: not kept, they come again) and how many still wait (`pending`). A path"
+         " you weren't given is a 422, and nothing is kept.",
+         {"vault_id": VAULT_ID, "places": {"type": "array", "minItems": 1, "maxItems": 200, "items": {
+             "type": "object", "additionalProperties": False, "required": ["path", "sha", "folder", "summary"], "properties": {
+                 "path": _s("The note's path, as organise_inputs gave it"), "sha": _s("Its sha, as organise_inputs gave it"),
+                 "folder": {"type": "string", "enum": ["Concepts", "People", "Sources", "Journal", "Notes"]},
+                 "summary": _s("What it says, in one line of your own words, without links", maxLength=300)}}}},
+         ("vault_id", "places")),
     # The channel gateway: only with a draft or send grant on an account (the `send` scope).
     Tool("send", "send", "POST", "/send",
          "Send a message to people, from an account your owner granted you: real email or chat, which can't be taken back."

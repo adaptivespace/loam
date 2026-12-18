@@ -275,6 +275,7 @@ READS: dict[tuple[str, str], Read] = {
     ("GET", "/vaults/{vault_id}/changes/{sha}/diff"): "vault", ("POST", "/vaults/{vault_id}/lint"): "vault",
     ("GET", "/vaults/{vault_id}/lint/inputs"): "vault", ("POST", "/lint/{job_id}"): "vault",
     ("GET", "/ingest/inputs"): "vault", ("POST", "/ingest/{job_id}"): "vault",
+    ("GET", "/vaults/{vault_id}/organise/inputs"): "vault", ("POST", "/vaults/{vault_id}/organise/places"): "vault",
     # GitHub: the list is names and levels; a read asks GitHub first; an action's answer is a status
     ("GET", "/github/repos"): "nothing", ("GET", "/github/repos/{repo_id}/issues/{number}"): "repository",
     ("GET", "/github/repos/{repo_id}/issues/{number}/comments"): "repository", ("GET", "/github/repos/{repo_id}/pulls/{number}"): "repository",

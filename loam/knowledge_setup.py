@@ -34,8 +34,9 @@ article you add to be filed, and one call that sets up what isn't. Yours alone: 
   source of the job, filed in it; its folder, lint and the curator's task for it; the index loam generates; AGENTS.md.
   The setup checks agents and their provider before the write (`_intelligent`), makes your assistant in the same write
   (agent_setup.assistant), a new curator on what the assistant runs on, the base's settings (`_configure`), and puts
-  every note there now in the job's ledger as dealt with (ingest.dealt_before). AGENTS.md is written after it, only
-  when there's none (`_agents_md`): the status says it's missing until then, and pressing again finishes it.
+  every note there now in the job's ledger as dealt with (ingest.dealt_before), and asks the curator where those notes
+  go in the wiki (loam.notes_organise.ask, #94: nothing moves until you organise them). AGENTS.md is written after it,
+  only when there's none (`_agents_md`): the status says it's missing until then, and pressing again finishes it.
 """
 
 import io
@@ -50,7 +51,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from loam import agent_setup, agents, goals, inbox, ingest, levels, notes, reading, recurrence, skills, vault_lint
+from loam import agent_setup, agents, goals, inbox, ingest, levels, notes, notes_organise, reading, recurrence, skills, vault_lint
 from loam.errors import Invalid, NotFound
 from loam.http import ApiError, get_db, get_today
 from loam.integrations import core, store, vault
@@ -551,8 +552,9 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         elif (job["agent_id"], job["reader_vault_id"], json.loads(job["sources_json"])) != (curator["id"], vault_id, sources):
             job = ingest._save(conn, ingest.JobIn(name=job["name"], agent_id=curator["id"], sources=sources, cap=job["cap"], since=job["since"],
                                                   reader_vault_id=vault_id), job["id"])
-        if fresh:
+        if fresh:  # and the curator is asked where they go in the wiki (#94): nothing moves until you say so
             ingest.dealt_before(conn, job["id"], curator["id"], body.base_id)
+            notes_organise.ask(conn, body.base_id, now)
         today = now.date()
         reads = max(levels.own(conn)["reading"], *(agents.vault_level_of(v) for v in tended), key=levels.rank)
         if _tasked(conn, curator["id"], FILING_TITLE, line := FILING_NOTES.format(job=job["name"]), reads, today) is False:

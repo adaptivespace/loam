@@ -239,24 +239,26 @@ def _target(conn: sqlite3.Connection, acc: notes.Access, source: dict, scope: li
     return found[0] if len(found) == 1 else source["target_vault_id"]
 
 
-def _added(conn: sqlite3.Connection, vault_id: int) -> dict[tuple[str, str], set[str]]:
-    """(path, blob) → the blobs agents' changes made it from (note_log), in a base kept in loam: changes that only add to
-    your note (loam.notes.agents_change), or to an agent's, which is never a source; and the links loam rewrote in it when
-    a note it links to moved (loam.notes `_relinked`, #93)."""
-    out: dict[tuple[str, str], set[str]] = {}
-    for path, blob, before in conn.execute("SELECT path, blob, blob_before FROM note_log WHERE vault_id = ? AND blob_before IS NOT NULL", (vault_id,)):
-        out.setdefault((path, blob), set()).add(before)
+def _added(conn: sqlite3.Connection, vault_id: int) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """(path, blob) → the (path, blob) agents' changes made it from (note_log), in a base kept in loam: changes that only
+    add to your note (loam.notes.agents_change), or to an agent's, which is never a source; the links loam rewrote in it
+    when a note it links to moved (loam.notes `_relinked`, #93); and a note loam moved, from its old path (`path_before`:
+    Organise my notes and Put them back, loam.notes_organise, #94)."""
+    out: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for path, blob, before, was in conn.execute("SELECT path, blob, blob_before, coalesce(path_before, path) FROM note_log"
+                                                " WHERE vault_id = ? AND blob_before IS NOT NULL", (vault_id,)):
+        out.setdefault((path, blob), set()).add((was, before))
     return out
 
 
-def _dealt(settled: Callable[[str], bool], path: str, sha: str, added: dict[tuple[str, str], set[str]]) -> bool:
-    """Whether a ledger has dealt with this version of a note: `settled` says so of it, or of one agents' additions made
-    it from, whichever came first (the curator's link to a note it filed, or to a source before it reports it). The
-    ingest's ledger, and the vault lint's for your notes (loam.vault_lint)."""
-    todo, seen = [sha], {sha}
+def _dealt(settled: Callable[[str, str], bool], path: str, sha: str, added: dict[tuple[str, str], set[tuple[str, str]]]) -> bool:
+    """Whether a ledger has dealt with this version of a note: `settled` says so of it (its path and blob), or of one
+    agents' additions or loam's moves made it from, whichever came first (the curator's link to a note it filed, or to a
+    source before it reports it). The ingest's ledger, and the vault lint's for your notes (loam.vault_lint)."""
+    todo, seen = [(path, sha)], {(path, sha)}
     while todo:
-        sha = todo.pop()
-        if settled(sha):
+        path, sha = todo.pop()
+        if settled(path, sha):
             return True
         for before in added.get((path, sha), set()) - seen:
             seen.add(before)
@@ -320,13 +322,13 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
             dormant = unread(conn, agent, vault_id, acc.vault["name"], acc.vault["name"], agents.vault_level_of(acc.vault))
         added = _added(conn, vault_id) if acc.config.local else {}
         filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (vault_id,))) if acc.config.local else frozenset()
-        loose: dict[tuple[str, str], set[str]] = {}  # `added` whatever the path: a note from before is known by its blob, moved too
+        loose: dict[tuple[str, str], set[tuple[str, str]]] = {}  # `added` whatever the path: a note from before is known by its blob, moved too
         for (_, blob), befores in added.items():
-            loose.setdefault(("", blob), set()).update(befores)
+            loose.setdefault(("", blob), set()).update(("", b) for _, b in befores)
         for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and _material(acc, path, entry, filed) and not _dealt(lambda sha: (vault_id, path, sha) in done, path, entry["etag"], added) \
-                    and not _dealt(lambda sha: (vault_id, sha) in before, "", entry["etag"], loose) \
+            if source and _material(acc, path, entry, filed) and not _dealt(lambda p, sha: (vault_id, p, sha) in done, path, entry["etag"], added) \
+                    and not _dealt(lambda _, sha: (vault_id, sha) in before, "", entry["etag"], loose) \
                     and (entry["updated"] or "")[:10] >= (job["since"] or ""):
                 if dormant is None:
                     found[(vault_id, path)] = (acc, source, entry)
