@@ -229,11 +229,12 @@ for (const phone of [false, true]) test(`notes switched off say so on the Notes 
   const [{ id }] = (await (await page.request.get('/ui/api/vaults')).json()).vaults;
   expect((await page.request.patch(`/ui/api/integrations/${id}`, { headers: await writeHeaders(page), data: { enabled: false } })).status()).toBe(200);
 
+  await page.goto('/#/settings/sources'); // switched off there, then back to Notes, which reads its vaults again
   await page.goto('/#/knowledge');
-  await page.reload(); // switched off elsewhere (Settings → Sources): the page reads it again
   const list = page.getByRole('complementary', { name: 'Notes' });
   const off = list.getByRole('status').filter({ hasText: 'Your notes in loam are switched off.' });
   await expect(off).toBeVisible();
+  await expect(list.getByRole('link', { name: /Untitled/ })).toBeVisible(); // yours still listed while off
   await expect(list.getByRole('button', { name: 'Make it intelligent' })).toHaveCount(0); // it would only say they're off
   await fits(page);
   await audit(page);
