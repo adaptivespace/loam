@@ -229,8 +229,9 @@ def _target(conn: sqlite3.Connection, acc: notes.Access, source: dict, scope: li
     whose tag is in the source's scope, and the job's when none or several are (a meeting tagged both, or not at all).
 
     The job's target for Meetings should be the private personal vault (Personal), so a meeting no tag routes never lands in
-    the work account's repository."""
-    if json.loads(acc.vault["default_tags_json"] or "[]"):
+    the work account's repository. A base kept in loam has no tag, and its notes are always filed where the job says (#93):
+    a note's tags never send it to another vault."""
+    if acc.config.local or json.loads(acc.vault["default_tags_json"] or "[]"):
         return source["target_vault_id"]
     wanted = {tags.key(t) for t in scope}
     found = [r["id"] for r in conn.execute("SELECT id, default_tags_json FROM integration WHERE kind = 'vault' AND enabled ORDER BY id")
@@ -240,7 +241,8 @@ def _target(conn: sqlite3.Connection, acc: notes.Access, source: dict, scope: li
 
 def _added(conn: sqlite3.Connection, vault_id: int) -> dict[tuple[str, str], set[str]]:
     """(path, blob) → the blobs agents' changes made it from (note_log), in a base kept in loam: changes that only add to
-    your note (loam.notes.agents_change), or to an agent's, which is never a source."""
+    your note (loam.notes.agents_change), or to an agent's, which is never a source; and the links loam rewrote in it when
+    a note it links to moved (loam.notes `_relinked`, #93)."""
     out: dict[tuple[str, str], set[str]] = {}
     for path, blob, before in conn.execute("SELECT path, blob, blob_before FROM note_log WHERE vault_id = ? AND blob_before IS NOT NULL", (vault_id,)):
         out.setdefault((path, blob), set()).add(before)
@@ -262,13 +264,45 @@ def _dealt(settled: Callable[[str], bool], path: str, sha: str, added: dict[tupl
     return False
 
 
+def _material(acc: notes.Access, path: str, entry: dict, filed: frozenset[str]) -> bool:
+    """Whether a note can be new material: in a base kept in loam only your writing, never agents' instructions
+    (AGENTS.md), one of its index notes (they list the others), a note an agent wrote (`written_by: agent`) or a meeting
+    loam filed from Granola there (`filed`: meeting_file), so the curator never files its own output or loam's (#93)."""
+    if not acc.config.local:  # a git vault keeps its rules (#92)
+        return True
+    return not (vault.nfc(PurePosixPath(path).name).casefold() in vault.INSTRUCTIONS or vault.nfc(path).casefold() in {
+        vault.nfc(p).casefold() for p in acc.config.index_paths} or notes.by_agent(entry["_frontmatter"]) or path in filed)
+
+
+# The ledger's run for the notes a base had when it was made intelligent (#93): no run has it (ids start at 1; the e2e
+# server's stand-in for a run's report is 0), and nothing that lists a run's reports shows its rows (LEDGER, `_explained`,
+# a run's cap); `pending` alone reads them.
+BEFORE = -1
+BEFORE_REASON = "There before the curator started on these notes: left where it is"
+
+
+def dealt_before(conn: sqlite3.Connection, job_id: int, agent_id: int, vault_id: int) -> int:
+    """Every note in the vault now, by its version now (its blob), in the job's ledger as dealt with (`BEFORE`), inside the
+    caller's write: so the job files only what's written or changed after. `pending` takes these rows by blob, whatever
+    the path, so a note moved or renamed later stays dealt with (a move is a new path, and a new date, so neither the
+    ledger's path nor `since` could say it). How many."""
+    acc = notes.access_for(conn, agents.OWNER_ID, vault_id)
+    at = goals.now_iso()
+    rows = [(job_id, BEFORE, agent_id, vault_id, path, entry["etag"], "skipped", BEFORE_REASON, at) for path, entry in notes.index(conn, acc).items()]
+    conn.executemany("INSERT INTO ingest (job_id, run_id, agent_id, vault_id, path, sha, outcome, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                     " ON CONFLICT DO NOTHING", rows)
+    return len(rows)
+
+
 def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> tuple[list[tuple[notes.Access, dict, dict]], dict["Held", int]]:
     """Every source of the job not in its ledger, as its agent may read them, oldest change first (then vault and path):
     (access, job source, entry); and, never among them, those in a source vault above the agent's clearance, counted
     (`Held`, `CLEARANCE`). Raises no run: a source raises it once it's served (`inputs`), so a held one never does. A
-    vault the agent has no grant on is `404`, as before. In a base kept in loam only your writing is new material: an
-    agent's note (`written_by: agent`) is never a source, and agents' additions to one dealt with leave it so (`_dealt`)."""
-    done = {(r["vault_id"], r["path"], r["sha"]) for r in conn.execute("SELECT vault_id, path, sha FROM ingest WHERE job_id = ?", (job["id"],))}
+    vault the agent has no grant on is `404`, as before. Only what `_material` says is a source; agents' additions to one
+    dealt with leave it so (`_dealt`)."""
+    rows = conn.execute("SELECT vault_id, path, sha, run_id FROM ingest WHERE job_id = ?", (job["id"],)).fetchall()
+    done = {(r["vault_id"], r["path"], r["sha"]) for r in rows}
+    before = {(r["vault_id"], r["sha"]) for r in rows if r["run_id"] == BEFORE}  # a note from before, by its blob: moved or renamed too
     found: dict[tuple[int, str], tuple] = {}
     above: dict[Held, int] = {}
     by_vault = _by_vault(job)
@@ -285,9 +319,14 @@ def pending(conn: sqlite3.Connection, agent: sqlite3.Row, job: sqlite3.Row) -> t
                           sees_private=False)  # below the vault's level, so below `private`: never a #private note
             dormant = unread(conn, agent, vault_id, acc.vault["name"], acc.vault["name"], agents.vault_level_of(acc.vault))
         added = _added(conn, vault_id) if acc.config.local else {}
+        filed = frozenset(r[0] for r in conn.execute("SELECT path FROM meeting_file WHERE vault_id = ?", (vault_id,))) if acc.config.local else frozenset()
+        loose: dict[tuple[str, str], set[str]] = {}  # `added` whatever the path: a note from before is known by its blob, moved too
+        for (_, blob), befores in added.items():
+            loose.setdefault(("", blob), set()).update(befores)
         for path, entry in notes.index(conn, acc).items():  # what the caller may see: never a hidden path
             source = _source_of(by_vault, vault_id, path)
-            if source and not (acc.config.local and notes.by_agent(entry["_frontmatter"])) and not _dealt(lambda sha: (vault_id, path, sha) in done, path, entry["etag"], added) \
+            if source and _material(acc, path, entry, filed) and not _dealt(lambda sha: (vault_id, path, sha) in done, path, entry["etag"], added) \
+                    and not _dealt(lambda sha: (vault_id, sha) in before, "", entry["etag"], loose) \
                     and (entry["updated"] or "")[:10] >= (job["since"] or ""):
                 if dormant is None:
                     found[(vault_id, path)] = (acc, source, entry)
@@ -900,7 +939,7 @@ def finish(conn: sqlite3.Connection, request: Request, job: sqlite3.Row, body: F
 DAY = timedelta(hours=24)  # the changelog's page: "Last 24 hours", and each Show older the day of activity before
 OLDER_LOOK = 50  # commits before a page looked through for the next one with something to show
 EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=UTC), datetime(3000, 1, 1, tzinfo=UTC)  # what `before` may be: no vault is older than git
-LEDGER = "SELECT i.*, j.name FROM ingest i JOIN ingest_job j ON j.id = i.job_id"
+LEDGER = f"SELECT i.*, j.name FROM ingest i JOIN ingest_job j ON j.id = i.job_id WHERE i.run_id != {BEFORE}"  # what runs reported
 
 Vaults = Callable[[int], tuple[notes.Access, dict[str, dict]] | None]
 
@@ -952,7 +991,7 @@ def filing_json(conn: sqlite3.Connection, row: sqlite3.Row, vaults: Vaults, name
 def receipt(conn: sqlite3.Connection, request: Request, document_id: str) -> list[dict]:
     """Every report a run made on the document, latest first: the receipt shows the latest, the earlier ones under it."""
     vaults, names = _vaults(conn, request), agents.names(conn)
-    return [filing_json(conn, r, vaults, names) for r in conn.execute(f"{LEDGER} WHERE i.document_id = ? ORDER BY i.id DESC", (document_id,))]
+    return [filing_json(conn, r, vaults, names) for r in conn.execute(f"{LEDGER} AND i.document_id = ? ORDER BY i.id DESC", (document_id,))]
 
 
 def sources(conn: sqlite3.Connection, request: Request, vault_id: int, path: str) -> list[dict]:
@@ -1052,9 +1091,9 @@ def changelog(conn: sqlite3.Connection, request: Request, scope: list[int], befo
     until, after = math.floor(before.timestamp()), math.floor(start.timestamp())  # git keeps a commit's time in whole seconds
     wanted, vaults, names = set(scope), _vaults(conn, request), agents.names(conn)
     entries = [{"kind": "source"} | filing_json(conn, r, vaults, names, wanted)
-               for r in conn.execute(f"{LEDGER} WHERE i.at > ? AND i.at <= ? ORDER BY i.id DESC", (lo, hi)) if _touches(r, wanted)]
+               for r in conn.execute(f"{LEDGER} AND i.at > ? AND i.at <= ? ORDER BY i.id DESC", (lo, hi)) if _touches(r, wanted)]
     entries += vault_lint.passes(conn, vaults, names, wanted, lo, hi)
-    older = [next((r["at"] for r in conn.execute(f"{LEDGER} WHERE i.at <= ? ORDER BY i.at DESC", (lo,)) if _touches(r, wanted)), None),
+    older = [next((r["at"] for r in conn.execute(f"{LEDGER} AND i.at <= ? ORDER BY i.at DESC", (lo,)) if _touches(r, wanted)), None),
              vault_lint.newest(conn, vaults, wanted, lo)]
     for vault_id in scope:
         found = vaults(vault_id)

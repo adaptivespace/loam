@@ -10,21 +10,31 @@
   // 2. What they run on: Settings → Agents → Providers' own cards (Providers.svelte, ADR 0071), as Setup's Agents step
   //    shows them; done once one works with a runtime the runner has (lib/providers `works`), and its flow's dialog is
   //    closed, so its last screen is seen.
-  // 3. Your assistant (POST /agent-setup/assistant): with no chief of staff, loam makes one, Assistant, saying what it
-  //    may do, and what it runs on, its model and its spending cap (GET /agent-setup/assistant); with one, it offers to let it read your notes, saying what changes. Done once it reads them (GET /vaults
-  //    `chief_reads`). Then ⌘J on a selection asks it.
+  // 3. Your knowledge base (#93, POST /reading/knowledge/setup with `base_id`, loam.knowledge_setup): one summary and one
+  //    button that sets up everything, all or nothing: your assistant when you have no chief of staff (Assistant, saying
+  //    what it may do, what it runs on, its model and its spending cap: GET /agent-setup/assistant), or your chief of staff
+  //    let read your notes, said; the curator, or the one that files your reading now, named; the wiki's folder and the
+  //    index loam keeps; AGENTS.md; filing each evening and a check each week. The times, the curator's clearance and its
+  //    instructions are under Change; only a raised clearance asks for the 6-digit code. Where your articles go elsewhere
+  //    already, that's said and kept unless you tick the move. Done once GET /reading/knowledge/setup says it's complete.
+  //    "Only the assistant" stays the quieter choice (POST /agent-setup/assistant, #91): then ⌘J on a selection asks it.
   import { onMount, tick } from 'svelte';
   import { api, HttpError } from '../lib/api';
-  import type { Agent } from '../lib/agents';
+  import { LEVEL_MEANS, LEVEL_NAMES, NEW_AGENT, SOURCE_LEVELS, type Agent, type SourceLevel } from '../lib/agents';
+  import { FreshCode } from '../lib/freshcode.svelte';
   import { bind } from '../lib/keys';
-import type { Vault } from '../lib/knowledge';
+  import type { Vault } from '../lib/knowledge';
+  import { DAY_WORDS, intelligentBody, stoppers, type Intelligent } from '../lib/knowledgesetup';
   import { agentsCommand, runsOn, works, type Plan, type Providers as Cards } from '../lib/providers';
+  import { DAYS } from '../lib/recur';
+  import type { Day } from '../lib/store.svelte';
   import { toast } from '../lib/toasts.svelte';
+  import CodeField from './CodeField.svelte';
   import Icon from './Icon.svelte';
   import Providers from './Providers.svelte';
 
-  /** vault: the notes your assistant reads (the base kept in loam). onclose: closed. ondone: your assistant reads them
-   *  now, for the page to offer Ask an agent and Change…. */
+  /** vault: the notes made intelligent (the base kept in loam). onclose: closed. ondone: your assistant reads them, or
+   *  the base is set up, for the page to read them again. */
   let { vault, onclose, ondone }: { vault: Vault; onclose: () => void; ondone: () => void } = $props();
 
   const uid = $props.id();
@@ -37,16 +47,32 @@ import type { Vault } from '../lib/knowledge';
   let reads = $state(false);
   let error = $state('');
   let busy = $state(false);
-  let made = $state<string | null>(null); // what Make my assistant made or changed, said once it's done
-  // What a new assistant would run on (GET /agent-setup/assistant), said before you press; null: not known (yet)
+  let made = $state<string | null>(null); // what the last press made or changed, said once it's done
+  // What a new agent would run on (GET /agent-setup/assistant), said before you press; null: not known (yet)
   let plan = $state<Plan | null>(null);
+  let st = $state<Intelligent | null>(null); // the knowledge setup, for this base
+  let curators = $state<Agent[]>([]);
+  let only = $state(false); // Only the assistant was pressed: the list ends there
+  let zone = $state('');
+  let soul = $state('');
+  let when = $state({ filing: '21:00', lintDay: 'sun' as Day, lint: '20:00' });
+  let chosen = $state<SourceLevel | null>(null); // the curator's clearance, as raised under Change
+  let move = $state(false);
+  let problem = $state<string[]>([]);
+  const gate = new FreshCode();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
-  const STEPS = ['Agents on this computer', 'What your agents run on', 'Your assistant'] as const;
-  const done = $derived([here === true, connected === true, chief !== undefined && chief !== null && reads]);
-  const loaded = $derived(here !== null && (!here || connected !== null) && (!here || !connected || chief !== undefined));
-  const current = $derived(loaded ? done.indexOf(false) : -1); // -1: loading, or every step done
+  const STEPS = ['Agents on this computer', 'What your agents run on', 'Your knowledge base'] as const;
+  const done = $derived([here === true, connected === true, st?.complete === true]);
+  const loaded = $derived(here !== null && (!here || connected !== null) && (!here || !connected || (chief !== undefined && st !== null)));
+  const current = $derived(loaded && !only ? done.indexOf(false) : -1); // -1: loading, or every step done (or only the assistant)
+  const curator = $derived(st?.agent ? curators.find((a) => a.id === st!.agent!.id) ?? null : null); // the one filing your reading now
+  const start = $derived<SourceLevel>(curator?.clearance ?? NEW_AGENT);
+  const clearance = $derived(chosen && SOURCE_LEVELS.indexOf(chosen) >= SOURCE_LEVELS.indexOf(start) ? chosen : start);
+  const stuck = $derived(st ? stoppers(st) : []);
+  const elsewhere = $derived(st?.reading_to && st.reading_to.id !== vault.id ? st.reading_to : null); // your articles go there now
+  const curatorName = $derived(st?.agent?.name ?? 'Curator');
   let headings: HTMLElement[] = $state([]);
 
   const words = (err: unknown) => (err instanceof HttpError && err.status !== 0 ? err.message : 'Can’t reach loam. Check your connection.');
@@ -70,7 +96,7 @@ import type { Vault } from '../lib/knowledge';
       [here, runtimes] = [s.here, s.runtimes];
       if (!here) return ask();
       connected = works(await api.get<Cards>('/providers'));
-      if (connected) await readChief();
+      if (connected) await readBase();
     } catch (err) {
       error = words(err);
     }
@@ -89,13 +115,18 @@ import type { Vault } from '../lib/knowledge';
     }, ASK_EVERY);
   }
 
-  async function readChief() {
-    const [a, v] = await Promise.all([api.get<{ agents: Agent[]; chief_of_staff_id: number | null }>('/agents'),
-      api.get<{ vaults: Vault[] }>('/vaults')]);
+  /** Your chief of staff, whether it reads the base, and the knowledge setup for it. */
+  async function readBase() {
+    const [a, v, s, z] = await Promise.all([api.get<{ agents: Agent[]; chief_of_staff_id: number | null }>('/agents'),
+      api.get<{ vaults: Vault[] }>('/vaults'), api.get<Intelligent>(`/reading/knowledge/setup?base_id=${vault.id}`),
+      api.get<{ timezone: string }>('/timezone')]);
     chief = a.agents.find((x) => x.id === a.chief_of_staff_id) ?? null;
+    curators = a.agents;
     reads = !!v.vaults.find((x) => x.id === vault.id)?.chief_reads;
+    [st, zone] = [s, z.timezone];
+    if (!soul) soul = s.soul ?? '';
     // It asks the provider for its models: not waited for, and the button works without it (the press says any refusal)
-    if (chief === null) api.get<Plan>('/agent-setup/assistant').then((p) => (plan = p), () => (plan = null));
+    if (chief === null || !s.agent) api.get<Plan>('/agent-setup/assistant').then((p) => (plan = p), () => (plan = null));
   }
 
   // The open step's heading takes the focus as it opens (the last line once all are done), so the keyboard and a screen
@@ -121,7 +152,7 @@ import type { Vault } from '../lib/knowledge';
   function advance(ok: boolean) {
     waiting = null;
     connected = ok;
-    if (ok) readChief().catch((err) => (error = words(err)));
+    if (ok) readBase().catch((err) => (error = words(err)));
   }
 
   async function copy(text: string) {
@@ -133,17 +164,45 @@ import type { Vault } from '../lib/knowledge';
     }
   }
 
+  /** Only the assistant (#91): made, or your chief of staff let read your notes; the list ends there. */
   async function assistant() {
     busy = true;
     error = '';
     try {
       const r = await api.post<{ agent: Agent; made: boolean }>('/agent-setup/assistant', { vault_id: vault.id, agent_id: chief?.id ?? null });
       made = r.made ? `loam made ${r.agent.name}, your assistant.` : `${r.agent.name} reads your notes now.`;
-      await readChief();
+      await readBase();
+      only = reads;
       if (reads) ondone();
     } catch (err) {
       error = words(err);
-      if (err instanceof HttpError && err.code === 'setup_changed') await readChief().catch(() => {});
+      if (err instanceof HttpError && err.code === 'setup_changed') await readBase().catch(() => {});
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** The one button: everything at once, or nothing (loam.knowledge_setup). Pressed again, it finishes what's left. */
+  async function intelligent() {
+    if (busy || !st) return;
+    busy = true;
+    [error, problem] = ['', []];
+    try {
+      await api.post('/reading/knowledge/setup', gate.with(intelligentBody(st, { chief: chief ?? null, reads, soul, when, clearance, start, move })));
+      gate.done();
+      made = `${chief ? '' : 'loam made Assistant, your assistant.'}`;
+      await readBase();
+      ondone();
+    } catch (err) {
+      if (gate.caught(err)) return;
+      if (err instanceof HttpError && err.code === 'setup_incomplete') {
+        problem = ((err.body?.missing as { text: string }[] | undefined) ?? []).map((i) => i.text);
+        if (!problem.length) problem = [err.message];
+      } else {
+        error = err instanceof HttpError && err.status !== 0 ? `${err.message}. Nothing was changed, unless it says otherwise: try again, it’s safe.`
+          : 'Can’t reach loam. Check your connection, then try again: it’s safe.';
+      }
+      if (err instanceof HttpError && (err.code === 'setup_changed' || err.status >= 500)) await readBase().catch(() => {});
     } finally {
       busy = false;
     }
@@ -160,7 +219,7 @@ import type { Vault } from '../lib/knowledge';
     <h2 id="{uid}-h">Make it intelligent</h2>
     <button type="button" class="iconbtn" aria-label="Close" onclick={close}><Icon name="close" size={18} /></button>
   </header>
-  <p class="lead">Ask an assistant about your notes. You can close this at any time: your notes keep working, and you go on here where you left off.</p>
+  <p class="lead">Ask an assistant about your notes, and let a curator file them into a wiki. You can close this at any time: your notes keep working, and you go on here where you left off.</p>
 
   {#if error}<p class="error" role="alert">{error} {#if !loaded}<button type="button" class="link" onclick={load}>Try again</button>{/if}</p>{/if}
   {#if !loaded && !error}<p class="hint" role="status">Loading…</p>{/if}
@@ -183,27 +242,69 @@ import type { Vault } from '../lib/knowledge';
         {:else if i === current && i === 1}
           <p>Agents run on a subscription you have, or an API key. Connect one:</p>
           <Providers level={3} onchange={cards} />
-        {:else if i === current && i === 2 && chief === null}
-          <p>loam makes your assistant, called Assistant. It may:</p>
+        {:else if i === current && i === 2 && st}
+          {#if stuck.length}
+            <p>First, change these, which only you can:</p>
+            <ul class="may">{#each stuck as m (m.text)}<li>{m.text}</li>{/each}</ul>
+          {/if}
+          <p>loam sets up, in one go:</p>
           <ul class="may">
-            <li>read your notes in {vault.name}, and answer when you ask about them;</li>
-            <li>change a passage when you ask it to: you see the change in the note, and keep it or undo it;</li>
-            <li>read the tasks you and your other agents give it, and tell you what needs you.</li>
+            {#if chief === null}
+              <li>your assistant, called Assistant: it answers when you ask about your notes, changes a passage when you ask it to (you keep the change or undo it), and tells you what needs you;</li>
+            {:else if chief && !reads}
+              <li>{chief.name}, your chief of staff, may read every note in {vault.name}, to answer you about them. Nothing else about {chief.name} changes;</li>
+            {/if}
+            {#if st.agent}
+              <li>{st.agent.name}, your curator, files the notes you write in {vault.name} too, into its own folder there;</li>
+            {:else}
+              <li>a curator, called Curator: each evening it files what lasts in your new notes, and in the articles you add in the Reader, as linked notes in a wiki. It only adds to your notes, and never changes your words;</li>
+            {/if}
+            <li>the wiki’s folder, <code>{st.base.folder}</code>, with an index of it that loam keeps up to date;</li>
+            {#if !st.base.agents_md}<li>a note, <code>AGENTS.md</code>, that explains how it’s laid out. You can edit it;</li>{/if}
+            <li>filing every evening at {when.filing}, and a check of the whole wiki every {DAY_WORDS[when.lintDay]} at {when.lint}: broken links, notes nothing links to, missing properties{zone ? ` (${zone} time)` : ''}.</li>
           </ul>
-          {#if plan}<p>{runsOn(plan)}</p>{/if}
-          <p class="hint">Nothing else: not your mail, calendar, contacts or reading. Change what it may do, or its model, in Settings → Agents.</p>
-          <div class="row end"><button type="button" class="btn primary" disabled={busy} onclick={assistant}>{busy ? 'Making it…' : 'Make my assistant'}</button></div>
-        {:else if i === current && i === 2 && chief}
-          <p>{chief.name} is your chief of staff: the agent that answers you. It can’t read your notes yet.</p>
-          <p>Let {chief.name} read them? It may then read every note in {vault.name}, and changes none itself. Nothing else about {chief.name} changes.</p>
-          <div class="row end"><button type="button" class="btn primary" disabled={busy} onclick={assistant}>{busy ? 'Saving…' : `Let ${chief.name} read your notes`}</button></div>
+          <p>The notes you have now stay where they are, as they are. The curator starts with what you write from now on.</p>
+          {#if elsewhere}
+            <p>Articles you add in the Reader are filed in {elsewhere.name}, and stay there.</p>
+            <label class="tick"><input type="checkbox" bind:checked={move} /> File them in {vault.name} instead</label>
+          {:else}
+            <p>Articles you add in the Reader are filed here too.</p>
+          {/if}
+          {#if plan && chief === null}<p>{runsOn(plan, 'Your assistant')}</p>{/if}
+          {#if plan && !st.agent}<p>{runsOn(plan, 'The curator')}</p>{/if}
+          <details class="more">
+            <summary>Change</summary>
+            <div class="change">
+              <label class="field"><span>Filing, every evening at</span><input class="input time" type="time" bind:value={when.filing} required /></label>
+              <div class="pair">
+                <label class="field"><span>The check, every week on</span>
+                  <select class="input" bind:value={when.lintDay}>{#each DAYS as d (d)}<option value={d}>{DAY_WORDS[d]}</option>{/each}</select></label>
+                <label class="field"><span>at</span><input class="input time" type="time" bind:value={when.lint} required /></label>
+              </div>
+              <label class="field"><span>What {curatorName} may read</span>
+                <select class="input" value={clearance} onchange={(e) => (chosen = e.currentTarget.value as SourceLevel)} aria-describedby="{uid}-level">
+                  {#each SOURCE_LEVELS.slice(SOURCE_LEVELS.indexOf(start)) as l (l)}<option value={l}>{LEVEL_NAMES[l]}</option>{/each}
+                </select>
+              </label>
+              <p class="hint" id="{uid}-level">{LEVEL_NAMES[clearance]}: {LEVEL_MEANS[clearance]}{clearance !== start ? ' This asks for the 6-digit code your authenticator shows.' : ''}</p>
+              {#if !st.agent}
+                <label class="field"><span>{curatorName}’s instructions</span><textarea class="input soul" bind:value={soul} rows="8" spellcheck="false"></textarea></label>
+              {/if}
+            </div>
+          </details>
+          {#if gate.asked}<CodeField bind:code={gate.code} said={gate.asked} tries={gate.tries} />{/if}
+          {#if problem.length}<div class="error" role="alert"><p>Nothing was changed:</p><ul class="may">{#each problem as p (p)}<li>{p}</li>{/each}</ul></div>{/if}
+          <div class="row end">
+            {#if chief === null || !reads}<button type="button" class="link" disabled={busy} onclick={assistant}>Only the assistant</button>{/if}
+            <button type="button" class="btn primary" disabled={busy || stuck.length > 0} onclick={intelligent}>{busy ? 'Setting it up…' : 'Make it intelligent'}</button>
+          </div>
         {/if}
       </li>
     {/each}
   </ol>
 
   {#if loaded && current < 0}
-    <p tabindex="-1" class="said" role="status" bind:this={ending}>{made ?? ''} Select text in a note and press ⌘J (Ctrl+J on Windows and Linux) to ask {chief?.name ?? 'your assistant'} about it.</p>
+    <p tabindex="-1" class="said" role="status" bind:this={ending}>{made ?? ''}{only ? '' : ` Your notes are intelligent: ${curatorName} files what you write each evening, and checks the wiki every week.`} Select text in a note and press ⌘J (Ctrl+J on Windows and Linux) to ask {chief?.name ?? 'your assistant'} about it.</p>
     <div class="row end"><button type="button" class="btn primary" onclick={close}>Done</button></div>
   {/if}
 </dialog>
@@ -231,8 +332,16 @@ import type { Vault } from '../lib/knowledge';
     font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
   code { font-family: var(--mono); }
   .row { display: flex; justify-content: space-between; gap: var(--s3); }
-  .row.end { justify-content: flex-end; margin-top: var(--s2); }
-  .link { min-height: 24px; border: 0; background: none; padding: 0; color: var(--ink-2); text-decoration: underline; font: inherit; }
+  .row.end { justify-content: flex-end; align-items: center; margin-top: var(--s2); }
+  .more > summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
+  .change { display: grid; gap: var(--s3); margin-top: var(--s3); }
+  .field { display: grid; gap: var(--s1); font-size: var(--fs-sm); }
+  .pair { display: flex; flex-wrap: wrap; gap: var(--s3); }
+  .time { max-width: 10em; }
+  .soul { font-family: var(--mono); font-size: var(--fs-sm); }
+  .tick { display: inline-flex; align-items: center; gap: var(--s2); min-height: 32px; cursor: pointer; }
+  .tick input { accent-color: var(--accent); margin: 0; }
+  .link { min-height: 44px; border: 0; background: none; padding: 0; color: var(--ink-2); text-decoration: underline; font: inherit; }
   .iconbtn { width: 44px; height: 44px; margin: -6px -10px 0 0; display: grid; place-items: center; border: 0; border-radius: var(--radius);
     background: none; color: var(--ink-3); cursor: pointer; }
   .iconbtn:hover { background: var(--hover); color: var(--ink); }

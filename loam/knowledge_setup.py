@@ -29,6 +29,13 @@ article you add to be filed, and one call that sets up what isn't. Yours alone: 
   skill `curate-knowledge`. When the setup names that skill and none by that name is there, it's imported from the
   package through the skill import's checks (loam.skills.examine, save) inside the setup's one write, so a refusal
   leaves nothing made; one you have by that name is kept as it is, never replaced.
+- **Make it intelligent** (#93, ADR 0019's amendment 2026-12-18): with `base_id`, the notes base kept in loam too. The
+  status adds agents here and what they run on (`_runnable`), and the base's own pieces (`_base_status`): its notes as a
+  source of the job, filed in it; its folder, lint and the curator's task for it; the index loam generates; AGENTS.md.
+  The setup checks agents and their provider before the write (`_intelligent`), makes your assistant in the same write
+  (agent_setup.assistant), a new curator on what the assistant runs on, the base's settings (`_configure`), and puts
+  every note there now in the job's ledger as dealt with (ingest.dealt_before). AGENTS.md is written after it, only
+  when there's none (`_agents_md`): the status says it's missing until then, and pressing again finishes it.
 """
 
 import io
@@ -40,13 +47,13 @@ from importlib import resources
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from loam import agents, goals, inbox, ingest, levels, reading, recurrence, skills, vault_lint
-from loam.errors import Invalid
+from loam import agent_setup, agents, goals, inbox, ingest, levels, notes, reading, recurrence, skills, vault_lint
+from loam.errors import Invalid, NotFound
 from loam.http import ApiError, get_db, get_today
-from loam.integrations import store
+from loam.integrations import core, store, vault
 
 # The tasks the setup makes, as the curator's soul looks for them: its title, and a line of its notes naming the job.
 FILING_TITLE, FILING_NOTES = "Curate today's notes", "Job: {job}"
@@ -58,6 +65,11 @@ CURATOR_SCOPES = {"assigned", "write", "reading"}  # a new curator's: its own ta
 ADVISORY = frozenset({"lint_job", "lint_task", "lint_ceiling", "chief_of_staff", "source_clearance"})
 DEFAULTS = resources.files("loam") / "defaults" / "curator"  # the soul and the skill loam ships (the module's docstring)
 SKILL = "curate-knowledge"  # the shipped skill's name, as the soul names it
+# Make it intelligent (#93): the notes base's own pieces.
+WHOLE = "**"  # its notes, all of them, are the job's source (loam.ingest._material leaves out what isn't yours)
+INDEX = "index.md"  # the index loam generates, in the curator's folder
+AGENTS_MD = "AGENTS.md"  # the note that says how the base is laid out (loam/defaults/curator/AGENTS.md), yours to change
+NEXT_DAYS = 8  # how far ahead the next run is looked for: a weekly task's next one is within it
 
 owner_router = APIRouter()
 Conn = Annotated[sqlite3.Connection, Depends(get_db)]
@@ -140,12 +152,16 @@ def _task_items(key: str, tasked: bool | None, name: str, title: str, level: str
     return [] if tasked else [_item(key, missing)]
 
 
-def status(conn: sqlite3.Connection, today: date) -> dict:
-    """What's in place for Add to knowledge to be filed, and what's missing (the module's docstring)."""
+def status(conn: sqlite3.Connection, today: date, base_id: int | None = None, request: Request | None = None) -> dict:
+    """What's in place for Add to knowledge to be filed, and what's missing (the module's docstring); with `base_id`, for
+    the notes base kept in loam to be intelligent too (`_base_status`), which takes the `request` (loam's settings)."""
     out = {"agents_exist": conn.execute("SELECT 1 FROM agent WHERE deleted_at IS NULL LIMIT 1").fetchone() is not None,
            "job": None, "agent": None, "vault": None, "lint_job": None}
     missing: list[dict] = []
-    job = _job(conn)
+    base = _local(conn, base_id) if base_id is not None else None
+    if base is not None:
+        missing += _runnable(conn, request)
+    job, agent, found = _job(conn), None, None
     if job is None:
         missing.append(_item("job", "Nothing is set up yet to file your Reader articles."))
     else:
@@ -160,11 +176,16 @@ def status(conn: sqlite3.Connection, today: date) -> dict:
             missing.append(_item("agent", "The agent that filed your reading was deleted: choose your curator."))
         else:
             out["agent"] = {"id": agent["id"], "name": agent["name"]}
-            missing += _agent_missing(conn, job, agent, found, today)
+            missing += _agent_missing(conn, job, agent, found, today, base)
         if found is not None:
             lint, _ = _linter(conn, found["id"])
             out["lint_job"] = vault_lint.job_json(lint) if lint is not None else None
             missing += _lint_missing(conn, found, agent, today)
+    if base is not None:
+        out["base"], more = _base_status(conn, base, job, agent, found, today)
+        missing += more
+        out["reading_to"] = {"id": found["id"], "name": found["name"]} if found is not None else None  # where your articles go now
+        out["runs"] = _runs(conn, agent, request) if agent is not None else None
     if agents.chief_of_staff(conn) is None:
         missing.append(_item("chief_of_staff", "No chief of staff is picked, so the curator's reports reach no one."))
     out["missing"] = missing
@@ -173,8 +194,10 @@ def status(conn: sqlite3.Connection, today: date) -> dict:
     return out
 
 
-def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Row, found: sqlite3.Row | None, today: date) -> list[dict]:
-    """What the job's live agent lacks for a run to take an article (`found`: the job's Reader vault, None when gone)."""
+def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Row, found: sqlite3.Row | None, today: date,
+                   base: sqlite3.Row | None = None) -> list[dict]:
+    """What the job's live agent lacks for a run to take an article (`found`: the job's Reader vault, None when gone;
+    `base`: the notes base made intelligent, whose notes the filing reads too, so its task's ceiling must let it)."""
     name, missing = agent["name"], []
     if agent["state"] == "paused":
         missing.append(_item("paused", f"{name} is paused, so it never runs: resume it in Settings → Agents.", False))
@@ -201,7 +224,7 @@ def _agent_missing(conn: sqlite3.Connection, job: sqlite3.Row, agent: sqlite3.Ro
         if hold is not None and hold.why != ingest.LINT_PATHS:  # a level, or a clearance: only the clearance is the setup's
             missing.append(_item("held", hold.reason(name), hold.why == ingest.CLEARANCE))
     # What a filing run reads: your reading library, and the vault's notes it's handed as link candidates.
-    level = max([levels.own(conn)["reading"], *([agents.vault_level_of(found)] if found else [])], key=levels.rank)
+    level = max([levels.own(conn)["reading"], *(agents.vault_level_of(v) for v in (found, base) if v is not None)], key=levels.rank)
     return missing + _task_items("filing_task", _tasked(conn, agent["id"], FILING_TITLE, FILING_NOTES.format(job=job["name"]), level, today),
                                  name, FILING_TITLE, level, f"No repeating task asks {name} to file your reading, so it never runs.")
 
@@ -226,6 +249,103 @@ def _lint_missing(conn: sqlite3.Connection, found: sqlite3.Row, curator: sqlite3
     why = "has no vault lint" if job is None else "has a vault lint whose agent was deleted, or can't read it"
     return ([] if agent is not None else [_item("lint_job", f"Nothing checks {found['name']}'s notes: it {why}.")]) \
         + _task_items("lint_task", tasked, name, LINT_TITLE, level, f"No repeating task asks {name} to run {found['name']}'s vault lint.")
+
+
+# --- Make it intelligent: the notes base kept in loam (#93) ----------------------------------------------------------
+
+
+def _local(conn: sqlite3.Connection, base_id: int) -> sqlite3.Row:
+    """The notes base kept in loam the setup is for: there (else `404`), and kept in loam (a git vault keeps Settings'
+    way). Switched off is asked by the setup (agent_setup._base: `409 notes_off`), and said by the status."""
+    row = agents.vault(conn, base_id)
+    if row is None:
+        raise NotFound("No such notes")
+    if not json.loads(row["config_json"]).get("local"):
+        raise Invalid("Make it intelligent is for the notes kept in loam: set a git vault up in Settings → Agents")
+    return row
+
+
+def _runnable(conn: sqlite3.Connection, request: Request) -> list[dict]:
+    """Agents on this computer, and something they run on (agent_setup `here`, `subscribed`: no network call, as this is
+    read at every article): the steps before Make it intelligent's summary, so neither is the setup's to fix."""
+    if not agent_setup.here(conn, request.app.state.settings):
+        return [_item("runner", "Agents aren't running on this computer yet.", False)]
+    if not agent_setup.subscribed(conn, request.app.state.integrations.secrets):
+        return [_item("provider", "Nothing your agents could run on is connected yet.", False)]
+    return []
+
+
+def _index_path(config: dict, folder: str = FOLDER) -> str:
+    """Where loam keeps the base's index: the one it generates already, else in the curator's folder."""
+    return (config.get("generated_index_paths") or [f"{(config.get('lint_paths') or [folder])[0].rstrip('/')}/{INDEX}"])[0]
+
+
+def _at(index: dict[str, dict], path: str) -> str | None:
+    """The note at this path, in any case and Unicode form, as the base spells it; None when there's none."""
+    key = vault.nfc(path).casefold()
+    return next((p for p in index if vault.nfc(p).casefold() == key), None)
+
+
+def _base_status(conn: sqlite3.Connection, base: sqlite3.Row, job: sqlite3.Row | None, agent: sqlite3.Row | None,
+                 found: sqlite3.Row | None, today: date) -> tuple[dict, list[dict]]:
+    """What the base lacks to be intelligent, beyond the job's own (`found`: where your articles go, None without a job):
+    the job filing its notes in it, its folder for the curator's notes, its lint and the curator's task for it (asked
+    already when it's where your articles go), the index loam generates, and AGENTS.md."""
+    name, config, missing = base["name"], json.loads(base["config_json"]), []
+    if not base["enabled"]:
+        missing.append(_item("notes_off", f"{name} is switched off, so no agent can read it: switch it on in Settings → Sources.", False))
+    if job is not None:
+        source = next((s for s in json.loads(job["sources_json"]) if s["vault_id"] == base["id"]), None)
+        if source is None:
+            missing.append(_item("base_source", f"The curator doesn't file the notes you write in {name} yet."))
+        elif source["target_vault_id"] != base["id"]:
+            missing.append(_item("base_source", f"The job {job['name']} files {name}'s notes in another vault: change its sources in Settings → Agents.", False))
+    if found is None or found["id"] != base["id"]:
+        if not config.get("lint_paths"):
+            missing.append(_item("lint_paths", f"{name} has no folder for the curator's notes, so nothing is filed in it.", vault_id=base["id"]))
+        missing += _lint_missing(conn, base, agent, today)
+    index = notes.index(conn, notes.access_for(conn, agents.OWNER_ID, base["id"])) if base["enabled"] else {}
+    path = _index_path(config)
+    if not config.get("generated_index_paths"):
+        taken = _at(index, path)
+        missing.append(_item("index", f"You have a note at {taken}, where loam would keep the index of your knowledge base: rename or move it.", False)
+                       if taken else _item("index", f"{name} has no index of its knowledge base yet."))
+    agents_md = _at(index, AGENTS_MD) is not None
+    if not agents_md and base["enabled"]:
+        missing.append(_item("agents_md", f"{name} has no {AGENTS_MD} yet, the note that says how your knowledge base is laid out."))
+    return {"id": base["id"], "name": name, "folder": (config.get("lint_paths") or [FOLDER])[0], "index": path, "agents_md": agents_md}, missing
+
+
+def _runs(conn: sqlite3.Connection, agent: sqlite3.Row, request: Request) -> dict:
+    """When the curator last ran (any run but a chat) and when its next filing or check is due: the soonest coming
+    occurrence of the tasks you gave it (`_tasked`'s), within NEXT_DAYS. Both UTC timestamps, or None."""
+    tz = ZoneInfo(request.app.state.settings.timezone)
+    now = datetime.now(tz)
+    last = conn.execute("SELECT max(started_at) FROM agent_run WHERE agent_id = ? AND trigger != 'chat'", (agent["id"],)).fetchone()[0]
+    roots = {recurrence.root_of(r) for r in conn.execute(
+        "SELECT id, series_root_id FROM goal WHERE assignee_id = ? AND created_by_id = ? AND recur_freq IS NOT NULL AND deleted_at IS NULL"
+        " AND title IN (?, ?)", (agent["id"], agents.OWNER_ID, FILING_TITLE, LINT_TITLE))}
+    lo, hi, stamp = now.date(), now.date() + timedelta(days=NEXT_DAYS), inbox._iso(now)
+    excs = recurrence.exceptions(conn, roots, lo, hi)
+    due = [at for root, segs in recurrence.segments(conn, roots).items() for seg, d in recurrence.generate(segs, lo, hi)
+           if not (occ := recurrence.occurrence(seg, d, excs.get((root, d.isoformat()))))["_skipped"] and not occ["done_date"]
+           and (at := inbox.due_at(conn, occ, tz)) and at > stamp]
+    return {"last_at": last, "next_at": min(due, default=None)}
+
+
+def _agents_md(conn: sqlite3.Connection, request: Request, base_id: int, config: dict) -> None:
+    """AGENTS.md, as loam ships it (loam/defaults/curator/AGENTS.md), written as yours when the base has none: a create,
+    so one there already, in any case, or made meanwhile, is never replaced. After the setup's write, never inside it."""
+    acc = notes.access(conn, request, base_id, "write")
+    if _at(notes.index(conn, acc), AGENTS_MD) is not None:
+        return
+    text = (DEFAULTS / AGENTS_MD).read_text(encoding="utf-8").replace("{{folder}}", (config.get("lint_paths") or [FOLDER])[0]) \
+        .replace("{{index}}", _index_path(config))
+    try:
+        notes._land(request, conn, acc, core.WriteOp("create", fields={"path": AGENTS_MD, "body": text}), "create")
+    except notes._Refusal as exc:
+        if exc.code != "exists":  # made meanwhile: it's there, and stays as it is
+            raise
 
 
 # --- the setup -------------------------------------------------------------------------------------------------------
@@ -264,6 +384,11 @@ class SetupIn(BaseModel):
     lint_at: goals.Time = "20:00"  # weekly on lint_day
     document_id: Annotated[str, StringConstraints(pattern=ingest.READER_ID)] | None = None  # queued once it's set up
     reason: Annotated[str, StringConstraints(max_length=ingest.REASON_MAX, strip_whitespace=True)] = ""
+    # Make it intelligent (#93): the notes base kept in loam, whose notes the job files in it from now on, with its index,
+    # its lint and AGENTS.md; your articles go there too when none went anywhere yet, or `move_reading`.
+    base_id: int | None = None
+    move_reading: bool = False
+    assistant: agent_setup.AssistantIn | None = None  # your assistant, as POST /agent-setup/assistant makes it, in the same write
 
 
 def _changed(conn: sqlite3.Connection, today: date) -> ApiError:
@@ -323,13 +448,51 @@ def _task(conn: sqlite3.Connection, agent_id: int, title: str, notes: str, at: s
     inbox.goal_written(conn, agents.OWNER_ID, 0, goal, {"title": title, "notes": notes}, agent_id, now.tzinfo)
 
 
+def _intelligent(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
+    """Make it intelligent's checks, before anything is written: the base kept in loam and switched on, the assistant's
+    for it, agents here (`409 no_runner`) and what a new agent would run on (agent_setup._definition, the network: `409
+    no_provider` when nothing works), which both the assistant and a new curator run on. Without them nothing is made."""
+    _local(conn, body.base_id)
+    agent_setup._base(conn, body.base_id)
+    if body.vault_id not in (None, body.base_id) or body.sources:
+        raise Invalid("Make it intelligent files your notes in the base, and your articles there or where they go now: send no vault_id or sources")
+    if body.assistant is not None and body.assistant.vault_id != body.base_id:
+        raise Invalid("Your assistant reads the notes you make intelligent: give it the same vault")
+    if not agent_setup.here(conn, request.app.state.settings):
+        raise ApiError(409, "no_runner", "Agents aren't running on this computer yet: start them first")
+    return agent_setup._definition(conn, request)
+
+
+def _configure(conn: sqlite3.Connection, row: sqlite3.Row, folder: str, base: bool) -> None:
+    """A vault the curator files in: its folder for the curator's notes (`lint_paths`) when it has none; and in the base,
+    its index, generated by loam from the notes there (`index_paths`, `generated_index_paths`) with a `summary:` asked of
+    each (`summary_paths`), unless a note of yours is where it would go (the status says so, and the setup is refused).
+    What's set is kept."""
+    config = json.loads(row["config_json"])
+    new = config | ({"lint_paths": [folder]} if not config.get("lint_paths") else {})
+    if base and not config.get("generated_index_paths"):
+        path = _index_path(new)
+        if _at(notes.index(conn, notes.access_for(conn, agents.OWNER_ID, row["id"])), path) is None:
+            new |= {"index_paths": [*config.get("index_paths", []), path], "generated_index_paths": [path],
+                    "summary_paths": config.get("summary_paths") or new["lint_paths"][:1]}
+    if new == config:
+        return
+    if store.moves(row, {"config": new}):  # a setting the code guards would change with it (a level it lacks): Settings' to make
+        why = f"Set {row['name']}'s folder for the curator's notes in Settings → Sources: saving it there asks for the 6-digit code."
+        raise ApiError(409, "setup_incomplete", why, extra={"missing": [_item("lint_paths", why, False)]})
+    store.update_integration(conn, row["id"], {"config": new})
+
+
 def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
     """Make what's missing, in one write (the module's docstring). Answers the status after it."""
     if body.agent_id is not None and body.agent is not None:
         raise Invalid("Choose one curator: an agent you have (agent_id) or a new one (agent)")
+    if body.base_id is None and (body.move_reading or body.assistant is not None):
+        raise Invalid("move_reading and assistant are Make it intelligent's: send them with base_id")
     if body.document_id is not None:  # refused before anything is written
         reading.refuse_book(reading.document_row(conn, body.document_id), "Only an article goes to the curator: a book's highlights are its content")
     now = datetime.now(ZoneInfo(request.app.state.settings.timezone))
+    plan = _intelligent(conn, request, body) if body.base_id is not None else None
 
     def moves() -> bool:
         curator = _curator(conn, body, now.date())
@@ -340,13 +503,19 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         return body.clearance not in (None, curator["clearance"])
 
     def change() -> sqlite3.Row:
+        if body.assistant is not None:  # first: the curator reports to it
+            agent_setup.assistant(conn, body.assistant, plan)
         job = _job(conn)
-        vault_id = job["reader_vault_id"] if job is not None and agents.vault(conn, job["reader_vault_id"]) is not None else body.vault_id
+        there = job is not None and agents.vault(conn, job["reader_vault_id"]) is not None
+        vault_id = body.base_id if body.base_id is not None and (not there or body.move_reading) else job["reader_vault_id"] if there else body.vault_id
         if vault_id is None:
             raise Invalid("Choose the vault your reading is filed in")
         if (found := agents.vault(conn, vault_id)) is None:
             raise Invalid(f"no vault {vault_id}")
         sources = json.loads(job["sources_json"]) if job is not None else [s.model_dump() | {"target_vault_id": vault_id} for s in body.sources]
+        # The base's notes, all of them, filed in it; those there now are dealt with once the job is saved (`fresh`).
+        if fresh := body.base_id is not None and not any(s["vault_id"] == body.base_id for s in sources):
+            sources = [*sources, {"vault_id": body.base_id, "patterns": [WHOLE], "target_vault_id": body.base_id}]
         if not sources:
             raise Invalid("Choose the notes the curator files too: a job takes at least one vault's notes")
         need, skilled = _needed(sources, vault_id), _skill_ids(conn, body.skills)
@@ -358,9 +527,10 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
         clearance = body.clearance or (curator["clearance"] if curator is not None else levels.NEW_AGENT)
         if held := _source_clearance(conn, sources, vault_id, curator["name"] if curator is not None else body.agent.name, clearance, job is None):
             raise ApiError(409, "setup_incomplete", " ".join(i["text"] for i in held), extra={"missing": held})
-        if curator is None:
-            made = agents.AgentCreate(**body.agent.model_dump(), scopes=CURATOR_SCOPES, vault_grants=_widened([], need), skills=skilled,
-                                      clearance=body.clearance or levels.NEW_AGENT)
+        if curator is None:  # made intelligent: it runs on what your assistant runs on (agent_setup._definition), with its cap
+            runs = {k: plan[k] for k in ("runtime", "provider", "model")} if plan is not None else {}
+            made = agents.AgentCreate(**(body.agent.model_dump() | runs), scopes=CURATOR_SCOPES, vault_grants=_widened([], need), skills=skilled,
+                                      clearance=body.clearance or levels.NEW_AGENT, max_cost_usd=agent_setup.ASSISTANT_COST if plan is not None else 0)
             curator = agents.create(conn, agents._fields(made.model_dump(exclude={"code"})))
         else:
             grants, held = _widened(agents.vault_grants(curator), need), set(agents.skills(curator))
@@ -372,48 +542,55 @@ def setup(conn: sqlite3.Connection, request: Request, body: SetupIn) -> dict:
                 raise _changed(conn, now.date())
             if changes:
                 curator = agents.update(conn, curator["id"], changes)
-        config = json.loads(found["config_json"])
-        if not config.get("lint_paths"):
-            new = {"config": config | {"lint_paths": [body.folder]}}
-            if store.moves(found, new):  # a setting the code guards would change with it (a level it lacks): Settings' to make
-                why = f"Set {found['name']}'s folder for the curator's notes in Settings → Sources: saving it there asks for the 6-digit code."
-                raise ApiError(409, "setup_incomplete", why, extra={"missing": [_item("lint_paths", why, False)]})
-            store.update_integration(conn, vault_id, new)
+        # Where your articles go, and the base: each with its folder for the curator's notes, its lint and its task.
+        tended = [found, *([] if body.base_id in (None, vault_id) else [agents.vault(conn, body.base_id)])]
+        for row in tended:
+            _configure(conn, row, body.folder, row["id"] == body.base_id)
         if job is None:
             job = ingest._save(conn, ingest.JobIn(name=JOB_NAME, agent_id=curator["id"], sources=sources, reader_vault_id=vault_id))
-        elif (job["agent_id"], job["reader_vault_id"]) != (curator["id"], vault_id):
+        elif (job["agent_id"], job["reader_vault_id"], json.loads(job["sources_json"])) != (curator["id"], vault_id, sources):
             job = ingest._save(conn, ingest.JobIn(name=job["name"], agent_id=curator["id"], sources=sources, cap=job["cap"], since=job["since"],
                                                   reader_vault_id=vault_id), job["id"])
-        lint, linter = _linter(conn, vault_id)
-        if linter is None:
-            lint = vault_lint._save(conn, vault_lint.JobIn(vault_id=vault_id, agent_id=curator["id"], **({"cap": lint["cap"]} if lint else {})),
-                                    lint["id"] if lint else None)
-        today, at = now.date(), agents.vault_level_of(found)
-        reads = max(levels.own(conn)["reading"], at, key=levels.rank)
+        if fresh:
+            ingest.dealt_before(conn, job["id"], curator["id"], body.base_id)
+        today = now.date()
+        reads = max(levels.own(conn)["reading"], *(agents.vault_level_of(v) for v in tended), key=levels.rank)
         if _tasked(conn, curator["id"], FILING_TITLE, line := FILING_NOTES.format(job=job["name"]), reads, today) is False:
             _task(conn, curator["id"], FILING_TITLE, line, body.filing_at, {"freq": "daily"}, now)
-        # Another agent's vault lint is left as it is (your decision): its task is that agent's business.
-        if lint["agent_id"] == curator["id"] and _tasked(conn, curator["id"], LINT_TITLE, line := LINT_NOTES.format(vault_id=vault_id), at, today) is False:
-            _task(conn, curator["id"], LINT_TITLE, line, body.lint_at, {"freq": "weekly", "days": [body.lint_day]}, now)
+        for row in tended:
+            lint, linter = _linter(conn, row["id"])
+            if linter is None:
+                lint = vault_lint._save(conn, vault_lint.JobIn(vault_id=row["id"], agent_id=curator["id"], **({"cap": lint["cap"]} if lint else {})),
+                                        lint["id"] if lint else None)
+            # Another agent's vault lint is left as it is (your decision): its task is that agent's business.
+            at = agents.vault_level_of(row)
+            if lint["agent_id"] == curator["id"] and _tasked(conn, curator["id"], LINT_TITLE, line := LINT_NOTES.format(vault_id=row["id"]), at, today) is False:
+                _task(conn, curator["id"], LINT_TITLE, line, body.lint_at, {"freq": "weekly", "days": [body.lint_day]}, now)
         if body.chief_of_staff_id is not None and agents.chief_of_staff(conn) is None:
             agents.put_chief_of_staff(conn, agents.ChiefOfStaff(agent_id=body.chief_of_staff_id))
-        if left := [i for i in status(conn, today)["missing"] if i["item"] != "chief_of_staff"]:  # all or nothing: rolled back with the rest
+        # All or nothing: what's left is rolled back with the rest. The chief of staff is yours to pick; AGENTS.md comes
+        # after this write; agents and their provider were asked before it (`_intelligent`).
+        later = {"chief_of_staff", "agents_md", "runner", "provider"}
+        if left := [i for i in status(conn, today, body.base_id, request)["missing"] if i["item"] not in later]:
             raise ApiError(409, "setup_incomplete", " ".join(i["text"] for i in left), extra={"missing": left})
         return curator
 
     before = _curator(conn, body, now.date())
     agents._gated(conn, request, body.code, before["id"] if before is not None else None, moves, change)
-    out = status(conn, now.date())
+    if body.base_id is not None:
+        _agents_md(conn, request, body.base_id, json.loads(agents.vault(conn, body.base_id)["config_json"]))
+    out = status(conn, now.date(), body.base_id, request)
     if body.document_id is not None:
         out["knowledge"] = ingest.put_knowledge(conn, request, body.document_id, ingest.KnowledgeIn(reason=body.reason), now.date())
     return out
 
 
 @owner_router.get("/reading/knowledge/setup")
-def get_setup(conn: Conn, today: Today) -> dict:
-    """What's in place for Add to knowledge to be filed, and each thing missing in plain words (`status`); and `soul`,
-    the curator's soul loam ships, which the screens offer a new curator."""
-    return status(conn, today) | {"soul": soul()}
+def get_setup(conn: Conn, request: Request, today: Today, base_id: Annotated[int | None, Query()] = None) -> dict:
+    """What's in place for Add to knowledge to be filed, and each thing missing in plain words (`status`); with
+    `base_id`, for the notes base kept in loam to be intelligent too; and `soul`, the curator's soul loam ships, which
+    the screens offer a new curator."""
+    return status(conn, today, base_id, request) | {"soul": soul()}
 
 
 @owner_router.post("/reading/knowledge/setup")

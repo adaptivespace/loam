@@ -70,6 +70,7 @@
   import { connection } from '../lib/connection.svelte';
   import { drafts, draftKey } from '../lib/drafts';
   import { ago } from '../lib/format';
+  import { runsLine, type Intelligent } from '../lib/knowledgesetup';
   import {
     ACROSS, attachment, backTo, byType, diffHref, diffLines, direction, fileName, fileUrl, indexOf, madeLabel, needsHref, noteHref, noteUrl, outcomeLabel, outline, outlined,
     passageHref, passLabel, passNoteLabel, plain, renderNote, routeOf, ruleLabel, shareHtml, sorted, sourceHref, tree, vaultLink, vaultLinkMd, type Entry, type FiledNote, type Folder, type Heading, type Note,
@@ -495,11 +496,19 @@
     }
   });
 
-  // Make it intelligent (#91): while your chief of staff can't read the notes kept in loam, the list offers the short
-  // list that takes you to asking about them (MakeIntelligent.svelte); done, the vaults are read again, so Ask an agent
-  // and Change… are there at once.
+  // Make it intelligent (#91, #93): until the notes kept in loam are set up (GET /reading/knowledge/setup?base_id=, its
+  // `complete`), the list offers the short list that sets them up (MakeIntelligent.svelte); done, the vaults and the setup
+  // are read again, so Ask an agent and Change… are there at once, and the list says when the curator last ran and runs next.
   let intelligent = $state<Vault | null>(null);
   let intelligentFrom: HTMLElement | null = null;
+  let brains = $state<Record<number, Intelligent>>({});
+  function readBrains() {
+    for (const v of knowledge.vaults?.filter((x) => x.local) ?? [])
+      void api.get<Intelligent>(`/reading/knowledge/setup?base_id=${v.id}`).then((s) => (brains[v.id] = s), () => {});
+  }
+  $effect(() => {
+    if (knowledge.vaults?.some((v) => v.local)) untrack(readBrains);
+  });
 
   // No backup folder (Settings → Backups): the notes kept in loam say so, as loam's backup is their only other copy.
   let unbacked = $state(false);
@@ -1171,7 +1180,7 @@
   <NotesImport vault={importing} onclose={() => (importing = null)} onchanged={() => void knowledge.load()} />
 {/if}
 {#if intelligent}
-  <MakeIntelligent vault={intelligent} ondone={() => void knowledge.load()}
+  <MakeIntelligent vault={intelligent} ondone={() => void knowledge.load().then(readBrains)}
     onclose={() => { intelligent = null; (intelligentFrom?.isConnected ? intelligentFrom : listEl?.querySelector<HTMLElement>('input, button, a'))?.focus(); }} />
 {/if}
 
@@ -1216,9 +1225,11 @@
             {#if v.level === 'write'}<button class="btn quiet" onclick={() => (importing = v)}>Import notes</button>{/if}
           </div>
         {/if}
-        {#if v.local && v.chief_reads !== true}
+        {#if v.local && brains[v.id]?.complete}
+          <p class="intelligent" role="status"><span><strong>Intelligent.</strong> {runsLine(brains[v.id].agent?.name ?? 'The curator', brains[v.id].runs)}</span></p>
+        {:else if v.local && (brains[v.id] || v.chief_reads !== true)}
           <p class="intelligent"><button class="btn" onclick={(e) => { intelligentFrom = e.currentTarget; intelligent = v; }}>Make it intelligent</button>
-            <span>Ask an assistant about your notes.</span></p>
+            <span>Ask an assistant about your notes, and let a curator file them into a wiki.</span></p>
         {/if}
         {#if ['failing', 'needs_attention'].includes(v.health)}
           <p class="notice danger" role="alert">{v.name} isn’t syncing: <a href="#/settings/sources/{v.id}">see it in Settings</a>.</p>

@@ -102,6 +102,7 @@ describe('Providers', () => {
     expect(plan('chatgpt', 'gpt-6.1-sol')).toBe('It runs on your ChatGPT plan, with the model gpt-6.1-sol.');
     expect(plan('anthropic')).toBe('It runs on your Anthropic API key, with Claude Code’s own model, and stops a run once it costs $2.');
     expect(plan('claude')).toBe('It runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses $2 of your plan.');
+    expect(runsOn({ kind: 'claude', model: '', max_cost_usd: 2 }, 'The curator')).toBe('The curator runs on your Claude plan, with Claude Code’s own model, and stops a run once it uses $2 of your plan.');
   });
 
   it('says agents can run once a card works with a runtime the runner has', () => {
