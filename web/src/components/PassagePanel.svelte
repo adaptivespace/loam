@@ -1,13 +1,11 @@
 <script lang="ts">
   // The panel beside a note about a passage of it (ADR 0046, the mockup's version B): the passage pinned as a
-  // quote, the conversation about it, which is a chat (it's in Chat too), and a composer. An answer is a message; an
-  // edit is a card with the passage's change, Apply to note (your write, loam/passage.py) and Copy. The agent is your
-  // chief of staff unless you pick another in the header; "+ whole note" adds the note as a copy, and @ adds others
-  // (NoteFinder, over the note). At a phone's width the panel is a sheet over the whole page. The rules are lib/passage's.
-  // About the whole note (no range): its quote is the note's title, "+ whole note" is on from the start (the server
-  // sends the copy whatever it says), and a note too long to change whole says that edits need a selection.
-  // Ask only: a note no change may be applied to (a vault loam only reads, an append-only note) says so in the
-  // composer, from the start; its agent isn't offered a change (loam/passage.py `proposable`).
+  // quote, the conversation about it, which is a chat (it's in Chat too), and a composer. It only answers (#87): a
+  // change is Change… on a selection, in place; its agent isn't offered one (loam/passage.py `proposable`). A card from
+  // before, a change a reply proposed here, keeps its text with Copy. The agent is your chief of staff unless you pick
+  // another in the header; "+ whole note" adds the note as a copy, and @ adds others (NoteFinder, over the note). At a
+  // phone's width the panel is a sheet over the whole page. About the whole note (no range): its quote is the note's
+  // title, and "+ whole note" is on from the start (the server sends the copy whatever it says).
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { agentStore } from '../lib/agentstore.svelte';
@@ -16,7 +14,7 @@
   import { closed, noteKey, opens, putNote, spotAt, type AddedNote, type Option, type Spot } from '../lib/finder';
   import type { Note } from '../lib/knowledge';
   import { renderMarkdown } from '../lib/markdown';
-  import { applyBlocked, askOnly, changeOf, trimmed, type Anchor } from '../lib/passage';
+  import type { Anchor } from '../lib/passage';
   import { toast } from '../lib/toasts.svelte';
   import NoteFinder from './NoteFinder.svelte';
 
@@ -29,16 +27,10 @@
     onclose: () => void;
     /** The chat was made: its id, for the address. */
     onstarted: (id: string) => void;
-    /** The chat's anchor as it is now (an applied change moves it). */
+    /** The chat's anchor as it is now (your next message about the whole note moves it to the note's version). */
     onanchor: (a: Anchor) => void;
-    /** A change was applied: the note as it is now. */
-    onapplied: (n: Note) => void;
-    /** The note changed since the change was proposed, and the passage isn't there once: the two to show, and the change. */
-    onconflict: (c: { theirs: Note; proposed: string; text: string }) => void;
-    /** Before Apply: what you typed in the note committed; a reason not to apply, or null. */
-    ready: () => Promise<string | null>;
   };
-  let { note, anchor, chat, onclose, onstarted, onanchor, onapplied, onconflict, ready }: Props = $props();
+  let { note, anchor, chat, onclose, onstarted, onanchor }: Props = $props();
 
   const POLL_MS = 2500;
   let thread = $state<Thread | null>(null);
@@ -59,7 +51,6 @@
   const passage = $derived(thread?.anchor ?? anchor);
   const wholeNote = $derived(passage.from === null);
   const about = $derived(wholeNote ? 'About this note' : 'About this passage');
-  const only = $derived(askOnly(passage)); // no change may be applied to it
   // Who answers: the one you picked, else the chat's own agent once there's a chat, else your chief of staff, else the
   // first you may talk to.
   const agentId = $derived([picked, thread?.agent_id, agentStore.chief].find((id) => id != null && agents.some((a) => a.id === id)) ?? agents[0]?.id ?? null);
@@ -147,26 +138,6 @@
       whole = false;
     } catch (err) {
       problem = err instanceof Error ? err.message : 'Couldn’t send it.';
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function apply(m: Message) {
-    busy = true;
-    problem = '';
-    try {
-      const not = await ready();
-      if (not) return void (problem = not);
-      const got = await api.post<{ note: Note; conversation: Thread }>(`/chat/messages/${m.id}/apply`);
-      await shown(got.conversation);
-      onapplied(got.note);
-      toast('Applied to the note');
-    } catch (err) {
-      const body = err instanceof HttpError ? err.body : undefined;
-      if (err instanceof HttpError && err.status === 409 && body?.note) onconflict({ theirs: body.note as Note, proposed: String(body.proposed ?? ''), text: m.proposal?.text ?? '' });
-      else problem = err instanceof Error ? err.message : 'Couldn’t apply it.';
-      if (thread) void load(thread.id);
     } finally {
       busy = false;
     }
@@ -262,7 +233,6 @@
   <div class="scroll" bind:this={scroller}>
     {#if wholeNote}
       <blockquote class="quote">Whole note: {note.title}</blockquote>
-      {#if passage.passage === null && !only}<p class="note" role="note">Edits need a selection: select the part to change in the note and press ⌘J. Questions work on the whole note.</p>{/if}
     {:else}
       <blockquote class="quote"><span class="n" aria-hidden="true">1</span><span class="sr-only">Passage 1: </span>“{passage.passage}”</blockquote>
     {/if}
@@ -291,17 +261,11 @@
                 <p class="pending">{turnLabel(m)} <button class="btn quiet" onclick={() => act(`/chat/messages/${m.id}/stop`)} disabled={busy}>Stop</button></p>
               {/if}
               {#if m.proposal}
-                {@const p = m.proposal}
-                {@const why = applyBlocked(p, passage)}
-                {@const d = !p.applied && p.etag === passage.etag ? changeOf(passage.passage ?? '', p.text) : null}
+                {@const p = m.proposal}<!-- a card from before #87: its text, to copy; the panel applies nothing -->
                 <section class="card" aria-label="Proposed change">
                   <p class="head">Change to {wholeNote ? 'the note' : 'passage 1'}{#if p.applied} · applied{/if}</p>
-                  <p class="change">{#if d}{trimmed(d.head)}{#if d.out}<del><span class="sr-only">Taken out: </span>{d.out}</del>{/if}{#if d.in}<ins><span class="sr-only">Put in: </span>{d.in}</ins>{/if}{trimmed(d.tail, true)}{:else}<ins>{p.text}</ins>{/if}</p>
-                  <div class="actions">
-                    <button class="btn primary" onclick={() => apply(m)} disabled={!!why || busy} aria-describedby={why ? `why-${m.id}` : undefined}>Apply to note</button>
-                    <button class="btn" onclick={() => copy(p.text)}>Copy</button>
-                  </div>
-                  {#if why}<p class="why" id="why-{m.id}">{why}</p>{/if}
+                  <p class="change">{p.text}</p>
+                  <div class="actions"><button class="btn" onclick={() => copy(p.text)}>Copy</button></div>
                 </section>
               {/if}
             </li>
@@ -319,12 +283,12 @@
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     <div class="box">
       <textarea bind:this={box} bind:value={text} rows="2" maxlength="20000" aria-label={wholeNote ? 'Ask about the note' : 'Ask about the passage'} aria-haspopup="dialog"
-                placeholder={only ? 'Ask about it… @ adds a note' : 'Ask, or tell it what to change… @ adds a note'} onkeydown={keydown} oninput={typed}></textarea>
+                placeholder="Ask about it… @ adds a note" onkeydown={keydown} oninput={typed}></textarea>
       <div class="chips">
         {#if wholeNote}
           <button type="button" class="chip plain" aria-pressed="true" disabled title="The whole note goes with your first message, as a copy the agent reads">✓ whole note</button>
         {:else}
-          <span class="chip plain" title={only ? 'The passage you’re asking about' : 'The passage: the only text the agent may change'}>◎ Passage 1</span>
+          <span class="chip plain" title="The passage you’re asking about">◎ Passage 1</span>
           <button type="button" class="chip plain" aria-pressed={whole} onclick={() => (whole = !whole)}
                   title="Send the whole note with your message, as a copy the agent reads">{whole ? '✓ whole note' : '+ whole note'}</button>
         {/if}
@@ -334,7 +298,7 @@
         <button class="send" type="submit" disabled={busy || !text.trim() || agentId === null} aria-label="Send"><kbd>↵</kbd></button>
       </div>
     </div>
-    <p class="hint">{#if only}{only} It reads the notes you name.{:else}{wholeNote ? (passage.passage === null ? 'Edits need a selection' : 'The agent can change the whole note') : 'The agent can only change passage 1'}; it reads the notes you name.{/if}</p>
+    <p class="hint">It answers here, and reads the notes you name. To change text, pick Change… on a selection in the note.</p>
   </form>
 </div>
 
@@ -366,10 +330,7 @@
   .card { border: 1px solid var(--line-strong, var(--line)); border-radius: 10px; background: var(--surface); overflow: hidden; }
   .card .head { margin: 0; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); font-size: var(--fs-sm); color: var(--ink-3); }
   .change { margin: 0; padding: var(--s2) var(--s3); font: 400 16px / 1.5 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
-  del { color: var(--ink-3); text-decoration-color: var(--danger); }
-  ins { text-decoration: none; background: var(--accent-soft); color: var(--ink); border-bottom: 1.5px solid var(--accent); }
   .card .actions { display: flex; gap: var(--s2); padding: var(--s2) var(--s3) var(--s3); }
-  .why { margin: 0; padding: 0 var(--s3) var(--s3); font-size: var(--fs-sm); color: var(--ink-3); }
   .composer { position: relative; padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); }
   .box { border: 1px solid var(--line-strong, var(--line)); border-radius: 10px; background: var(--surface); padding: var(--s2) var(--s3); }
   .box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

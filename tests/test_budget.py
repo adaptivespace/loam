@@ -445,8 +445,8 @@ class Call:
 
 
 def anchored_run(w: World) -> Agent:
-    """A run of a chat about a passage of the vault's daily note, its bundle fetched: the one caller propose_change is
-    listed to. Made once, when a call first needs it, so it doesn't expire while the module's other calls run."""
+    """A change in place's run (#87) for a passage of the vault's daily note, its bundle fetched: the one caller
+    propose_change is listed to. Made once, when a call first needs it, so it doesn't expire while the module's other calls run."""
     if "proposer" not in w.ids:
         app = w.owner.app
         made = w.owner.post(f"{UI}/agents", json={"name": "proposer", "scopes": ["write"], "vault_grants": [{"vault_id": w.vault, "level": "read"}]})
@@ -455,7 +455,8 @@ def anchored_run(w: World) -> Agent:
         u16 = lambda s: len(s.encode("utf-16-le")) // 2  # noqa: E731  (the page's offsets: UTF-16 code units)
         body = note["body"]
         anchor = {"vault_id": w.vault, "path": DAILY, "from": u16(body[:200]), "to": u16(body[:300]), "passage": body[200:300], "etag": note["etag"]}
-        asked = w.owner.post(f"{UI}/chat/conversations", json={"agent_id": made.json()["id"], "text": "Expand on this", "anchor": anchor})
+        assert w.owner.put(f"{UI}/agents/chief-of-staff", json={"agent_id": made.json()["id"]}).status_code == 200
+        asked = w.owner.post(f"{UI}/chat/changes", json={"text": "Expand on this", "anchor": anchor})
         assert asked.status_code == 201, asked.text
         orchestrator = bearer(app, w.owner.post(f"{UI}/orchestrator/tokens").json()["token"])
         run = orchestrator.post(f"{API}/agents/{made.json()['id']}/runs").json()
@@ -474,7 +475,7 @@ CALLS = [
     Call("ask_memory", {"question": text(500)}),
     Call("search_episodes", {"q": "made", "limit": 20}),
     Call("keep_episode", {"text": text(600)}, error=True),  # a run's token only, as finish_ingest and finish_lint: their refusal
-    # Only an anchored chat's run is offered it: the longest proposal, then one over its limit.
+    # Only a change in place's run is offered it: the longest proposal, then one over its limit.
     Call("propose_change", {"text": "🧠" * chat.PASSAGE_MAX}, caller=anchored_run),
     Call("propose_change", {"text": "🧠" * (chat.PASSAGE_MAX + 1)}, error=True, name="over", caller=anchored_run),
     Call("user_profile", lambda w: {"operations": [{"action": "add", "text": "Prefers made-up examples in every test."}],
@@ -638,12 +639,12 @@ ARG_MAX = 128 * 1024  # Linux's MAX_ARG_STRLEN: a run's prompt is one command-li
 
 @pytest.mark.parametrize("whole", [False, True], ids=["passage", "whole-note"])
 def test_a_chat_runs_prompt_at_its_most_with_its_anchor_fits_one_command_line_argument(whole):
-    """The conversation at CONTEXT_BYTES (and its line on what was left out), a passage, or a whole short note, of
+    """The conversation at CONTEXT_BYTES (and its line on what was left out), a change in place's passage, or a whole short note, of
     PASSAGE_MAX four-byte characters on one line, a path of 1,000 and a vault's name of 60 such characters."""
     conversation = "(999 earlier messages left out, " + "x" * 400 + ")\n\n" + "x" * chat.CONTEXT_BYTES
     a = {"vault_id": 2**63 - 1, "path": "🧠" * 1_000, "passage": "🧠" * chat.PASSAGE_MAX,
          "range_from": None if whole else 0, "range_to": None if whole else 2 * chat.PASSAGE_MAX}
-    run = {"trigger": "chat", "started_at": "2026-11-18T09:00:00.000Z", "chat": conversation, "passage": passage.about(a, "🧠" * 60, None)}
+    run = {"trigger": "chat", "started_at": "2026-11-18T09:00:00.000Z", "chat": conversation, "passage": passage.about(a, "🧠" * 60, None, edit=not whole)}
     assert len(bundle.run_prompt(run).encode()) <= ARG_MAX
 
 

@@ -14,7 +14,9 @@ agent_id, vault_id, path, reason, at?} is a source a curator's run couldn't plac
 run, reported now or `at` (a day the changelog's Show older reaches). POST /e2e/ingest/take {document_id, agent_id} is a run of that agent taking a queued article, as
 ingest_inputs does from a run. POST /e2e/lint/review {job_id, agent_id, vault_id, path, rule, reason} is a vault lint's
 problem a run sent you, as finish_lint records one. PUT /e2e/desk/sparks/<id>/check-in {at} moves a Desk spark's
-check-in to `at`, as the weeks passing would. The routes live here only, never in loam.app.
+check-in to `at`, as the weeks passing would. PUT /e2e/chat/messages/<id>/proposal {text} gives a panel's reply the
+proposal it could have had before #87 (a card from before: the panel proposes nothing now). The routes live here only,
+never in loam.app.
 Usage: server.py PORT (0: one the OS picks, which uvicorn logs).
 
 Save a web page and feeds read a fake public web, here in this process: names of `.example` resolve to a
@@ -348,6 +350,14 @@ def briefing_html(briefing_id: int, fields: dict = Body()) -> Response:  # a bri
 def desk_check_in(spark_id: int, fields: dict = Body()) -> Response:  # a spark whose check-in is due: its date moved, as weeks passing would
     with closing(db.connect(app.state.settings.db_path)) as conn, db.write(conn):
         conn.execute("UPDATE desk_spark SET check_in_at = ? WHERE id = ?", (fields["at"], spark_id))
+    return Response(status_code=204)
+
+
+@app.put("/e2e/chat/messages/{message_id}/proposal")
+def chat_proposal(message_id: str, fields: dict = Body()) -> Response:  # an old card: a panel's proposal from before #87
+    with closing(db.connect(app.state.settings.db_path)) as conn, db.write(conn):
+        conn.execute("UPDATE chat_message SET proposal = ?, proposal_etag = (SELECT a.etag FROM chat_anchor a WHERE a.conversation_id ="
+                     " chat_message.conversation_id) WHERE id = ?", (fields["text"], message_id))
     return Response(status_code=204)
 
 

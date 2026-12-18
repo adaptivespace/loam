@@ -148,7 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agents.owner_router, prefix="/ui/api", dependencies=owner_only)
     app.include_router(runs.owner_router, prefix="/ui/api", dependencies=owner_only)
     app.include_router(chat.owner_router, prefix="/ui/api", dependencies=owner_only)  # chat with agents: yours alone
-    app.include_router(passage.owner_router, prefix="/ui/api", dependencies=owner_only)  # applying a passage's change: yours alone
+    app.include_router(passage.owner_router, prefix="/ui/api", dependencies=owner_only)  # a change in place of a passage: yours alone
     app.include_router(memory.owner_router, prefix="/ui/api", dependencies=owner_only)  # what agents remember, on User & Memory
     app.include_router(user_md.owner_router, prefix="/ui/api", dependencies=owner_only)  # USER.md, on User & Memory: yours alone
     app.include_router(bundle.owner_router, prefix="/ui/api", dependencies=owner_only)  # export to your Mac
@@ -198,7 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                    github_read.router, github_read.api_router,  # GitHub: the github scope, then the repository's own grant
                    github_act.api_router,  # acting on GitHub: the github scope, then the policy (an act grant first)
                    desk.router,  # the Desk: an agent publishes a spark's page, with the reading scope
-                   passage.api_router):  # propose_change: an anchored chat's run, for its own turn
+                   passage.api_router):  # propose_change: a change in place's run, for its own turn
         app.include_router(router, prefix=tokens.PREFIX, dependencies=[Depends(tokens.bind_run), Depends(tokens.require_token)])
     app.include_router(runs.api_router, prefix=tokens.PREFIX, dependencies=[Depends(tokens.bind_run), Depends(tokens.require_run_access)])
     app.include_router(push.api_router, prefix=tokens.PREFIX)  # a push token's one route: its own require_push

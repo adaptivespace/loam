@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { noteHtml } from './knowledge';
 import { frontOf } from './noteedit';
-import { applyBlocked, changedWords, changeOff, changeOf, fromReading, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc, trimmed, type Anchor } from './passage';
+import { changedWords, changeOff, changeOf, fromReading, overMax, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc } from './passage';
 
 const FRONT = '---\ntitle: Decision memory\n---\n';
 const REST = '🧩 Teams forget why. A decision log keeps the reasons. It costs five minutes.\n';
@@ -44,25 +44,11 @@ describe('the anchor in the editor', () => {
   });
 });
 
-describe('a proposed change as the card shows it', () => {
+describe('a change as one span', () => {
   it('keeps the words both have and marks what is taken out and put in', () => {
     expect(changeOf('A log keeps the reasons. It costs five minutes.', 'A log keeps the reasons. Written at the time, it costs five minutes.'))
       .toEqual({ head: 'A log keeps the reasons. ', out: 'It', in: 'Written at the time, it', tail: ' costs five minutes.' });
     expect(changeOf('Short.', 'Short. And more.')).toEqual({ head: 'Short.', out: '', in: ' And more.', tail: '' });
-  });
-
-  it('cuts a long run of kept words, with an ellipsis', () => {
-    expect(trimmed('one two three four five six seven eight nine ten ', false, 3)).toBe('… eight nine ten ');
-    expect(trimmed('one two three four', true, 2)).toBe('one two …');
-    expect(trimmed('one two', false, 3)).toBe('one two');
-  });
-
-  it('says why Apply to note is off', () => {
-    const anchor: Anchor = { vault_id: 1, path: 'a.md', from: 0, to: 1, passage: 'x', etag: 'a'.repeat(40), blocked: null };
-    expect(applyBlocked({ text: 'y', etag: anchor.etag, applied: false }, anchor)).toBeNull();
-    expect(applyBlocked({ text: 'y', etag: anchor.etag, applied: true }, anchor)).toBe('Applied to the note');
-    expect(applyBlocked({ text: 'y', etag: 'b'.repeat(40), applied: false }, anchor)).toMatch(/Another change/);
-    expect(applyBlocked({ text: 'y', etag: anchor.etag, applied: false }, { ...anchor, blocked: { code: 'append_only', message: 'Additions only' } })).toBe('Additions only');
   });
 });
 
@@ -274,14 +260,28 @@ describe('a change in place', () => {
     expect(after.slice(got[0].from, got[0].to)).toMatch(/^x5 .* x2000$/);
   });
 
+  it('counts a selection for its 5,000 characters as loam does: the note’s own line endings, code points', () => {
+    const lines = Array.from({ length: 100 }, () => 'x'.repeat(49)), doc = `${lines.join('\n')}\n`; // 5,000 in the editor
+    expect(doc.length).toBe(5_000);
+    expect(overMax(doc, 0, doc, 0, doc.length)).toBe(false);
+    const crlf = doc.replace(/\n/g, '\r\n'); // the same note saved with \r\n: 5,100 as loam counts it
+    expect(overMax(crlf, 0, doc, 0, doc.length)).toBe(true);
+    const front = '---\r\na: b\r\n---\r\n';
+    expect(overMax(front + crlf, front.length, doc, 0, 4_900)).toBe(false); // after the frontmatter: 4,998 with its 98 \r\n
+    expect(overMax(crlf, 0, `${doc}typed`, 0, 5_001)).toBe(true); // edits not saved yet: the editor's own text
+    const emoji = '🧩'.repeat(5_000); // 10,000 UTF-16 code units, 5,000 code points
+    expect(overMax(emoji, 0, emoji, 0, emoji.length)).toBe(false);
+  });
+
   it('says why Change… is off, or nothing', () => {
-    const on = { editable: true, generated: false, chief: true, privateNote: false, waiting: false };
+    const on = { editable: true, generated: false, chief: true, privateNote: false, long: false, waiting: false };
     expect(changeOff(on)).toBeNull();
     expect(changeOff({ ...on, editable: false })).toBe('This note takes no changes here');
     expect(changeOff({ ...on, generated: true })).toBe('This note takes no changes here');
     expect(changeOff({ ...on, chief: null })).toMatch(/^Pick a chief of staff/);
     expect(changeOff({ ...on, chief: false })).toMatch(/can’t read this vault/);
     expect(changeOff({ ...on, privateNote: true })).toMatch(/#private/);
+    expect(changeOff({ ...on, long: true })).toBe('The selection is over 5,000 characters: select less to change it, or ask an agent about it');
     expect(changeOff({ ...on, waiting: true })).toBe('A change to this note is on its way');
   });
 });

@@ -35,17 +35,18 @@
   // is told so when it opens); Tab and Shift+Tab stay the editor's, indenting and dedenting, as a list needs.
   // Esc, a press elsewhere or the selection going closes it, and the focus is back in the editor when you leave it by the
   // keys.
-  // #/knowledge/<vault>/n/<path>?chat=<id> opens the note with that chat's panel, as Chat links to it. An edit the agent
-  // proposes is applied from its card, and a note changed since shows the two side by side (NoteConflict).
+  // #/knowledge/<vault>/n/<path>?chat=<id> opens the note with that chat's panel, as Chat links to it. The panel only
+  // answers (#87): a change is Change…, below.
   // A note that opens without its editor (a vault loam only reads, an append-only note) is asked about the same way,
   // from a selection in its reading view (mapped to the note by where each rendered part is, lib/passage `fromReading`)
-  // or whole, and the panel is ask-only: no change can be applied to it, so its agent isn't offered one.
+  // or whole.
   // Share (ADR 0015 § Notes): a public link to the note as it's saved (what you typed is saved first), as a Reader
   // article is shared (ShareLink): a copy made now, rendered for the page (lib/knowledge shareHtml), from a vault loam
   // may write or only reads. Never a note hidden from agents: the server refuses it.
   // Only while an agent may read the note (GET /vaults `agent_reads`, the server's own rule, and the note not hidden from
   // agents): else no Ask an agent, no ⌘J and no selection's menu (#90).
-  // Change… (#87): the selection's menu's first item, which ⌘J focuses when text is selected in the editor. A field at
+  // Change… (#87): the selection's menu's first item, which ⌘J focuses when text is selected in the editor; the whole
+  // note is changed by selecting all of it, within PASSAGE_MAX, as any selection (past it Change… is off). A field at
   // the selection, "Describe your change", or a preset, asks your chief of staff (POST /chat/changes, a request kept out
   // of Chat); the passage shimmers, with Stop, and the rest stays editable. The proposal replaces the passage as one step,
   // the words it put in marked, with an Undo · Done bar: nothing is autosaved while the bar is untouched (lib/notesave
@@ -89,7 +90,7 @@
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
-  import { blockedFor, changedWords, changeOff, ends, fromReading, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
+  import { changedWords, changeOff, ends, fromReading, overMax, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
   import '../mockups/fonts';
 
   type Tab = 'notes' | 'types' | 'changes';
@@ -158,7 +159,6 @@
     }
     untrack(() => leave()); // another note, or none: what you typed in this one is committed as you go
     asking = null;
-    passageClash = null;
     came = [];
     if (r.view === 'note') {
       note = null;
@@ -629,16 +629,13 @@
   // --- a passage's panel -------------------------------------------------------------------------------------------
 
   let asking = $state<{ anchor: Anchor; chat: string | null } | null>(null);
-  // `from`: the panel it came from, when the panel closed for it (a phone), to go back to.
-  let passageClash = $state<{ theirs: Note; proposed: string; text: string; from?: { anchor: Anchor; chat: string | null } } | null>(null);
   let mark = $state<{ from: number; to: number; n: number } | null>(null);
 
   /** Where the editor's text starts in the file: after the frontmatter, unless it shows the raw file. */
   const editorStart = (body: string) => (raw ? 0 : frontOf(body)[0].length);
 
-  /** The whole note as a chat's anchor: no range, and its text as the passage while it's short enough to change. */
-  const wholeOf = (n: Note, blocked: Anchor['blocked']): Anchor =>
-    ({ vault_id: n.vault_id, path: n.path, from: null, to: null, passage: [...n.body].length <= PASSAGE_MAX ? n.body : null, etag: n.etag, blocked }); // code points, as the server counts
+  /** The whole note as a chat's anchor, before the chat is made: no range; the server's anchor brings its passage. */
+  const wholeOf = (n: Note): Anchor => ({ vault_id: n.vault_id, path: n.path, from: null, to: null, passage: null, etag: n.etag });
 
   /** The passage selected, as a chat's anchor; nothing selected, the whole note. In the editor, committed first, so
    *  it's a range of the note as it's saved; a note without its editor, from its reading view. */
@@ -653,15 +650,15 @@
     if (!note || !saver || saver.state !== 'saved' || (!whole && !sel)) {
       return toast(`Save your changes first: ${whole ? 'the agent reads the note' : 'the passage has to be in the note'} as it’s saved`, { tone: 'error' });
     }
-    if (whole || !sel) return void (asking = { anchor: wholeOf(note, null), chat: null });
-    openAnchor(passage(note, toBody(note.body, editorStart(note.body), sel.doc, sel.from, sel.to), null));
+    if (whole || !sel) return void (asking = { anchor: wholeOf(note), chat: null });
+    openAnchor(passage(note, toBody(note.body, editorStart(note.body), sel.doc, sel.from, sel.to)));
   }
 
   /** The selection's range of the note as its anchor, or why not. */
-  function passage(n: Note, r: { from: number; to: number; passage: string } | null, blocked: Anchor['blocked']): Anchor | string {
+  function passage(n: Note, r: { from: number; to: number; passage: string } | null): Anchor | string {
     if (!r) return 'Select the passage again: the note changed';
-    if (r.passage.length > PASSAGE_MAX) return `Select less: a passage is at most ${PASSAGE_MAX.toLocaleString('en-GB')} characters`;
-    return { vault_id: n.vault_id, path: n.path, from: r.from, to: r.to, passage: r.passage, etag: n.etag, blocked };
+    if ([...r.passage].length > PASSAGE_MAX) return `Select less: a passage is at most ${PASSAGE_MAX.toLocaleString('en-GB')} characters`;
+    return { vault_id: n.vault_id, path: n.path, from: r.from, to: r.to, passage: r.passage, etag: n.etag };
   }
 
   /** The panel for this anchor, or the toast that says why there's none. */
@@ -676,8 +673,7 @@
     const text = n.text.replace(/\r\n?/g, '\n');
     const got = fromReading(text, bodyEl, picked.start, picked.end, picked.selected);
     if ('error' in got) return got.error;
-    const blocked = blockedFor(vaultNow?.level !== 'write', appendOnly);
-    return passage(n, n.body.endsWith(n.text) ? toBody(n.body, n.body.length - n.text.length, text, got.from, got.to) : null, blocked);
+    return passage(n, n.body.endsWith(n.text) ? toBody(n.body, n.body.length - n.text.length, text, got.from, got.to) : null);
   }
 
   /** A note without its editor: asked only, about the selection in its reading view (as it was when its menu
@@ -685,7 +681,7 @@
   function askReading(n: Note) {
     const pick = readingPick(n) ?? (held?.note === n ? held.pick : null);
     held = null;
-    openAnchor(pick ?? wholeOf(n, blockedFor(vaultNow?.level !== 'write', appendOnly)));
+    openAnchor(pick ?? wholeOf(n));
   }
 
   /** The panel closed: the note's own address again, without the chat. */
@@ -698,15 +694,6 @@
     void tick().then(() => editor?.focus()); // back where you selected the passage
   }
 
-  /** A panel open again (a conflict's Back to the chat), its chat in the address. */
-  function openPanel(a: { anchor: Anchor; chat: string | null }) {
-    asking = a;
-    if (note && a.chat) {
-      history.replaceState(history.state, '', passageHref(note.vault_id, note.path, a.chat));
-      hash = location.hash;
-    }
-  }
-
   // #/…?chat=<id>, from Chat: that chat's panel, its passage marked.
   $effect(() => {
     const r = route, n = note;
@@ -716,7 +703,7 @@
       if (asking?.chat === id) return;
       api.get<Thread>(`/chat/conversations/${id}`).then((t) => {
         if (route.view !== 'note' || route.chat !== id) return;
-        // Only this note's chat: a stale or made-up link mustn't open another note's passage here, where Apply would act on it.
+        // Only this note's chat: a stale or made-up link mustn't open another note's passage here, marked in this one.
         if (t.anchor?.vault_id === route.vault && t.anchor.path === route.path) asking = { anchor: t.anchor, chat: id };
         else {
           toast('That chat isn’t about a passage of this note', { tone: 'error' });
@@ -746,8 +733,11 @@
   let selMenuRef = $state<InkMenu>();
   let noteSection = $state<HTMLElement>();
   let bodyEl = $state<HTMLElement>(); // the reading view
+  let selLong = $state(false); // the editor's selection, when its menu was placed, is over PASSAGE_MAX: Change… is off
   /** Under the selection's end, or above its start when there's no room below; kept in the note's visible part. */
   function placeMenu() {
+    const sel = editable ? editor?.selected() : null;
+    selLong = !!sel && !!note && overMax(note.body, editorStart(note.body), sel.doc, sel.from, sel.to);
     const box = editable ? editor?.selectionBox() : readingBox(), room = noteSection?.getBoundingClientRect(), seen = pane?.getBoundingClientRect();
     if (!box || !room || !seen) return void (selMenu = null);
     const [w, h] = [selMenuEl?.offsetWidth ?? 200, selMenuEl?.offsetHeight ?? 40];
@@ -869,7 +859,7 @@
   const keyOf = (n: Note) => `${n.vault_id}:${n.path}`;
   const changeWhy = $derived(note ? changeOff({
     editable, generated: under(note.path, vaultNow?.generated_indexes ?? []), chief: vaultNow?.chief_reads,
-    privateNote: !!note.private && vaultNow?.source_level !== 'private', waiting: inline?.phase === 'waiting',
+    privateNote: !!note.private && vaultNow?.source_level !== 'private', long: !!selMenu && selLong, waiting: inline?.phase === 'waiting',
   }) : null);
 
   /** Change… in the menu: the field at the selection, or why not. */
@@ -908,7 +898,7 @@
     if (!n || keyOf(n) !== key || editor !== ed || saver !== s || s.state !== 'saved' || !sel) {
       return toast('Save your changes first: the passage has to be in the note as it’s saved', { tone: 'error' });
     }
-    const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to), null);
+    const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to));
     if (typeof a === 'string') return toast(a, { tone: 'error' });
     ed.startChange(sel.from, sel.to);
     ed.select(sel.to, sel.to); // the caret after it: no selection, so no menu on it while it shimmers
@@ -956,7 +946,7 @@
    *  note's editor), or shown with Copy (it changed meanwhile), or the reply that proposed none, or why it failed. */
   function arrived(id: string, t: Thread) {
     const c = inline, reply = t.messages.at(-1);
-    if (!c || c.chat !== id || c.phase !== 'waiting' || !reply || reply.author_id === t.messages[0]?.author_id || onItsWay(reply)) return;
+    if (!c || c.chat !== id || c.phase !== 'waiting' || !reply || reply.id !== c.turn || onItsWay(reply)) return; // its own turn's reply only
     const ed = editor;
     if (onBar()) void tick().then(() => barEl?.querySelector<HTMLElement>('button')?.focus()); // Stop gone: Undo, or Close
     if (reply.state === 'failed') {
@@ -1081,13 +1071,6 @@
     });
   });
 
-  /** Before a change is applied: what you typed is committed, so applying it never loses it. A reason not to, or null. */
-  async function readyToApply(): Promise<string | null> {
-    if (!editable) return 'This note can’t be changed here'; // asked about only
-    await saver?.commit();
-    return saver && saver.state !== 'saved' ? (local ? 'Save your changes first' : 'Save your changes first: they haven’t reached GitHub yet') : null;
-  }
-
   /** What Share sends: the note as it's saved, rendered for the page; what you typed is saved first, or nothing is sent. */
   async function toShare() {
     await saver?.commit();
@@ -1101,14 +1084,6 @@
       return null;
     }
     return n && { vault: n.vault_id, path: n.path, etag: n.etag, html: shareHtml(n.text, n.vault_id) };
-  }
-
-  /** A change applied: the note as it is now, in a new editor. */
-  function applied(n: Note) {
-    note = n;
-    knowledge.keep(n);
-    saver?.reset(n);
-    show(n.body, raw);
   }
 
   const noteLine = (n: Note, v: Vault | undefined) =>
@@ -1420,16 +1395,6 @@
             {#if note.frontmatter_invalid}<p class="notice warn">Its frontmatter can’t be read: the header above may be missing something.</p>{/if}
             {#if note.truncated}
               <p class="notice">{local ? 'This note is over 2 MB, too large to open here.' : 'This note is over 2 MB: open it in Obsidian.'}</p>
-            {:else if editable && passageClash}
-              {@const pc = passageClash}
-              <NoteConflict title="The change no longer fits the note" left={{ label: 'The change, on the note as you asked', text: pc.proposed }}
-                right={{ label: 'The note as it is now', text: pc.theirs.body }}
-                explain="The note changed after the agent proposed this, and the passage isn’t there once as it was. Nothing was changed: copy the new text, or ask again from the note as it is."
-                actions={[
-                  { label: 'Copy the change', run: () => void navigator.clipboard.writeText(pc.text).then(() => toast('Copied')) },
-                  { label: 'Back to the note', primary: true, run: () => { applied(pc.theirs); passageClash = null; } }, // pc is read lazily: before it's cleared
-                  ...(pc.from && !asking ? [{ label: 'Back to the chat', run: () => pc.from && openPanel(pc.from) }] : []),
-                ]} />
             {:else if editable && saver?.clash}
               {@const c = saver.clash}
               <NoteConflict title="Changed elsewhere while you edited" left={{ label: 'Yours', text: c.mine }} right={{ label: 'Theirs, as it is now', text: c.theirs.body }}
@@ -1560,21 +1525,14 @@
     {/if}
     {#if asking && note && route.view === 'note'}
       {#key asking.chat ?? 'new'}
-        <PassagePanel {note} anchor={asking.anchor} chat={asking.chat} onclose={closePanel} ready={readyToApply}
+        <PassagePanel {note} anchor={asking.anchor} chat={asking.chat} onclose={closePanel}
           onstarted={(id) => {
             if (asking) asking = { ...asking, chat: id };
             if (note) { history.replaceState(history.state, '', passageHref(note.vault_id, note.path, id)); hash = location.hash; }
           }}
           onanchor={(a) => {
             const was = asking?.anchor;
-            if (asking && (!was || was.etag !== a.etag || was.from !== a.from || was.to !== a.to || was.blocked?.code !== a.blocked?.code)) asking = { ...asking, anchor: a };
-          }}
-          onapplied={applied}
-          onconflict={(c) => {
-            // A phone's sheet covers the note: it closes so the two show, and Back to the chat opens it again.
-            if (!matchMedia('(max-width: 760px)').matches) return void (passageClash = c);
-            passageClash = { ...c, from: asking ?? undefined };
-            closePanel();
+            if (asking && (!was || was.etag !== a.etag || was.from !== a.from || was.to !== a.to)) asking = { ...asking, anchor: a };
           }} />
       {/key}
     {/if}

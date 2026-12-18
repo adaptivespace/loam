@@ -637,7 +637,7 @@
                       <div class="md">{@html md(m.id, m.text)}</div>
                       {#if m.proposal && thread.anchor}
                         <p class="proposed muted">{m.proposal.applied ? 'Its change to the passage is in the note.' : 'It proposed a change to the passage:'}
-                          <a href={passageHref(thread.anchor.vault_id, thread.anchor.path, thread.id)}>{m.proposal.applied ? 'Open the note' : 'Review it in the note'}</a></p>
+                          <a href={passageHref(thread.anchor.vault_id, thread.anchor.path, thread.id)}>Open the note</a></p>
                       {/if}
                       {@render after(m)}
                     {:else if m.state === 'failed'}

@@ -3,14 +3,15 @@ import { expect, freshCode, test } from './fixtures';
 import { facesLoaded, writeHeaders } from './helpers';
 
 // Ask an agent about a passage of a note (ADR 0046, version B): select it in the editor, ask in the panel beside the
-// note (a sheet on a 360px phone), and get an answer with the note as it was; or ask for a change naming two notes with @,
-// and apply it from its card; and a note changed since shows the conflict. The orchestrator's and the runner's sides are
-// stubbed with their tokens, as chat.spec.ts does. A vault of its own (server.py's Passages.git); each test writes the
-// note it asks about, so a test never meets another's change.
+// note (a sheet on a 360px phone), and get an answer with the note as it was, naming other notes with @. The panel only
+// answers (#87): no run of it is offered a change, and a card from before keeps its text with Copy and no Apply. The
+// orchestrator's and the runner's sides are stubbed with their tokens, as chat.spec.ts does. A vault of its own
+// (server.py's Passages.git); each test writes the note it asks about, so a test never meets another's change.
 
 const PASSAGE = 'A decision log keeps the reasons next to the outcome.';
 const BODY = `---\ntitle: Decision memory\n---\n# Decision memory\n\n🧩 Teams forget why they decided something. ${PASSAGE} Written at the time, it costs five minutes.\n\nThe log only pays off if people read it.\n`;
 const NEW = 'A decision log keeps the reasons next to the outcome, and the weekly review is where it gets read.';
+const HINT = 'It answers here, and reads the notes you name. To change text, pick Change… on a selection in the note.';
 const at = (vault: number, path: string) => `/ui/api/vaults/${vault}/notes/${path.split('/').map(encodeURIComponent).join('/')}`;
 
 type Setup = { vault: number; path: string; id: number; name: string; tokenId: number; auth: Record<string, string>; headers: Record<string, string>; starter: APIRequestContext };
@@ -105,20 +106,17 @@ async function ask(page: Page, label: string, s: Setup): Promise<Locator> {
   return panel;
 }
 
-/** The orchestrator's and the runner's part: the waiting turn's run, its bundle; `propose` its change; then its reply.
- *  `askOnly`: the run has no propose_change tool, is told to propose none, and a proposal is refused. */
-async function run(s: Setup, reply: string, propose?: string, quoted: string | null = `> ${PASSAGE}`, askOnly = false) {
+/** The orchestrator's and the runner's part: the waiting turn's run, its bundle; then its reply. A panel's run is
+ *  never offered a change (#87): no propose_change tool, told it can't change the note, and a proposal is refused. */
+async function run(s: Setup, reply: string, quoted: string | null = `> ${PASSAGE}`) {
   const r = await (await s.starter.post(`/api/v1/agents/${s.id}/runs`, { headers: s.auth })).json();
   const own = { Authorization: `Bearer ${r.run_token}` };
   const bundle = await (await s.starter.get(`/api/v1/runs/${r.run_id}/bundle`, { headers: own })).json();
   if (quoted) expect(bundle.prompt).toContain(quoted); // the passage, quoted, in its prompt
-  if (propose) expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: propose } })).status()).toBe(200);
-  if (askOnly) {
-    expect(bundle.prompt).toContain('propose none');
-    const listed = await (await s.starter.post('/mcp', { headers: own, data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).json();
-    expect(listed.result.tools.map((t: { name: string }) => t.name)).not.toContain('propose_change');
-    expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: 'Changed.' } })).status()).toBe(404);
-  }
+  expect(bundle.prompt).toContain("You can't change the note from this chat"); // the panel only answers
+  const listed = await (await s.starter.post('/mcp', { headers: own, data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).json();
+  expect(listed.result.tools.map((t: { name: string }) => t.name)).not.toContain('propose_change');
+  expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: 'Changed.' } })).status()).toBe(404);
   expect((await s.starter.post(`/api/v1/runs/${r.run_id}/end`, { headers: s.auth, data: { status: 'ok', reply } })).status()).toBe(200);
   return bundle;
 }
@@ -143,6 +141,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await run(s, 'An ADR is a decision log with a fixed form, for architecture.');
       await expect(panel.locator('.reply').getByText('An ADR is a decision log with a fixed form')).toBeVisible();
       await expect(panel.getByRole('region', { name: 'Proposed change' })).toHaveCount(0);
+      await expect(panel.locator('.hint')).toHaveText(HINT); // it answers; a change is Change…
       expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(BODY); // the text stays as it is
 
       // In Chat as any chat; opening the note from there brings the panel back, the passage marked.
@@ -170,7 +169,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await expect(page).not.toHaveURL(/\?chat=/);
       await expect(page.getByRole('region', { name: 'Note' }).getByRole('textbox', { name: 'The note' })).toBeFocused();
 
-      // Another note's address with this chat: not opened there, where Apply would act on the wrong note.
+      // Another note's address with this chat: not opened there, on the wrong note.
       await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent('Concepts/Weekly review.md')}?chat=${chat}`);
       await expect(page.getByRole('status').or(page.getByRole('alert')).filter({ hasText: 'isn’t about a passage of this note' })).toBeVisible();
       await expect(passagePanel(page, label)).toHaveCount(0);
@@ -180,13 +179,14 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
     }
   });
 
-  test(`select a passage, ask for a change naming two notes with @, and apply it (${label})`, async ({ page, playwright, baseURL }) => {
+  test(`select a passage, ask naming two notes with @: an answer, and no change offered (${label})`, async ({ page, playwright, baseURL }) => {
     test.setTimeout(60_000);
     await page.setViewportSize(viewport);
     const s = await setUp(page, playwright, baseURL, label);
     try {
       const panel = await ask(page, label, s);
       const box = panel.getByLabel('Ask about the passage');
+      await expect(box).toHaveAttribute('placeholder', 'Ask about it… @ adds a note');
       const finder = page.getByRole('dialog', { name: 'Add a note or agent' });
       await box.pressSequentially('Expand on this using @');
       await expect(finder).toBeVisible();
@@ -202,59 +202,43 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await box.press('Enter');
       await expect(panel.locator('.mine').getByRole('list', { name: 'Notes' }).getByRole('listitem')).toHaveText(['▤ Weekly review', '▤ Architecture decision records']);
 
-      const bundle = await run(s, 'Expanded it from your two notes.', NEW);
+      const bundle = await run(s, `Here it is, from your two notes: ${NEW}`);
       expect(bundle.chat_files.files.map((f: { path: string }) => f.path.split('/')[1]).sort()).toEqual(['Architecture decision records.md', 'Weekly review.md']);
-      const card = panel.getByRole('region', { name: 'Proposed change' });
-      await expect(card.locator('ins')).toContainText(', and the weekly review is where it gets read.');
-      await card.getByRole('button', { name: 'Apply to note' }).click();
-      await expect(card.getByRole('button', { name: 'Apply to note' })).toBeDisabled();
-      await expect(card).toContainText('Applied to the note');
-      expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(BODY.replace(PASSAGE, NEW));
-      if (label === 'desktop') {
-        await expect(page.locator('.cm-passage')).toHaveText(NEW); // the anchor moved with it
-      } else {
-        await panel.getByRole('button', { name: 'Close panel' }).click();
-      }
-      await expect(page.getByRole('region', { name: 'Note' }).getByRole('textbox', { name: 'The note' })).toContainText(NEW);
-    } finally {
-      await tearDown(page, s);
-    }
-  });
-
-  test(`a change to a note changed since, where the passage isn't any more, shows the conflict (${label})`, async ({ page, playwright, baseURL }) => {
-    test.setTimeout(60_000);
-    await page.setViewportSize(viewport);
-    const s = await setUp(page, playwright, baseURL, label);
-    try {
-      const panel = await ask(page, label, s);
-      const box = panel.getByLabel('Ask about the passage');
-      await box.fill('Make it longer');
-      await box.press('Enter');
-      await expect(page).toHaveURL(/\?chat=/);
-      await run(s, 'Longer.', NEW);
-      // Meanwhile the passage itself changed elsewhere (Obsidian, GitHub): the change no longer fits.
-      const now = await (await page.request.get(at(s.vault, s.path))).json();
-      const theirs = BODY.replace(PASSAGE, 'A decision log keeps reasons.');
-      expect((await page.request.put(at(s.vault, s.path), { headers: s.headers, data: { body: theirs, etag: now.etag } })).status()).toBe(200);
-      await panel.getByRole('region', { name: 'Proposed change' }).getByRole('button', { name: 'Apply to note' }).click();
-      const conflict = page.getByRole('region', { name: 'The change no longer fits the note' });
-      await expect(conflict).toBeVisible();
-      await expect(conflict).toContainText('The note as it is now');
-      expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(theirs); // nothing was written
-      if (label === 'phone') { // the sheet closed for the two to show; Back to the chat opens it again
-        await expect(panel).toHaveCount(0);
-        await conflict.getByRole('button', { name: 'Back to the chat' }).click();
-        await expect(panel).toBeVisible();
-        await expect(page).toHaveURL(/\?chat=/);
-        await panel.getByRole('button', { name: 'Close panel' }).click();
-      } else await expect(conflict.getByRole('button', { name: 'Back to the chat' })).toHaveCount(0); // it's open beside it
-      await conflict.getByRole('button', { name: 'Back to the note' }).click();
-      await expect(page.getByRole('region', { name: 'Note' }).getByRole('textbox', { name: 'The note' })).toContainText('A decision log keeps reasons.');
+      await expect(panel.locator('.reply').getByText('the weekly review is where it gets read')).toBeVisible(); // new text in its reply
+      await expect(panel.getByRole('region', { name: 'Proposed change' })).toHaveCount(0);
+      await expect(panel.getByRole('button', { name: /Apply/ })).toHaveCount(0);
+      expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(BODY);
     } finally {
       await tearDown(page, s);
     }
   });
 }
+
+test('a card from before the panel only answered keeps its text and Copy, with no Apply', async ({ page, playwright, baseURL }) => {
+  test.setTimeout(60_000);
+  const s = await setUp(page, playwright, baseURL, 'old card');
+  try {
+    const panel = await ask(page, 'desktop', s);
+    const box = panel.getByLabel('Ask about the passage');
+    await box.fill('Make it longer');
+    await box.press('Enter');
+    await expect(page).toHaveURL(/\?chat=/);
+    await run(s, 'Longer.');
+    await expect(panel.locator('.reply').getByText('Longer.')).toBeVisible();
+    const chat = page.url().split('?chat=')[1];
+    const reply = (await (await page.request.get(`/ui/api/chat/conversations/${chat}`)).json()).messages.at(-1).id as string;
+    expect((await page.request.put(`/e2e/chat/messages/${reply}/proposal`, { data: { text: NEW } })).status()).toBe(204);
+    await page.reload();
+    const card = panel.getByRole('region', { name: 'Proposed change' });
+    await expect(card).toContainText('Change to passage 1');
+    await expect(card.locator('.change')).toHaveText(NEW);
+    await expect(card.getByRole('button')).toHaveText(['Copy']); // Copy alone: no Apply
+    expect((await page.request.post(`/ui/api/chat/messages/${reply}/apply`, { headers: s.headers })).status()).toBe(404); // nor its route
+    expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(BODY);
+  } finally {
+    await tearDown(page, s);
+  }
+});
 
 // --- the selection's menu and the whole note ---------------------------------------------------------------------
 
@@ -409,7 +393,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
 
 const LONG = `---\ntitle: Long memory\n---\n# Long memory\n\n${'A decision log is read before a question is opened again. '.repeat(100)}\n`;
 
-test('Ctrl/Cmd+J with nothing selected asks about the whole note: an answer, and a change applied to a short one', async ({ page, playwright, baseURL }) => {
+test('Ctrl/Cmd+J with nothing selected asks about the whole note: an answer, and no change offered', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'whole');
   try {
@@ -427,28 +411,18 @@ test('Ctrl/Cmd+J with nothing selected asks about the whole note: an answer, and
     await box.fill('What is this note about?');
     await box.press('Enter');
     await expect(page).toHaveURL(/\?chat=/);
-    const bundle = await run(s, 'Why decisions need their reasons written down.', undefined, '> 🧩 Teams forget why they decided something.');
+    const bundle = await run(s, 'Why decisions need their reasons written down.', '> 🧩 Teams forget why they decided something.');
     expect(bundle.prompt).toContain('whole note');
     expect(bundle.chat_files.files.map((f: { path: string }) => f.path.split('/')[1])).toEqual([s.path.split('/')[1]]); // a copy, as @ adds one
     await expect(panel.locator('.reply').getByText('Why decisions need their reasons written down.')).toBeVisible();
-
-    await box.fill('Make it shorter');
-    await box.press('Enter');
-    await expect(panel.locator('.mine')).toHaveCount(2); // its turn waits: the run can take it
-    const shorter = BODY.replace(' Written at the time, it costs five minutes.', '');
-    await run(s, 'Shorter.', shorter, null);
-    const card = panel.getByRole('region', { name: 'Proposed change' });
-    await expect(card).toContainText('Change to the note');
-    await card.getByRole('button', { name: 'Apply to note' }).click();
-    await expect(card).toContainText('Applied to the note');
-    expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(shorter);
-    await expect(editorOf(page)).not.toContainText('it costs five minutes');
+    await expect(panel.getByRole('region', { name: 'Proposed change' })).toHaveCount(0);
+    await expect(panel.locator('.hint')).toHaveText(HINT);
   } finally {
     await tearDown(page, s);
   }
 });
 
-test('a long note asked about whole says edits need a selection, and questions still get an answer', async ({ page, playwright, baseURL }) => {
+test('a long note asked about whole gets an answer; its selection\'s menu follows the scroll', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'long');
   try {
@@ -477,13 +451,12 @@ test('a long note asked about whole says edits need a selection, and questions s
     const panel = page.getByRole('complementary', { name: 'About this note' });
     await expect(panel.locator('blockquote')).toHaveText('Whole note: Long memory');
     await expect(panel.getByLabel('Agent')).toHaveValue(String(s.id)); // your chief of staff, loaded: Enter sends to it
-    await expect(panel.getByRole('note')).toContainText('Edits need a selection: select the part to change in the note and press ⌘J.');
     const box = panel.getByLabel('Ask about the note');
     await box.fill('Summarise it');
     await box.press('Enter');
     await expect(page).toHaveURL(/\?chat=/);
-    const bundle = await run(s, 'It says to read the log first.', undefined, null);
-    expect(bundle.prompt).toContain('too long to change whole');
+    const bundle = await run(s, 'It says to read the log first.', null);
+    expect(bundle.prompt).not.toContain('A decision log is read before'); // too long to quote: its copy alone
     await expect(panel.locator('.reply').getByText('It says to read the log first.')).toBeVisible();
   } finally {
     await tearDown(page, s);
@@ -497,7 +470,6 @@ test('a long note asked about whole says edits need a selection, and questions s
 const MARKDOWN = '**decision log** keeps the [reasons](https://example.org/why)';
 const FORMATTED = `---\ntitle: Decision memory\n---\n# Decision memory\n\n🧩 Teams forget why. A ${MARKDOWN} next to the outcome.\n\n`
   + '> A quote that\n> runs on two lines.\n\nThe log only pays off if people read it.\n';
-const ASK_ONLY_READ = 'Ask only: loam only reads this vault, so changes can’t be applied here.';
 const readingOf = (page: Page) => page.getByRole('region', { name: 'Note' }).locator('.body');
 
 /** Drag over the reading view from the start of `first` to the end of `last`, as a mouse does. Measured once the note's
@@ -564,7 +536,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       const panel = passagePanel(page, label);
       await expect(panel).toBeVisible();
       await expect(panel.locator('blockquote')).toContainText(MARKDOWN); // the Markdown, bold and link whole
-      await expect(panel.locator('.hint')).toContainText(ASK_ONLY_READ); // asked only, said from the start
+      await expect(panel.locator('.hint')).toHaveText(HINT); // asked only, said from the start
       await expect(panel.getByLabel('Ask about the passage')).toHaveAttribute('placeholder', 'Ask about it… @ adds a note');
       await expect(panel.getByLabel('Agent')).toHaveValue(String(s.id)); // your chief of staff, loaded: Enter sends to it
       const box = panel.getByLabel('Ask about the passage');
@@ -573,12 +545,12 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
       await expect(page).toHaveURL(/\?chat=[0-9A-HJKMNP-TV-Z]{26}$/);
       const anchor = await anchorOf(page);
       const from = FORMATTED.indexOf(MARKDOWN); // a JavaScript index: UTF-16 code units, the emoji before it two
-      expect(anchor).toMatchObject({ from, to: from + MARKDOWN.length, passage: MARKDOWN, blocked: { code: 'read_only' } });
-      await run(s, 'Because the reasons are what get lost.', undefined, `> ${MARKDOWN}`, true);
+      expect(anchor).toMatchObject({ from, to: from + MARKDOWN.length, passage: MARKDOWN });
+      await run(s, 'Because the reasons are what get lost.', `> ${MARKDOWN}`);
       await expect(panel.locator('.reply').getByText('Because the reasons are what get lost.')).toBeVisible();
       await expect(panel.getByRole('region', { name: 'Proposed change' })).toHaveCount(0);
       await expect(panel.getByRole('button', { name: 'Apply to note' })).toHaveCount(0);
-      await expect(panel.locator('.hint')).toContainText(ASK_ONLY_READ); // and once the chat is loam's
+      await expect(panel.locator('.hint')).toHaveText(HINT); // and once the chat is loam's
     } finally {
       await tearDown(page, s);
     }
@@ -613,15 +585,14 @@ test('an append-only note: Ctrl/Cmd+J with nothing selected asks about it whole,
     await page.keyboard.press('ControlOrMeta+j');
     const panel = page.getByRole('complementary', { name: 'About this note' });
     await expect(panel.locator('blockquote')).toHaveText('Whole note: Decision memory');
-    await expect(panel.getByRole('note')).toHaveCount(0); // not "edits need a selection": no edit is offered
-    await expect(panel.locator('.hint')).toContainText('Ask only: this note only takes additions at its end, so changes can’t be applied here.');
+    await expect(panel.locator('.hint')).toHaveText(HINT);
     await expect(panel.getByLabel('Agent')).toHaveValue(String(s.id)); // your chief of staff, loaded: Enter sends to it
     const box = panel.getByLabel('Ask about the note');
     await box.fill('What is this note about?');
     await box.press('Enter');
     await expect(page).toHaveURL(/\?chat=/);
-    expect(await anchorOf(page)).toMatchObject({ from: null, to: null, blocked: { code: 'append_only' } });
-    const bundle = await run(s, 'Why decisions need their reasons written down.', undefined, null, true);
+    expect(await anchorOf(page)).toMatchObject({ from: null, to: null });
+    const bundle = await run(s, 'Why decisions need their reasons written down.', null);
     expect(bundle.chat_files.files.map((f: { path: string }) => f.path.split('/')[1])).toEqual([s.path.split('/')[1]]); // a copy, as @ adds one
     await expect(panel.locator('.reply').getByText('Why decisions need their reasons written down.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Apply to note' })).toHaveCount(0);

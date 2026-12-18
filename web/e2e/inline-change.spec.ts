@@ -348,6 +348,52 @@ test('Change… is off, saying why, without a chief of staff', async ({ page, pl
   }
 });
 
+test('a whole short note: select all of it, Change…, and it changes whole; past 5,000 characters Change… is off, saying why', async ({ page, playwright, baseURL }) => {
+  test.setTimeout(60_000);
+  const s = await setUp(page, playwright, baseURL, 'whole');
+  try {
+    const front = '---\ntitle: Decision memory\n---\n', head = '# Decision memory\n\n';
+    const text = (n: number) => head + 'A decision log keeps the reasons. '.repeat(200).slice(0, n - head.length - 1) + '\n'; // n characters
+    const put = async (body: string) => {
+      const now = await (await page.request.get(at(s.vault, s.path))).json();
+      expect((await page.request.put(at(s.vault, s.path), { headers: s.headers, data: { body, etag: now.etag } })).status()).toBe(200);
+    };
+    const selectAll = async () => {
+      await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(s.path)}`);
+      await page.reload(); // the note as it's saved now, not as this page last had it
+      await expect(editorOf(page)).toContainText('A decision log keeps the reasons.');
+      await editorOf(page).click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.press('ControlOrMeta+j');
+      return page.getByRole('menuitem', { name: 'Change…' });
+    };
+    // At most 5,000 characters, the whole note (what the editor shows, after its frontmatter) is a passage like any.
+    await put(front + text(5_000));
+    const change = await selectAll();
+    await expect(change).toBeFocused();
+    await expect(change).not.toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Enter');
+    const made = answered(page, 'changes');
+    await page.getByRole('dialog', { name: 'Change the selected text' }).getByRole('button', { name: 'Make shorter' }).click();
+    expect((await made).status()).toBe(201);
+    const shorter = `${head}A decision log keeps the reasons.\n`;
+    await run(s, 'Shortened it.', shorter, '# Decision memory');
+    await expect(editorOf(page)).not.toContainText('reasons. A decision log');
+    await bar(page).getByRole('button', { name: 'Done' }).click();
+    await expect.poll(() => saved(page, s)).toBe(front + shorter); // the frontmatter as it was
+    // One more character, and Change… is off, saying why; Ask an agent still asks about it.
+    await put(front + text(5_001));
+    const off = await selectAll();
+    await expect(off).toBeFocused();
+    await expect(off).toHaveAttribute('aria-disabled', 'true');
+    await expect(off).toHaveAccessibleDescription('The selection is over 5,000 characters: select less to change it, or ask an agent about it');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Change the selected text' })).toHaveCount(0);
+  } finally {
+    await tearDown(page, s);
+  }
+});
+
 test('on a phone: the menu and the field are sheets, Make clearer, and Done (360 px)', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 360, height: 740 });
