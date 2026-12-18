@@ -178,6 +178,13 @@ def test_start_writing_makes_it_once_and_answers_the_same_one_again(app, owner, 
     assert again.status_code == 200 and again.json()["id"] == row["id"] and len(store.list_integrations(conn)) == 1
 
 
+def test_a_note_written_straight_after_start_writing_waits_for_the_first_sync(app, owner, conn, offline):
+    iid = owner.post(f"{UI}/vaults/start").json()["id"]  # no wait: the page writes its first note at once
+    assert put(owner, iid, "Untitled.md", "").status_code == 201
+    drive(app, app.state.scheduler.wait_idle())
+    assert [n["path"] for n in owner.get(f"{UI}/vaults/{iid}/notes").json()["notes"]] == ["Untitled.md"]
+
+
 def test_the_page_learns_whether_an_agent_may_read_it_now(app, owner, conn, offline, mint):
     iid = owner.post(f"{UI}/vaults/start").json()["id"]
     drive(app, app.state.scheduler.wait_idle())

@@ -456,8 +456,9 @@
     starting = true;
     try {
       const { id } = await api.post<{ id: number }>('/vaults/start', {});
-      await knowledge.load();
+      // written first: the write waits for the base's first sync (its run lock), which a read of its notes doesn't
       await knowledge.create(id, FIRST, '').catch((err) => { if (!(err instanceof HttpError && err.status === 409)) throw err; });
+      await knowledge.load();
       typeIn = true;
       location.hash = noteHref(id, FIRST);
     } catch (err) {

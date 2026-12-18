@@ -53,6 +53,10 @@ for (const phone of [false, true]) test(`a fresh install: Start writing, a linke
   await noHost(page);
   await startWriting(page);
   const note = pane(page);
+  if (!phone) { // the list beside it has the note at once, never "Couldn't load its notes"
+    await expect(page.locator('.list').getByRole('link', { name: /Untitled/ })).toBeVisible();
+    await expect(page.getByText('Couldn’t load its notes')).toHaveCount(0);
+  }
   await page.keyboard.type('Plans. See [[Garden]].');
   await page.keyboard.press('Enter'); // off its line, the link is drawn as one
   await page.keyboard.press('ControlOrMeta+s');
