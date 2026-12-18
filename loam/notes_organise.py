@@ -382,13 +382,15 @@ def _landed(conn: sqlite3.Connection, repo: vault.Repo, row: sqlite3.Row) -> sql
     """The ask as git has it: Organise's or Put back's commit that loam made and stopped before storing (an error, or
     loam stopping, between the branch moving and its database write) is found (`_commit_of`) and stored now, with its
     note_log rows' commit. A commit stored counts only while the branch has it: one a look stored before the batch took
-    the branch back (the folder couldn't follow, `Vault._batch`) is taken out again, its rows with it, and the ask is
-    where it was (your Inbox entry back, for Organise's)."""
+    the branch back (the folder couldn't follow, `Vault._batch`) is taken out again, its rows waiting as before
+    (`_unstored`), and the ask is where it was (your Inbox entry back, for Organise's)."""
     for kind, column, when in (("back", "back_sha", "back_at"), ("organise", "commit_sha", "organised_at")):
-        if row[column] and not repo.ok("merge-base", "--is-ancestor", row[column], "HEAD"):
+        # only git's "no" (exit 1): an error isn't one, and leaves the ask as it is
+        if row[column] and repo.git("merge-base", "--is-ancestor", row[column], "HEAD", check=False).returncode == 1:
             with db.write(conn):
                 conn.execute(f"UPDATE note_organise SET {column} = NULL, {when} = NULL WHERE id = ?", (row["id"],))
-                conn.execute("DELETE FROM note_log WHERE vault_id = ? AND commit_sha = ?", (row["vault_id"], row[column]))
+                # its rows wait as they did before it was stored: found again, it's theirs again; another attempt replaces them
+                conn.execute("UPDATE note_log SET commit_sha = ? WHERE vault_id = ? AND commit_sha = ?", (_unstored(kind, row), row["vault_id"], row[column]))
                 row = conn.execute("SELECT * FROM note_organise WHERE id = ?", (row["id"],)).fetchone()
                 if kind == "organise":
                     _tell(conn, row)

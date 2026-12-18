@@ -607,7 +607,26 @@ def test_a_commit_a_look_stored_before_the_branch_went_back_is_taken_out(owner, 
     assert r.status_code == 422, r.text
     assert git(folder, "rev-parse", "HEAD").strip() == head
     assert state(owner, mixed)["state"] == want and unplanned(conn) == entries
-    assert conn.execute("SELECT count(*) FROM note_log WHERE commit_sha NOT IN (SELECT commit_sha FROM note_organise WHERE commit_sha IS NOT NULL)"
-                        " AND path_before IS NOT NULL").fetchone()[0] == 0
+    waiting = {r[0] for r in conn.execute("SELECT commit_sha FROM note_log WHERE path_before IS NOT NULL AND commit_sha NOT IN"
+                                          " (SELECT commit_sha FROM note_organise WHERE commit_sha IS NOT NULL)")}
+    assert waiting == {f"{kind}:{conn.execute('SELECT id FROM note_organise').fetchone()[0]}"}  # its rows wait, as before it was stored
     r = owner.post(path, json={"head": head, "leave": []}) if kind == "organise" else owner.post(path)
     assert r.status_code == 200 and r.json()["moved"] > 0, r.text
+
+
+def test_a_git_error_asking_whether_the_branch_has_the_commit_changes_nothing(owner, app, conn, mixed, monkeypatch):
+    """Only git's "no" (exit 1) takes a commit out: an error (exit 128) leaves the ask and its rows as they are."""
+    propose(curator_of(app, owner, conn), mixed, {"Ideas/Compost.md": "Concepts"})
+    organise(owner, mixed)
+    rows = conn.execute("SELECT id, commit_sha FROM note_log WHERE path_before IS NOT NULL ORDER BY id").fetchall()
+    real = vault.Repo.git
+
+    def git_(self, *args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            return subprocess.CompletedProcess(args, 128, b"", b"fatal: bad object")
+        return real(self, *args, **kw)
+    monkeypatch.setattr(vault.Repo, "git", git_)
+    assert state(owner, mixed)["state"] == "organised"
+    monkeypatch.undo()
+    assert conn.execute("SELECT id, commit_sha FROM note_log WHERE path_before IS NOT NULL ORDER BY id").fetchall() == rows
+    assert pending(conn) == []
