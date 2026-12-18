@@ -187,10 +187,30 @@ async function startFeed() {
   };
 }
 
-/** Radicale on a port the OS picks, with one calendar, "Personal". */
+/** A port that was free a moment ago: the OS picks it, and it is let go at once. */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((ok) => probe.listen(0, '127.0.0.1', ok));
+  const { port } = probe.address() as { port: number };
+  await new Promise<void>((ok) => probe.close(() => ok()));
+  return port;
+}
+
+/** Radicale with one calendar, "Personal". Radicale (3.9 on) refuses port 0, so it gets a port that was free a moment
+ *  ago. If something took that port in the meantime (another worker's Radicale, say), Radicale exits at once with
+ *  "Address already in use", and it is started again on another port. */
 async function startCaldav(dir: string, name: string) {
-  const proc = await started(`${name}'s Radicale`, 'uv', ['run', 'radicale', '--server-hosts', '127.0.0.1:0', '--auth-type', 'none',
-    '--rights-type', 'owner_only', '--storage-filesystem-folder', join(dir, 'radicale')], { TMPDIR: dir }, (log) => log.match(/Listening on '127\.0\.0\.1:(\d+)'/)?.[1]);
+  let proc;
+  for (let attempt = 1; !proc; attempt++) {
+    const port = await freePort();
+    try {
+      proc = await started(`${name}'s Radicale`, 'uv', ['run', 'radicale', '--server-hosts', `127.0.0.1:${port}`, '--auth-type', 'none',
+        '--rights-type', 'owner_only', '--storage-filesystem-folder', join(dir, 'radicale')], { TMPDIR: dir },
+        (log) => (log.includes(`Listening on '127.0.0.1:${port}'`) ? port : undefined));
+    } catch (e) {
+      if (attempt === 5 || !String(e).includes('Address already in use')) throw e;
+    }
+  }
   const url = `http://127.0.0.1:${proc.ready}/`;
   const auth = { Authorization: `Basic ${Buffer.from(`${CALDAV.user}:${CALDAV.password}`).toString('base64')}` };
   const made = await fetch(`${url}${CALDAV.user}/personal/`, {

@@ -378,7 +378,7 @@ class Session:
             self._run("ENABLE CONDSTORE", c.enable, "CONDSTORE")
             self._enabled = True
         try:
-            typ, _ = c.select(folder, readonly=not select)  # readonly: EXAMINE
+            typ, _ = c.select(folder_arg(folder), readonly=not select)  # readonly: EXAMINE
         except (imaplib.IMAP4.error, OSError) as exc:
             raise RetryableError(f"{self.host}: {'SELECT' if select else 'EXAMINE'}: {_why(exc)}") from None
         if typ != "OK":
@@ -475,6 +475,18 @@ def uids_of(text: str) -> set[int]:
         a, _, b = part.partition(":")
         out.update(range(int(a), int(b or a) + 1))
     return out
+
+
+_ATOM = re.compile(r"[!#$&'+,\-./0-9:;<=>?@A-Z\[\]^_`a-z|}~]+")  # an astring IMAP takes unquoted (RFC 3501 §9)
+
+
+def folder_arg(name: str) -> str:
+    """A folder name as an IMAP command takes it: as it is when it's an atom (`INBOX`, `Entw&APw-rfe`), else quoted,
+    `\\` and `"` escaped (`Follow up` → `"Follow up"`). imaplib quotes it itself only from Python 3.13.15; before, it
+    sent `EXAMINE Follow up` bare, and the server refused it. A name quoted here goes out as it is on either."""
+    if _ATOM.fullmatch(name):
+        return name
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def decode_folder(name: str) -> str:
