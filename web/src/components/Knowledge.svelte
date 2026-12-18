@@ -223,6 +223,7 @@
   const askable = $derived(!!note && !note.hidden && !!vaultNow?.agent_reads); // an agent may read it now (#90)
   const local = $derived(!!vaultNow?.local); // kept in loam (ADR 0072): no git host to name
   let importing = $state<{ id: number; name: string } | null>(null); // Import notes' dialog, open on this base (#96)
+  const byAgent = $derived(local && note?.frontmatter.written_by === 'agent'); // loam's mark on an agent's note there (#92)
   const marked = $derived(note?.conflict ? sides(note.body) : null); // a sync's conflict, both sides
   const paths = $derived(note ? (knowledge.notes[note.vault_id] ?? []).map((e) => e.path) : []);
   const resolve = $derived(resolver(paths));
@@ -1406,8 +1407,9 @@
               </div>
             {/if}
             <h1>{note.title}</h1>
-            {#if note.tags.length || sources}
+            {#if note.tags.length || sources || byAgent}
               <p class="front">
+                {#if byAgent}<span class="by-agent">Written by an agent</span>{/if}
                 {#each [...new Set(note.tags)] as t (t)}<span class="tag" data-badge={tagStore.badgeOf(t)}>#{t}</span>{/each}
                 {#if sources}<span class="sources">Sources: {sources}</span>{/if}
               </p>
