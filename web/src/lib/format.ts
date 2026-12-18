@@ -248,3 +248,9 @@ export function duration(minutes: number): string {
   const h = Math.floor(minutes / 60), m = minutes % 60;
   return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
 }
+
+// Notes and images, in words, and the verb that goes with them: "1 note is", "2 notes and 1 image are" (Import notes, #96).
+const counted = (n: number, one: string) => `${n.toLocaleString('en-GB')} ${one}${n === 1 ? '' : 's'}`;
+export function notesAndImages(notes: number, images: number): { what: string; verb: 'is' | 'are' } {
+  return { what: [notes && counted(notes, 'note'), images && counted(images, 'image')].filter(Boolean).join(' and '), verb: notes + images === 1 ? 'is' : 'are' };
+}

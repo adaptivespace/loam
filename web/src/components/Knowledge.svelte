@@ -89,6 +89,7 @@
   import NoteConflict from './NoteConflict.svelte';
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
+  import NotesImport from './NotesImport.svelte';
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
@@ -222,6 +223,7 @@
   const editable = $derived(editableIn(note, vaultNow));
   const askable = $derived(!!note && !note.hidden && !!vaultNow?.agent_reads); // an agent may read it now (#90)
   const local = $derived(!!vaultNow?.local); // kept in loam (ADR 0072): no git host to name
+  let importing = $state<{ id: number; name: string } | null>(null); // Import notes' dialog, open on this base (#96)
   const byAgent = $derived(local && note?.frontmatter.written_by === 'agent'); // loam's mark on an agent's note there (#92)
   const marked = $derived(note?.conflict ? sides(note.body) : null); // a sync's conflict, both sides
   const paths = $derived(note ? (knowledge.notes[note.vault_id] ?? []).map((e) => e.path) : []);
@@ -1174,6 +1176,9 @@
   <button class="btn quiet" aria-label="{way}, reverse" title="Reverse the order" onclick={run}><span aria-hidden="true">⇅</span>{way}</button>
 {/snippet}
 
+{#if importing}
+  <NotesImport vault={importing} onclose={() => (importing = null)} onchanged={() => void knowledge.load()} />
+{/if}
 {#if intelligent}
   <MakeIntelligent vault={intelligent} ondone={() => void knowledge.load().then(readBrains)}
     onclose={() => { intelligent = null; (intelligentFrom?.isConnected ? intelligentFrom : listEl?.querySelector<HTMLElement>('input, button, a'))?.focus(); }} />
@@ -1212,6 +1217,13 @@
       {#each knowledge.inScope as v (v.id)}
         {#if v.local && unbacked}
           <p class="notice warn" role="status">Your notes aren’t backed up: loam has no backup folder. <a href="#/settings/backups">How to set one</a></p>
+        {/if}
+        {#if v.local}
+          <div class="transfer" role="group" aria-label="Your notes as files">
+            <a class="btn quiet" href="/ui/api/vaults/{v.id}/export" download aria-describedby="export-{v.id}">Export notes</a>
+            <span id="export-{v.id}" class="muted">A zip of every note and image, your #private ones too.</span>
+            {#if v.level === 'write'}<button class="btn quiet" onclick={() => (importing = v)}>Import notes</button>{/if}
+          </div>
         {/if}
         {#if v.local && brains[v.id]?.complete}
           <p class="intelligent" role="status"><span><strong>Intelligent.</strong> {runsLine(brains[v.id].agent?.name ?? 'The curator', brains[v.id].runs)}</span></p>
@@ -1637,6 +1649,8 @@
   .paths { margin: 0 calc(-1 * var(--s2)); }
   .path { font-size: var(--fs-sm); overflow-wrap: anywhere; padding: 2px var(--s2); }
   .notice { font-size: var(--fs-sm); }
+  .transfer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin-bottom: var(--s3); }
+  .transfer .muted { font-size: var(--fs-sm); }
   .start { display: grid; justify-items: start; gap: var(--s3); }
   .intelligent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: 0 0 var(--s3); font-size: var(--fs-sm); color: var(--ink-2); }
   .start p { margin: 0; color: var(--ink-2); text-wrap: pretty; }
