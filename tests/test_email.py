@@ -7,6 +7,7 @@ The gateway's own rules are proven once, in tests/test_gateway.py and tests/test
 connector; here they're exercised through email end to end."""
 
 import base64
+import imaplib
 import logging
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -165,6 +166,19 @@ def test_the_guard_lets_reads_through_and_refuses_before_a_byte_is_sent(imap):
             with pytest.raises(imap_smtp.WriteRefused):
                 call()
     assert imap.writes() == [] and imap.flags("INBOX") == {1: set()}
+
+
+def test_a_folder_name_with_a_space_opens_whichever_python_quotes_it(imap, monkeypatch):
+    """imaplib quotes a folder name only from Python 3.13.15 (#77). loam quotes it itself, so `Follow up` opens on an
+    older Python too, and goes out the same on a newer one."""
+    monkeypatch.setattr(imaplib.IMAP4, "_astring", lambda self, arg: arg, raising=False)  # imaplib as before 3.13.15
+    assert [imap_smtp.folder_arg(n) for n in ("INBOX", "Entw&APw-rfe", "Follow up", "[Gmail]/All Mail", 'say "hi"', "a\\b")] == \
+        ["INBOX", "Entw&APw-rfe", '"Follow up"', '"[Gmail]/All Mail"', '"say \\"hi\\""', '"a\\\\b"']
+    seed(imap, "01-owner.eml", folder="Follow up")
+    ctx = imap_contract.make_ctx("localhost", imap.port, "tls", "assistant", PASSWORDS["assistant"], datetime.now(UTC))
+    with imap_smtp.session(ctx) as s:
+        assert s.examine("Follow up").exists == 1
+    assert [line.split(" ", 1)[1] for _, line in imap.commands if " EXAMINE " in line] == ['EXAMINE "Follow up"']
 
 
 # --- accounts --------------------------------------------------------------------------------------------
