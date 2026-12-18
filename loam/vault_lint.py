@@ -393,7 +393,7 @@ def inputs(conn: sqlite3.Connection, request: Request, acc: notes.Access, job: s
     asked = {tuple(r[:4]) for r in rows if r[4] != "fixed"}
     added = ingest._added(conn, acc.id) if yours else {}
     waiting = [x for x in found if (x["path"], x["rule"], x["key"], x["sha"]) not in done
-               and not (x["path"] in yours and ingest._dealt(lambda sha, x=x: (x["path"], x["rule"], x["key"], sha) in asked, x["path"], x["sha"], added))]
+               and not (x["path"] in yours and ingest._dealt(lambda p, sha, x=x: (p, x["rule"], x["key"], sha) in asked, x["path"], x["sha"], added))]
     batch = fill(waiting, 0, job["cap"], lambda page, after: {"job": {"id": job["id"], "vault_id": acc.id, "cap": job["cap"]}, "pending": len(waiting),
                                                               "problems": list(page), "held": []}, ANSWER_MAX)
     if answer_size(batch) > ANSWER_MAX:  # one problem alone: a title or names near a frontmatter's 64 KB

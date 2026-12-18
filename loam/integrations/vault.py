@@ -110,6 +110,7 @@ SAFE = ("-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "cor
 DURABLE = ("-c", "core.fsync=added", "-c", "maintenance.auto=false")
 KEPT = "refs/loam/kept/"  # in such a repository: each version a restore took it back from, named for its commit (Repo.turn)
 ONLY_COPY = "loam-only-copy"  # a file in such a repository's .git: loam never clones over a folder that has it, whatever the config says
+MOVES = ("Organise ", "Put back ")  # how loam's commits that move notes start (Repo.moves): no other write's does
 BATCH_INDEX = "loam-batch-index"  # in its .git: the index a batch builds its commit in (Vault._batch), never the repository's own
 # A wikilink or embed: `!`, the target, its heading or block (`#…`, `^…`) and its alias, as lib/knowledge.ts reads them.
 WIKILINK = re.compile(r"(!?)\[\[([^\[\]|#^\n]+)([#^][^\[\]|\n]*)?(?:\|([^\[\]\n]*))?\]\]")
@@ -645,6 +646,51 @@ def relink(text: str, target: Any) -> str:
     return "\n".join(out)
 
 
+def relinked(repo: "Repo", moves: dict[str, str], tree: dict[str, str]) -> dict[str, bytes | None]:
+    """The files of moving notes (`moves`, old path → new, against `tree`, the files at the commit it's written on): each
+    note under its new path, and every note (yours in hidden paths too) whose wikilinks resolved to one, with those
+    links pointing at it: a link that spells out a folder by its new path; one by its name as it is when the name stays
+    (a move), else by its new name when that's unique, else by its path. A link the moves would take to another note (one
+    whose path ends the same) points at the one it did, by its path. A note's new path taken is refused."""
+    for old, new in moves.items():
+        rest = [p for p in tree if p != old]
+        if new in rest or case_twin(new, rest) or in_the_way(new, rest) or list(moves.values()).count(new) > 1:
+            raise Refused(f"there's a note at {new} already (or a file or folder spelled otherwise there)")
+    notes = {p: s for p, s in tree.items() if p.endswith(".md") and not concealed(p, HIDDEN_ALWAYS)}
+    before, after = Resolver(notes), Resolver([moves.get(p, p) for p in notes])
+
+    def target(link: str) -> str | None:
+        """What a link must say after the moves (None: as it is)."""
+        was = before.resolve(link)
+        if was in moves:
+            new = moves[was]
+            if "/" in link:
+                return new.removesuffix(".md")
+            if PurePosixPath(new).stem == PurePosixPath(was).stem:
+                return None  # a name: the same note's after a move
+            return PurePosixPath(new).stem if after.resolve(PurePosixPath(new).stem) == new else new.removesuffix(".md")
+        if was is not None and after.resolve(link) != was:
+            return was.removesuffix(".md")
+        return None
+
+    sizes = repo.sizes(list(notes.values()))
+    changes: dict[str, bytes | None] = dict.fromkeys(moves)
+    for content in repo.blobs([s for s in dict.fromkeys(notes.values()) if sizes[s] <= NOTE_MAX], sizes):
+        for p, sha in notes.items():
+            if sha not in content:
+                continue
+            text = content[sha].decode("utf-8", "surrogateescape")
+            rewritten = relink(text, target)
+            if p in moves:
+                changes[moves[p]] = rewritten.encode("utf-8", "surrogateescape")
+            elif rewritten != text:
+                changes[p] = rewritten.encode("utf-8", "surrogateescape")
+    for old, new in moves.items():
+        if new not in changes:  # too large to read for its links: moved as it is
+            changes[new] = repo.blob(tree[old])
+    return changes
+
+
 # --- the cursor ---------------------------------------------------------------------------------------------------------
 
 
@@ -1161,24 +1207,56 @@ class Repo:
                 i += 1
         return found
 
-    def committed(self, paths: set[str], since: str | None) -> dict[str, datetime]:
-        """When each of these paths last changed on the branch, from its history (all of it, or since a commit). A merge
-        counts as changing what it brought in (first parent only)."""
+    def committed(self, paths: set[str], since: str | None, at: str = "HEAD", oldest: bool = False) -> dict[str, datetime]:
+        """When each of these paths last changed on the branch, from its history (all of it, or since a commit), up to
+        `at`; `oldest`, when it first did (loam's moves not followed). A merge counts as changing what it brought in (first
+        parent only). Loam's own commits that move notes (`moves`: Organise my notes, Put them back) count for none: a
+        note they moved, or whose links or properties they changed, has the date it had before them, a moved one its old
+        path's, from the whole history before them."""
         wanted, found = set(paths), {}
         spec = sorted(wanted) if len(wanted) <= PATHSPECS_MAX else []
-        listed = [line.split(" ") for line in self.out("log", "--first-parent", "--format=%H %ct %P",
-                                                       *((f"{since}..HEAD",) if since else ("HEAD",)), "--", *spec).splitlines() if line]
+        # Six fields a commit, NUL-separated (-z): none can hold a NUL, so a subject or a name can't shift them.
+        fields = self.git("log", "-z", "--first-parent", *(("--reverse",) if oldest else ()), "--format=%H%x00%ct%x00%P%x00%an%x00%ce%x00%s",
+                          *((f"{since}..{at}",) if since else (at,)), "--", *spec).stdout.decode("utf-8", "surrogateescape").split("\0")
+        listed = [fields[i:i + 6] for i in range(0, len(fields) - 5, 6)]
         for i in range(0, len(listed), 500):  # newest first, a batch at a time, until every path is found
             batch = listed[i:i + 500]
-            changes = self.changed([(c[0], c[2] if len(c) > 2 else None) for c in batch], spec)
+            changes = self.changed([(c[0], c[2].split(" ")[0] or None) for c in batch], spec)
             for c in batch:
                 when = datetime.fromtimestamp(int(c[1]), UTC)
-                for path in changes[c[0]]:
-                    if path in wanted and path not in found:
-                        found[path] = when
+                left = [p for p in changes[c[0]] if p in wanted and p not in found]
+                if left and not oldest and (moved := self._moving(c)) is not None:  # its own date isn't theirs: from before it
+                    earlier = self.committed({moved.get(p, p) for p in left}, None, f"{c[0]}^")
+                    found |= {p: earlier[moved.get(p, p)] for p in left if moved.get(p, p) in earlier}
+                    wanted -= set(left) - set(found)  # none before it: no date
+                    continue
+                for path in left:
+                    found[path] = when
             if len(found) == len(wanted):
                 break
         return found
+
+    def _moving(self, c: list[str]) -> dict[str, str] | None:
+        """`moves` of a commit `committed` lists (its sha, time, parents, author, committer's email and subject), read
+        only for one that may be such a commit."""
+        return self.moves(c[0]) if self.local and c[3] == "loam (me)" and c[4] == AUTHOR_EMAIL and c[5].startswith(MOVES) else None
+
+    def moves(self, commit: str) -> dict[str, str] | None:
+        """new path → old path of each note a commit of loam's moved (Organise my notes, Put them back: `MOVES` starts
+        its subject, and its message's last line is {"moved": [[old, new], ...]}), {} for one that moved none; None for
+        any other commit: one not yours by loam, with more or fewer than one parent, or in a git vault (their commits are
+        anyone's)."""
+        if not self.local:
+            return None
+        head, _, body = self.out("log", "-1", "--format=%an%x00%ce%x00%P%x00%s%x00%b", commit).partition("\0")
+        email, parents, subject, body = body.split("\0", 3)
+        if head != "loam (me)" or email != AUTHOR_EMAIL or len(parents.split()) != 1 or not subject.startswith(MOVES):
+            return None
+        try:
+            pairs = json.loads(body.strip().rsplit("\n", 1)[-1])["moved"]
+            return {str(new): str(old) for old, new in pairs}
+        except (ValueError, KeyError, TypeError):
+            return None
 
     # for loam.notes: reads at a commit, from git's objects only
 
@@ -1226,8 +1304,14 @@ class Repo:
 
     def diff(self, commit: str, path: str, limit: int) -> tuple[str, bool]:
         """What a commit changed in one file, against its first parent (a root commit: against nothing), as a unified
-        diff, at most `limit` characters; and whether it was cut."""
+        diff, at most `limit` characters; and whether it was cut. A note loam moved (`moves`) against its old path, so
+        what it changed in it shows, not the whole note as new."""
         parent = self.git("rev-parse", "-q", "--verify", f"{commit}^1^{{commit}}", check=False).stdout.decode().strip() or EMPTY_TREE
+        old = (self.moves(commit) or {}).get(path) if parent != EMPTY_TREE else None
+        was, now = (self.tree([old], at=parent).get(old), self.tree([path], at=commit).get(path)) if old else (None, None)
+        if was and now:
+            out = self.git("diff", "--no-color", "--no-ext-diff", "-U3", was, now).stdout.decode("utf-8", "replace")
+            return out[:limit], len(out) > limit
         out = self.git("diff", "--no-color", "--no-ext-diff", "--no-renames", "-U3", parent, commit, "--", path).stdout.decode("utf-8", "replace")
         return out[:limit], len(out) > limit
 
@@ -1677,15 +1761,22 @@ class Vault:
         deleted one there. git's objects first, then an index of the batch's own (BATCH_INDEX), the commit and the branch,
         and the folder last: stopped before the branch moves, the base is as it was, and after, the next settle finishes it.
         A folder that can't follow (`reset --hard` fails) takes the branch back: the cursor never moved, so nothing is lost.
-        A new path is refused where anything is, in git (a link too) or in the folder, or where there isn't room for it all.
-        `Written.remote_key` is the message, for the log."""
+        A new path is refused where anything is, in git (a link too) or in the folder, or where there isn't room for it all;
+        `over`, the paths of notes there it may write over (a note whose links a move rewrites, Organise my notes). Each
+        note keeps the date its history gives it (`Repo.committed`). `Written.remote_key` is the message, for the log."""
         files: dict[str, Any] = op.fields["files"]
+        over = frozenset(op.fields.get("over", ()))
         head, message = repo.head(), op.fields["message"]
         if head != op.fields["head"]:
             raise Refused("your notes changed since this was planned, so nothing was written: look at it again")
         tree = repo.tree(every=True)  # a link or a submodule is in the way too
         names = Names(tree)
         for path, read in files.items():
+            if path in over:
+                if read is None or tree.get(path) is None or not path.endswith(".md"):
+                    raise Refused(f"{path} isn't a note there to write over")
+                self._target(repo, path)  # no link on the way
+                continue
             if problem := path_problem(path):
                 raise Refused(f"{path}: {problem}")
             self._check(path, HIDDEN_ALWAYS, True, attached(path))
@@ -1698,7 +1789,7 @@ class Vault:
             if read is not None:
                 self._target(repo, path)  # no link on the way
                 names.add(path)
-        items: list[Item] = []
+        written: list[tuple[str, str, bytes | None, int]] = []  # each note's path, blob, bytes (to MARK_MAX) and size
         index = repo.dir / ".git" / BATCH_INDEX
         branch = repo.branch()
         try:
@@ -1712,12 +1803,12 @@ class Vault:
                 size += len(data)
                 lines.append(f"100644 {repo.store(data)}\t{path}")
                 if path.endswith(".md") and not concealed(path, ctx.config.hidden()):
-                    items.append(note(path, blob_sha(data), data if len(data) <= MARK_MAX else None, ctx.now, len(data)))
+                    written.append((path, blob_sha(data), data if len(data) <= MARK_MAX else None, len(data)))
             repo.git("update-index", "-z", "--index-info", stdin="".join(f"{line}\0" for line in lines).encode("utf-8"), index=index)
             who = f"loam ({op.fields.get('author') or 'me'})"
             commit = repo.git("commit-tree", repo.git("write-tree", index=index).stdout.decode().strip(), "-p", head, "-m", message,
                               author=who).stdout.decode().strip()
-            new = [p for p, r in files.items() if r is not None]
+            new = [p for p, r in files.items() if r is not None and p not in over]
             folders = {f for p in new for f in PurePosixPath(p).parents if str(f) != "." and not (repo.dir / f).exists()}
             if (free := shutil.disk_usage(repo.dir).free) < size + ROOM:  # the folder must take it all, or the base would stall
                 raise Refused(f"there isn't room on the disk for these files ({size // 2**20:,} MB, with {free // 2**20:,} MB free and"
@@ -1738,6 +1829,8 @@ class Vault:
                     (repo.dir / folder).rmdir()
             repo.git("reset", "-q", "--hard")
             raise Refused(f"loam couldn't write these files into the folder, so nothing was changed ({exc})") from None
+        when = repo.committed({p for p, *_ in written}, None) if written else {}
+        items = [note(path, sha, data, when.get(path, ctx.now), size) for path, sha, data, size in written]
         marked = [i.remote_key for i in items if i.data["conflict"]]
         return Written(message, commit, None, removed=tuple(p for p, r in files.items() if r is None), also=tuple(items),
                        cursor=self._recorded(ctx, source, repo, files, marked))
@@ -1761,41 +1854,8 @@ class Vault:
         return Written(path, current, None, existed=True)
 
     def _renamed(self, repo: Repo, old: str, new: str) -> dict[str, bytes | None]:
-        """A rename's files: the note under its new path, and every note (yours in hidden paths too) whose wikilinks
-        resolved to it, with those links pointing at the new one: by its name when that's unique, else by its path."""
-        tree = repo.tree()
-        if new in tree or case_twin(new, rest := [p for p in tree if p != old]) or in_the_way(new, rest):
-            raise Refused(f"there's a note at {new} already (or a file or folder spelled otherwise there)")
-        notes = {p: s for p, s in tree.items() if p.endswith(".md") and not concealed(p, HIDDEN_ALWAYS)}
-        before, after = Resolver(notes), Resolver([p for p in notes if p != old] + [new])
-        name = PurePosixPath(new).stem
-        by_name = name if after.resolve(name) == new else new.removesuffix(".md")
-
-        def target(link: str) -> str | None:
-            """What a link must say after the rename: the renamed note's new name or path, or, for a link the new name
-            would take from another note (now two of one name), that note's path; None: as it is."""
-            was = before.resolve(link)
-            if was == old:
-                return new.removesuffix(".md") if "/" in link else by_name
-            if was is not None and after.resolve(link) != was:
-                return was.removesuffix(".md")
-            return None
-
-        sizes = repo.sizes(list(notes.values()))
-        changes: dict[str, bytes | None] = {old: None}
-        for content in repo.blobs([s for s in dict.fromkeys(notes.values()) if sizes[s] <= NOTE_MAX], sizes):
-            for p, sha in notes.items():
-                if sha not in content:
-                    continue
-                text = content[sha].decode("utf-8", "surrogateescape")
-                rewritten = relink(text, target)
-                if p == old:
-                    changes[new] = rewritten.encode("utf-8", "surrogateescape")
-                elif rewritten != text:
-                    changes[p] = rewritten.encode("utf-8", "surrogateescape")
-        if new not in changes:  # too large to read for its links: moved as it is
-            changes[new] = repo.blob(tree[old])
-        return changes
+        """A rename's files: `relinked` for a map of one."""
+        return relinked(repo, {old: new}, repo.tree())
 
     def _commit(self, repo: Repo, changes: dict[str, bytes | None], message: str, who: str, email: str = AUTHOR_EMAIL) -> bool:
         """The changes as one commit, authored `who` <`email`>. False when they change nothing (the notes already read so)."""
