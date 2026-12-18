@@ -2,6 +2,7 @@
 files left out and #private notes in, yours alone."""
 
 import io
+import os
 import shutil
 import stat
 import subprocess
@@ -515,7 +516,7 @@ def test_a_folder_that_cant_follow_the_branch_takes_it_back_and_the_base_goes_on
     monkeypatch.setattr(vault.Repo, "git", git_)
     r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
     monkeypatch.setattr(vault.Repo, "git", real)
-    assert r.status_code == 422 and "nothing was imported" in r.json()["error"]["message"], r.text
+    assert r.status_code == 422 and "nothing was changed" in r.json()["error"]["message"], r.text
     untouched(folder, was_head, was)
     assert items(conn, base) == indexed
     assert owner.put(f"{UI}/vaults/{base}/notes/After.md", json={"body": "x"}).status_code == 201
@@ -620,3 +621,30 @@ def test_the_table_of_contents_fits_the_most_members_of_ordinary_names_and_no_mo
     assert len(list(notes_transfer.from_zip(contents(200)))) == notes_transfer.ENTRIES_MAX
     with pytest.raises(notes_transfer.Refused):
         list(notes_transfer.from_zip(contents(300)))
+
+
+def test_a_nearly_full_disk_says_so_in_words(owner, base, monkeypatch):
+    from loam import skills
+    monkeypatch.setattr(skills, "free_space", lambda conn: -5 * 2**20)
+    r = preview(owner, base, zipped({"New.md": "x"}))
+    assert r.status_code == 413 and r.json()["error"]["message"] == "There isn't room on loam's disk for an import now.", r.text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a folder it may not")
+def test_a_folder_git_really_cant_write_into_takes_the_branch_back(owner, settings, conn, base):
+    """A real failure, not a stand-in: git writes Aaa/First.md, then can't write into Ideas/. The base ends as it was."""
+    folder = folder_of(settings, base)
+    upload = zipped({"Aaa/First.md": "One.\n", "Ideas/New.md": "Two.\n"})
+    plan = preview(owner, base, upload).json()["plan"]
+    was_head, was, indexed = head(folder), files(folder), items(conn, base)
+    (folder / "Ideas").chmod(0o555)
+    try:
+        r = owner.post(f"{UI}/vaults/{base}/import?plan={plan}", files={"zip": ("n.zip", upload, "application/zip")})
+    finally:
+        (folder / "Ideas").chmod(0o755)
+    assert r.status_code == 422 and "nothing was changed" in r.json()["error"]["message"], r.text
+    untouched(folder, was_head, was)
+    assert items(conn, base) == indexed
+    assert owner.put(f"{UI}/vaults/{base}/notes/After.md", json={"body": "x"}).status_code == 201
+    sync(owner.app, base)
+    assert owner.get(f"{INT}/{base}").json()["health"] == "ok"

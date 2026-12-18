@@ -129,7 +129,7 @@
   {:else if done}
     <h3 tabindex="-1" bind:this={heading}>{done.commit ? 'Imported' : 'Nothing to import'}</h3>
     <p role="status">{done.commit ? `${what(done.notes, done.images)} ${notesAndImages(done.notes, done.images).verb} in ${vault.name} now.` : 'Everything in it is in your notes already.'}</p>
-    {#if done.curator}<p class="notice">Your curator files notes from {vault.name}, so its next runs will file the imported notes too, a few at a time, as it does notes you write. Nothing has started yet: to keep them as they are, pause your curator on its page before it runs.</p>{/if}
+    {#if done.curator}<p class="notice">Your curator files notes from {vault.name}, so its next runs will file the imported notes too, a few at a time, as it does notes you write. loam started nothing for them now.</p>{/if}
     {#if said}<p class="error" role="alert">{said}</p>{/if}
     <div class="row">
       {#if done.commit && last}<button type="button" class="btn quiet" disabled={busy} onclick={undo}>{busy ? 'Undoing…' : 'Undo import'}</button>{:else}<span></span>{/if}

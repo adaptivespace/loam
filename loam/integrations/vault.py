@@ -1728,7 +1728,7 @@ class Vault:
                 with suppress(OSError):
                     (repo.dir / folder).rmdir()
             repo.git("reset", "-q", "--hard")
-            raise Refused(f"loam couldn't write these files into the folder, so nothing was imported ({exc})") from None
+            raise Refused(f"loam couldn't write these files into the folder, so nothing was changed ({exc})") from None
         marked = [i.remote_key for i in items if i.data["conflict"]]
         return Written(message, commit, None, removed=tuple(p for p, r in files.items() if r is None), also=tuple(items),
                        cursor=self._recorded(ctx, source, repo, files, marked))

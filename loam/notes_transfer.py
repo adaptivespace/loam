@@ -344,12 +344,18 @@ UPLOAD = {"requestBody": {"required": True, "content": {"multipart/form-data": {
                                      "paths": {"type": "string", "description": "JSON: each file's path below the folder, in order"}}}}}}}
 
 
+def _too_large(limit: int) -> ApiError:
+    if limit <= 0:  # a disk nearly full: free_space is less than its reserve
+        return ApiError(413, "too_large", "There isn't room on loam's disk for an import now.")
+    return ApiError(413, "too_large", f"An import can be at most {limit // MB:,} MB, and that much free room")
+
+
 async def _capped(request: Request, limit: int) -> AsyncIterator[bytes]:
     received = 0
     async for chunk in request.stream():
         received += len(chunk)
         if received > limit:
-            raise ApiError(413, "too_large", f"An import can be at most {limit // MB:,} MB, and that much free room")
+            raise _too_large(limit)
         yield chunk
 
 
@@ -414,7 +420,7 @@ async def post_import(conn: Conn, request: Request, vault_id: int, looking: Anno
         raise Invalid("plan: required to import: the one the preview answered (preview=true first)")
     limit = min(UNPACKED_MAX, await run_in_threadpool(skills.free_space, conn))
     if int(request.headers.get("content-length") or 0) > limit:
-        raise ApiError(413, "too_large", f"An import can be at most {limit // MB:,} MB, and that much free room")
+        raise _too_large(limit)
     if not request.headers.get("content-type", "").startswith("multipart/form-data"):
         raise Invalid("send the notes as multipart/form-data")
     acc = await run_in_threadpool(_local, conn, request, vault_id, "write")
