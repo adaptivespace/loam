@@ -13,7 +13,9 @@ with its sync or an editor save. So is writing a vault's generated indexes (loam
 when one's rendering isn't the note.
 
 loam's own backup (loam.backups) is a job of no integration's: at a tick it's due, one at a time, in a thread of
-its own, so a large first copy of the attachments holds up no tick. So is the daily check for a newer release (loam.releases):
+its own, so a large first copy of the attachments holds up no tick. Right after it, in the same thread, git tidies the
+notes kept in loam (loam.notes_backup.tidy) under their vault's run lock; without a backup folder, at the backup's time
+all the same (`_tidied`, in memory: a start waits for the next night). So is the daily check for a newer release (loam.releases):
 at each tick, in a thread, while none runs; it asks GitHub only when it's due.
 """
 
@@ -25,7 +27,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 
-from loam import attachments, backups, briefing_trial, chat, contact_merge, gateway, goals, meetings, memory, refusals, releases, runs, search, secrets, share, targets, vault_index
+from loam import attachments, backups, briefing_trial, chat, contact_merge, gateway, goals, meetings, memory, notes_backup, refusals, releases, runs, search, secrets, share, targets, vault_index
 from loam.http import ApiError
 from loam.integrations import core, engine, store
 
@@ -53,6 +55,7 @@ class Scheduler:
         self._loop_task: asyncio.Task | None = None
         self._last_purge = datetime.now(UTC)
         self._backup: asyncio.Task | None = None  # the backup running, if one is
+        self._tidied = datetime.now(UTC)  # without a backup folder: when the notes kept in loam were last tidied
         self._deliveries: asyncio.Task | None = None  # your targets' deliveries being sent, if they are
         self._release: asyncio.Task | None = None  # the check for a newer release, if one runs
         if env is not None:
@@ -137,12 +140,16 @@ class Scheduler:
 
     def _backup_due(self, now: datetime) -> bool:
         with closing(self.env.connect()) as conn:
+            if backups.folder(self.env.settings) is None:  # no backup, but the notes are tidied at its time all the same
+                return self._tidied < backups.night(conn, self.env.settings, now)
             return backups.due(conn, self.env.settings, now)
 
     def _take_backup(self, now: datetime) -> None:
         try:
             with closing(self.env.connect()) as conn:
-                backups.run(conn, self.env.settings, now)
+                if backups.run(conn, self.env.settings, now) or backups.folder(self.env.settings) is None:
+                    self._tidied = now
+                    notes_backup.tidy(conn, self.holding)
         except Exception:
             log.exception("Backup job")  # its outcome couldn't be kept: tried again at the next tick
 

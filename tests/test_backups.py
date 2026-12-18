@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from test_mcp import bearer
-from loam import attachments, backups, cli, db, goals
+from loam import attachments, backups, cli, db, goals, notes_backup
 from loam.agents import OWNER_ID as ME
 from loam.integrations.scheduler import Scheduler
 
@@ -358,6 +358,44 @@ def test_the_scheduler_backs_up_when_its_due_once_at_a_time_and_never_holds_up_a
 
     asyncio.run(ticks())
     assert ours(settings) == ["loam-2026-12-01-120000Z-scheduled.db"] and row(conn)["error"] is None
+
+
+def test_the_notes_kept_in_loam_are_tidied_right_after_a_nightly_backup_and_never_after_a_failed_one(app, conn, settings, monkeypatch):
+    tidied = []
+    monkeypatch.setattr(notes_backup, "tidy", lambda c, holding: tidied.append(holding))
+    sched = Scheduler(app.state.integrations)
+
+    async def tick(now):
+        await sched.tick(now)
+        await sched.wait_idle()
+
+    asyncio.run(tick(NIGHT))
+    assert ours(settings) == ["loam-2026-12-01-120000Z-scheduled.db"] and tidied == [sched.holding]  # its run lock
+    asyncio.run(tick(NIGHT + timedelta(minutes=1)))
+    settings.backup_dir.chmod(0o555)
+    try:
+        asyncio.run(tick(NIGHT + timedelta(days=1)))
+    finally:
+        settings.backup_dir.chmod(0o755)
+    assert row(conn)["file"] is None and len(tidied) == 1
+
+
+def test_without_a_backup_folder_the_notes_are_tidied_at_the_backups_time_all_the_same(app, conn, settings, monkeypatch, tmp_path):
+    monkeypatch.setattr(app.state.integrations, "settings", dataclasses.replace(settings, backup_dir=tmp_path / "nothing", backup_host=None))
+    tidied = []
+    monkeypatch.setattr(notes_backup, "tidy", lambda c, holding: tidied.append(holding))
+    sched = Scheduler(app.state.integrations)
+    sched._tidied = NIGHT - timedelta(days=1)  # loam started yesterday afternoon
+
+    async def tick(now):
+        await sched.tick(now)
+        await sched.wait_idle()
+
+    asyncio.run(tick(NIGHT - timedelta(days=1) + timedelta(minutes=1)))
+    assert tidied == []  # a start waits for the night
+    asyncio.run(tick(NIGHT))  # 13:00 in Berlin: past tonight's 03:00
+    asyncio.run(tick(NIGHT + timedelta(minutes=1)))
+    assert tidied == [sched.holding] and row(conn)["ran_at"] is None  # once, and no backup
 
 
 def test_a_backup_doesnt_wait_for_a_write_and_holds_no_lock_a_write_waits_for(conn, settings, app):
