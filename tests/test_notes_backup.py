@@ -830,18 +830,82 @@ def test_a_write_waits_for_the_tidying_and_a_failure_is_logged_not_raised(app, o
     assert "git's tidying didn't run tonight" in caplog.text and "No space left on device" in caplog.text
 
 
-def test_a_tidying_past_its_time_is_stopped_whole_and_leaves_no_lock(settings, conn, base, tmp_path, monkeypatch):
-    """git gc's repack and prune are processes of their own: each is stopped, and a lock it held is gone."""
+def test_a_tidying_past_its_time_is_stopped_whole_and_leaves_none_of_its_own_files(settings, conn, base, tmp_path, monkeypatch):
+    """git gc's repack and prune are processes of their own: each is stopped, and what it left that would stop the next
+    night's goes; a lock of anyone else's (`loam` drill's, a write's: the settle's to clear) stays."""
     folder, pid = folder_of(settings, base), tmp_path / "pid"
+    meta = folder / ".git"
+    others = [meta / "index.lock", meta / "refs" / "heads" / f"{git(folder, 'branch', '--show-current').strip()}.lock"]
+    its = [meta / "gc.pid", meta / "packed-refs.lock", meta / "objects" / "info" / "commit-graph.lock", meta / "objects" / "pack" / "tmp_pack_x"]
+    for f in others:
+        f.touch()
     slow = tmp_path / "git"
-    slow.write_text(f"#!/bin/sh\n: > {folder}/.git/packed-refs.lock\nsleep 60 &\necho $! > {pid}\nwait\n")
+    slow.write_text(f"#!/bin/sh\ncase \"$*\" in *count-objects*) echo 'prune-packable: 0'; exit 0;; esac\n"
+                    + "".join(f": > '{f}'\n" for f in its)
+                    + f"sleep 60 >/dev/null 2>&1 &\necho $! > {pid}\nwait\n")  # its output not git's: a stop of git alone returns
     slow.chmod(0o755)
     monkeypatch.setattr(vault, "GIT", str(slow))
     with pytest.raises(core.RetryableError, match="timed out"):
         notes_backup._repo(folder).gc(timeout=1)
     child = Path(f"/proc/{pid.read_text().strip()}/stat")
     assert not child.exists() or child.read_text().split(") ")[1][0] in "ZX", "its child process was stopped too"
-    assert not (folder / ".git" / "packed-refs.lock").exists()
+    assert [f for f in its if f.exists()] == [] and [f for f in others if f.exists()] == others
+    for f in others:
+        f.unlink()
+
+
+def test_a_mended_copy_of_a_damaged_old_version_outlives_the_tidying(settings, conn, base):
+    """loam mends a note whose packed copy is damaged with a loose one beside it (vault.Repo.store); `gc --auto`'s
+    incremental repack would delete that as packed already, and the version with it."""
+    folder = folder_of(settings, base)
+    git(folder, "gc", "-q")
+    old = git(folder, "rev-parse", "HEAD:Today.md").strip()
+    pack = next((folder / ".git" / "objects" / "pack").glob("*.idx"))
+    line = next(x.split() for x in git(folder, "verify-pack", "-v", str(pack)).splitlines() if x.startswith(old))
+    data = bytearray(pack.with_suffix(".pack").read_bytes())
+    data[int(line[4]) + int(line[3]) - 3] ^= 0xFF  # its text, not its header
+    pack.with_suffix(".pack").chmod(0o644)
+    pack.with_suffix(".pack").write_bytes(bytes(data))
+    assert subprocess.run([REAL_GIT, "cat-file", "blob", old], cwd=folder, capture_output=True).returncode != 0
+    repo = notes_backup._repo(folder)
+    assert repo.store((folder / "Today.md").read_bytes()) == old
+    (folder / "Today.md").write_text("Three.\n")
+    loose(folder)
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "Later")
+
+    repo.gc()
+
+    assert git(folder, "cat-file", "blob", old) == "Two.\n" and not list((folder / ".git" / "objects" / "17").glob("*"))
+
+
+def test_the_repositorys_own_settings_never_change_what_the_tidying_prunes(settings, conn, base, tmp_path):
+    folder = folder_of(settings, base)
+    git(folder, "config", "gc.pruneExpire", "now")
+    fresh = tmp_path / "fresh.md"
+    fresh.write_text("Written a moment ago, reached by nothing yet.\n")
+    fresh = git(folder, "hash-object", "-w", str(fresh)).strip()
+    loose(folder)
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "Many notes")
+    notes_backup._repo(folder).gc()
+    assert there(folder, fresh) and not list((folder / ".git" / "objects" / "17").glob("*"))
+
+
+@pytest.mark.parametrize("state", ["switched off", "needs attention", "a restore waiting"])
+def test_a_base_switched_off_needing_attention_or_waiting_for_a_restore_is_never_tidied(app, settings, conn, base, monkeypatch, state):
+    tidied = []
+    monkeypatch.setattr(vault.Repo, "gc", lambda self, timeout=0: tidied.append(self.dir))
+    with db.write(conn):
+        if state == "switched off":
+            conn.execute("UPDATE integration SET enabled = 0 WHERE id = ?", (base,))
+        elif state == "needs attention":
+            conn.execute("UPDATE integration SET health = ? WHERE id = ?", (store.HEALTH_ATTENTION, base))
+        else:
+            conn.execute(f"CREATE TABLE {notes_backup.TABLE} (id INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+            conn.execute(f"INSERT INTO {notes_backup.TABLE} (data) VALUES (x'00')")
+    notes_backup.tidy(conn, app.state.scheduler.holding)
+    assert tidied == []
 
 
 def test_a_git_vault_and_a_base_that_needs_attention_are_never_tidied(app, owner, settings, conn, base, monkeypatch, caplog, tmp_path):

@@ -152,14 +152,18 @@ def check(backup: sqlite3.Connection, scratch: Path) -> None:
 def tidy(conn: sqlite3.Connection, holding: Callable[..., AbstractContextManager]) -> None:
     """git's tidying of the base (vault.Repo.gc), after the night's backup, under its run lock (`holding`, the scheduler's:
     a sync waits for its next tick, a write WRITE_WAIT, as for a sync). Never raises: what stopped it is logged, and the base is
-    as it was. Not while its branch is behind the commit the index is of (vault.Vault._kept: it needs your attention), whose
-    notes saved since may be in the branch's reflog alone, which git's tidying expires after 30 days."""
+    as it was. Not for a base switched off, one that needs your attention, or one a restore is waiting to put back (`holds`);
+    nor while its branch is behind the commit the index is of (vault.Vault._kept), whose notes saved since may be in the
+    branch's reflog alone, which git's tidying expires after 30 days."""
     base = _base(conn, _file(conn))
     if base is None or not base.folder.exists():  # none, or one its first sync hasn't made yet
         return
     try:
         with holding(base.id, vault.RUN_TIMEOUT, "notes", core.RetryableError("a sync or a write held the notes all along")):
-            base = _base(conn, _file(conn))  # its cursor now, under the lock
+            base = _base(conn, _file(conn))  # as it is now, under the lock
+            enabled, health = conn.execute("SELECT enabled, health FROM integration WHERE id = ?", (base.id,)).fetchone()
+            if not enabled or health == store.HEALTH_ATTENTION or holds(conn):
+                return
             repo = _repo(base.folder)
             repo.whole()
             if (cursor := vault.Cursor.load(base.cursor)) and not repo.ancestor(cursor.head, "HEAD"):
