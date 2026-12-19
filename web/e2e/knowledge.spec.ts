@@ -1,5 +1,5 @@
 import { expect, freshCode, test } from './fixtures';
-import { writeHeaders } from './helpers';
+import { colophonRow, writeHeaders } from './helpers';
 
 // the Knowledge page, reading your vaults. Two vaults on server.py's fake GitHub (tests/fake_vault.py, Personal's layout),
 // one #personal and one #work; a curator agent writes a note so Changes has an agent's commit with its diff.
@@ -70,11 +70,15 @@ test('browse both vaults, read a note with its links, backlinks and images, see 
     await list.getByRole('link', { name: /^Resulting/ }).click();
     const note = page.getByRole('region', { name: 'Note' });
     await expect(note.getByRole('heading', { name: 'Resulting', level: 1 })).toBeVisible();
-    await expect(note.getByText('#decisions')).toBeVisible();
-    await expect(note.getByText('Sources: Thinking in Bets')).toBeVisible();
+    // Its closing section and its frontmatter in the colophon after it (#118), not in the text.
+    await expect(colophonRow(note, 'Tagged')).toHaveText('decisions, poker');
+    await expect(colophonRow(note, 'Sources')).toHaveText('Thinking in Bets'); // no Source section: the frontmatter's
+    await expect(colophonRow(note, 'Related')).toHaveText('Decision log');
+    await expect(colophonRow(note, 'Kept in')).toHaveText('Journal · 📘 Knowledge/Concepts');
+    await expect(note.locator('.body')).not.toContainText('Related to');
     await expect(note.locator('img.embed')).toHaveAttribute('src', `/ui/api/vaults/${base}/files/Attachments/chart.png`);
     await expect(note.getByText('[[Not a link]]')).toBeVisible(); // fenced code stays code
-    const backlinks = note.getByRole('list').filter({ has: page.getByRole('link', { name: 'Curated' }) });
+    const backlinks = colophonRow(note, 'Linked from').getByRole('list').filter({ has: page.getByRole('link', { name: 'Curated' }) });
     await expect(backlinks).toBeVisible();
     await note.getByRole('link', { name: 'Ana' }).click(); // a wikilink, by its alias
     await expect(note.getByRole('heading', { name: 'Ana Novak', level: 1 })).toBeVisible();

@@ -20,6 +20,90 @@ export function frontOf(file: string): [string, string] {
   return [file.slice(0, file.length - rest.length), rest];
 }
 
+// --- the sections a note ends with (#118) ------------------------------------------------------------------------------
+// A note ends with `### Related to`, `### Tags` and `### Source(s)` (loam/lint.py asks for them, agents add to them:
+// loam/notes.py `CLOSING`, ADR 0019). The page shows them in the note's colophon, so the editor never holds them, as it
+// never holds the frontmatter: a save carries them back byte for byte.
+
+const CLOSING = new Set(['related to', 'tags', 'source', 'sources']);
+const HEADING = /^(#{1,6})[ \t]+([^\n]*?)[ \t#]*$/; // loam/lint.py HEADING (`.` there takes a lone \r)
+const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*$/; // loam/lint.py SETEXT
+const MARKER = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/; // a list item's marker
+const TAG_LINE = /^(?:[ \t,]*#[^\s#,]+)*[ \t,]*$/; // #tags, commas and spaces only
+const linesOf = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? []; // each with its end (loam/notes.py `_lines`)
+
+/** Where the closing sections begin among these lines, exactly as loam/notes.py `_closing`: the first `### Related to`,
+ *  `### Tags` or `### Source(s)` heading that only such headings follow to the end; `lines.length` when there's none.
+ *  Fenced code holds no heading; a setext heading (text over a line of = or -) is never one of them. */
+function closing(lines: string[]): number {
+  let start = lines.length, fence: string | null = null, prev = '';
+  lines.forEach((raw, i) => {
+    const line = raw.replace(/[\r\n]+$/, '');
+    const stripped = line.trimStart();
+    let m: RegExpExecArray | null;
+    if (fence) fence = stripped.startsWith(fence) ? null : fence;
+    else if (stripped.startsWith('```') || stripped.startsWith('~~~')) fence = stripped.slice(0, 3);
+    else if ((m = HEADING.exec(line))) start = m[1].length === 3 && CLOSING.has(m[2].trim().toLowerCase()) ? Math.min(start, i) : lines.length;
+    else if (SETEXT.test(line) && prev.trim()) start = lines.length;
+    prev = line;
+  });
+  return start;
+}
+
+/** The closing sections' items, and whether there's a Source section (`sourced`: its own list, even an empty one, which
+ *  the frontmatter's sources give way to; knowledge `hasSourceHeading` says the same of a text). */
+export type Sections = { related: string[]; tags: string[]; source: string[]; sourced: boolean };
+
+const DEFINITION = /^\s{0,3}\[[^\]]+\]:/; // a link reference's definition (`[1]: url`) or a footnote's (`[^1]: text`)
+
+/** The closing sections of a tail (`partsOf`'s), each as its items: its non-blank lines, their list markers taken off.
+ *  Null when the colophon couldn't show all of it: a line indented or fenced, a link reference's or footnote's
+ *  definition (the colophon's items don't show it, and the prose's `[text][1]` wouldn't resolve without it), a Tags
+ *  section with anything but #tags, commas, spaces and list markers, or a section twice (`### Source` and `### Sources`
+ *  are one). */
+export function closingSections(tail: string): Sections | null {
+  const out: Sections = { related: [], tags: [], source: [], sourced: false };
+  const seen = new Set<keyof Sections>();
+  let at: keyof Sections | null = null;
+  for (const raw of linesOf(tail)) {
+    const line = raw.replace(/[\r\n]+$/, '');
+    if (!line.trim()) continue;
+    if (/^[ \t]/.test(line) || /^(?:```|~~~)/.test(line) || DEFINITION.test(line)) return null;
+    const m = HEADING.exec(line);
+    if (m) {
+      const name = m[2].trim().toLowerCase();
+      if (m[1].length !== 3 || !CLOSING.has(name)) return null; // not one of them: `_closing` would have said no tail
+      at = name === 'related to' ? 'related' : name === 'tags' ? 'tags' : 'source';
+      if (seen.has(at)) return null;
+      seen.add(at);
+      continue;
+    }
+    const item = line.replace(MARKER, '').trim();
+    if (DEFINITION.test(item)) return null; // a definition written as a list item (`- [1]: url`) is one too
+    if (at === 'tags' && !TAG_LINE.test(item)) return null;
+    if (at && item) out[at].push(item);
+  }
+  out.sourced = seen.has('source');
+  return out;
+}
+
+/** A note's file as [its frontmatter, its text, the closing sections it ends with], `front + text + tail === file`
+ *  whatever the file. `front` is frontOf's; `tail` starts at `_closing`'s heading, with the line breaks before it, so
+ *  the text ends where its prose does and nothing typed at its end can join the heading's line. No tail ('') when
+ *  there's none, when nothing comes before it in the text (no line break to keep them apart), or when the colophon
+ *  couldn't show all of it (`closingSections`): such a note shows its sections in its text, as before. */
+export function partsOf(file: string): [string, string, string] {
+  const [front, rest] = frontOf(file);
+  const lines = linesOf(rest);
+  const k = closing(lines);
+  if (k === lines.length) return [front, rest, ''];
+  const prose = lines.slice(0, k).join('');
+  const breaks = /(?:\r?\n[ \t]*)*$/.exec(prose)![0];
+  const text = prose.slice(0, prose.length - breaks.length);
+  const tail = rest.slice(text.length);
+  return /^\r?\n/.test(tail) && closingSections(tail) ? [front, text, tail] : [front, rest, ''];
+}
+
 /** Whether a path is one of these, or inside one (a prefix ending in `/` is a folder), whatever the case: the server's
  *  `under`, for the vault's append-only notes. */
 export function under(path: string, prefixes: string[]): boolean {
@@ -28,6 +112,21 @@ export function under(path: string, prefixes: string[]): boolean {
     const k = q.normalize('NFC').toLowerCase();
     return p === k.replace(/\/$/, '') || p.startsWith(k.endsWith('/') ? k : `${k}/`);
   });
+}
+
+/** Whether a backlink's note is one of its vault's own (loam's or the lint's), which the colophon doesn't list: one of
+ *  its generated indexes, under its append-only paths (the logs), or a hub, a file directly at the top of a lint path
+ *  (loam/lint.py: "the files at a lint path's top (an index, a glossary, a log) are its hubs"). By place, never by
+ *  name. A vault the page doesn't know has none. staff-engineer: a glossary kept deeper in a folder still shows; a
+ *  vault setting is the upgrade if that bites. */
+export function systemNote(path: string, vault: Pick<Vault, 'append_only' | 'generated_indexes' | 'lint_paths'> | undefined): boolean {
+  if (!vault) return false;
+  const p = path.normalize('NFC').toLowerCase();
+  return (vault.generated_indexes ?? []).some((g) => g.normalize('NFC').toLowerCase() === p) || under(path, vault.append_only)
+    || (vault.lint_paths ?? []).some((l) => {
+      const top = `${l.normalize('NFC').toLowerCase().replace(/\/+$/, '')}/`; // lint.py `_folder`
+      return p.startsWith(top) && !p.slice(top.length).includes('/');
+    });
 }
 
 /** Whether a note opens in its editor: its vault one you may write (undefined till the vault list has come), the note

@@ -119,6 +119,28 @@ describe('text contrast (WCAG AA, 4.5:1)', () => {
   }
 });
 
+// Delete on the ink (the note page's ⋯, InkMenu over --ink): its colour and the menu's focus fill read from the
+// components, so an edit to either is held here. Over 4.5:1 plain and focused, and red enough to read as one: no more
+// than 8:1 plain (the 20% it had gave 10.5:1 and 11.4:1, all but the ink's own text colour). At 40%: light #dda4a9,
+// 7.37:1 and 5.34:1 focused; dark #6c393d, 7.59:1 and 5.88:1.
+describe('Delete on the ink menu', () => {
+  const read = (file: string) => readFileSync(new URL(`../components/${file}`, import.meta.url), 'utf8');
+  const danger = read('Knowledge.svelte').match(/\.menu-room \.danger \{ color: color-mix\(in srgb, var\(--danger\) (\d+)%, var\(--bg\)\); \}/);
+  const focus = read('InkMenu.svelte').match(/\[role=menuitem\]:is\(:hover, :focus-visible\)\) \{ background: rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\); \}/);
+  for (const [theme, tokens] of Object.entries(themes)) {
+    it(`${theme}: on the ink and on its focus`, () => {
+      expect(danger, '.menu-room .danger in Knowledge.svelte').not.toBeNull();
+      expect(focus, 'the menu item focus fill in InkMenu.svelte').not.toBeNull();
+      const ink = rgb(tokens, '--ink');
+      const text = mix(rgb(tokens, '--danger'), Number(danger![1]) / 100, rgb(tokens, '--bg'));
+      const focused = mix(focus!.slice(1, 4).map(Number), Number(focus![4]), ink);
+      expect(ratio(text, ink)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(text, ink)).toBeLessThanOrEqual(8);
+      expect(ratio(text, focused)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
+
 // WCAG 1.4.11 asks 3:1 of a state's fill, which no fill with 4.5:1 text on it reaches here (app.css, --selected). The
 // selected row is as close as the text allows, and a visible step past a hovered one, so the two never look alike.
 describe('a selected row against a hovered one', () => {

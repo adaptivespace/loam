@@ -1,6 +1,6 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, freshCode, test } from './fixtures';
-import { writeHeaders } from './helpers';
+import { noteAction as act, writeHeaders } from './helpers';
 
 // editing your vaults' notes in place. A vault of its own on server.py's fake GitHub (Editor.git, Personal's layout),
 // so the vault the other specs read stays as they expect it. Each test connects it and leaves nothing connected.
@@ -30,6 +30,12 @@ async function connect(page: Page): Promise<{ vault: number; headers: Record<str
 }
 
 const read = async (page: Page, vault: number, path: string): Promise<Note> => (await page.request.get(at(vault, path))).json();
+
+/** The caret at the end of the note's first paragraph: on the blank line after it, then back (End is its row's, wrapped). */
+async function atParagraphEnd(page: Page, editor: Locator) {
+  await editor.locator('.cm-line').nth(1).click();
+  await page.keyboard.press('ArrowLeft');
+}
 
 /** The note as it is, put back: the Editor vault stays as the next test expects it. */
 async function restore(page: Page, vault: number, path: string, body: string, headers: Record<string, string>) {
@@ -104,15 +110,13 @@ test('edit a note in place: one commit per pause with only your change, links co
     await expect(editor).toBeVisible();
 
     // ⌘K in the editor is a link, not the app's search.
-    await editor.getByText('Related to').click();
-    await page.keyboard.press('End');
+    await atParagraphEnd(page, editor);
     await page.keyboard.press('ControlOrMeta+k');
     await page.keyboard.type('https://example.org');
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
     // A draft outlives a reload: typed, not yet committed, then the page reloaded.
-    await editor.getByText('Related to').click();
-    await page.keyboard.press('End');
+    await atParagraphEnd(page, editor);
     await page.keyboard.type(' (draft)');
     await page.clock.runFor(1_000); // the draft is kept a moment after the keystroke
     // The reload's pagehide commits what's pending (lib/notesave). That save is held back here, then landed once the
@@ -146,23 +150,22 @@ test('edit a note in place: one commit per pause with only your change, links co
 
     // Offline: kept here; back online, committed.
     await page.context().setOffline(true);
-    await pane.getByRole('textbox', { name: 'The note' }).getByText('Related to').click();
-    await page.keyboard.press('End');
+    await atParagraphEnd(page, pane.getByRole('textbox', { name: 'The note' }));
     await page.keyboard.type('!');
     await page.keyboard.press('ControlOrMeta+s');
     await expect(pane.getByRole('status')).toHaveText('Offline, kept here');
     await page.context().setOffline(false);
     await expect(pane.getByRole('status')).toHaveText('Saved · Synced');
-    expect((await read(page, vault, RESULTING)).body).toContain('### Related to[](https://example.org) (draft)!\n');
+    expect((await read(page, vault, RESULTING)).body).toContain('Twice. See [[Decision log]][](https://example.org) (draft)!\n');
+    expect((await read(page, vault, RESULTING)).body).toMatch(/```\n### Related to\n- \[\[Decision log\]\]\n$/); // its closing section, as it was
 
     // Deleted while an edit couldn't be saved, then undone: the edit is still there.
     await page.context().setOffline(true);
-    await pane.getByRole('textbox', { name: 'The note' }).getByText('Related to').click();
-    await page.keyboard.press('End');
+    await atParagraphEnd(page, pane.getByRole('textbox', { name: 'The note' }));
     await page.keyboard.type(' OFFLINE-EDIT');
     await page.keyboard.press('ControlOrMeta+s');
     await expect(pane.getByRole('status')).toHaveText('Offline, kept here');
-    await pane.getByRole('button', { name: 'Delete' }).click();
+    await act(pane, 'Delete');
     await expect(page).toHaveURL(/#\/knowledge$/);
     await page.context().setOffline(false);
     await page.getByRole('button', { name: 'Undo' }).click();
@@ -252,7 +255,7 @@ test('make a note, paste an image into it, rename and move it with its links, de
 
     // Renamed and moved: every link to it follows, in the same commit.
     await page.request.put(at(vault, DECISIONS), { headers, data: { body: `${(await read(page, vault, DECISIONS)).body}See [[${title}]].\n`, etag: (await read(page, vault, DECISIONS)).etag } });
-    await pane.getByRole('button', { name: 'Rename or move' }).click();
+    await act(pane, 'Rename or move');
     const move = page.getByRole('dialog', { name: 'Rename or move' });
     await move.getByLabel('Title').fill(`${title} moved`);
     await move.getByLabel('Folder').selectOption('📘 Knowledge/Mental Models');
@@ -262,11 +265,11 @@ test('make a note, paste an image into it, rename and move it with its links, de
     expect((await read(page, vault, DECISIONS)).body).toContain(`See [[${title} moved]].`);
 
     // Deleted: gone from the list at once; Undo brings it back; deleted again, it's gone from GitHub after ten seconds.
-    await page.getByRole('region', { name: 'Note' }).getByRole('button', { name: 'Delete' }).click();
+    await act(pane, 'Delete');
     await expect(page).toHaveURL(/#\/knowledge$/);
     await page.getByRole('button', { name: 'Undo' }).click();
     await expect(pane.getByRole('heading', { name: title, level: 1 })).toBeVisible();
-    await pane.getByRole('button', { name: 'Delete' }).click();
+    await act(pane, 'Delete');
     await page.clock.runFor(5_000);
     expect((await page.request.get(at(vault, path))).status()).toBe(200); // still there: Undo has time yet
     await page.clock.runFor(6_000);
@@ -359,8 +362,7 @@ test('a logout in another tab leaves no draft on disk, though this tab was mid-e
     const pane = two.getByRole('region', { name: 'Note' });
     await expect(pane.getByRole('textbox', { name: 'The note' })).toBeVisible();
     await context.setOffline(true);
-    await pane.getByRole('textbox', { name: 'The note' }).getByText('Related to').click();
-    await two.keyboard.press('End');
+    await atParagraphEnd(two, pane.getByRole('textbox', { name: 'The note' }));
     await two.keyboard.type(' NOT SAVED');
     await two.keyboard.press('ControlOrMeta+s');
     await expect(pane.getByRole('status')).toHaveText('Offline, kept here');

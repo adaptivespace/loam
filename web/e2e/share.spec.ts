@@ -7,7 +7,7 @@
 // no fence, is not.
 import type { Browser } from '@playwright/test';
 import { expect, freshCode, test } from './fixtures';
-import { watchCsp, writeHeaders } from './helpers';
+import { noteAction, watchCsp, writeHeaders } from './helpers';
 
 const SLOW = '01ke2eslow00000000000000a1';
 // One transparent pixel: an image by its bytes, as a vault's attachments are checked.
@@ -134,7 +134,7 @@ test('share a note from Knowledge: its text alone on the same page, a copy, list
     await page.goto(`/#/knowledge/${vault}/n/${encodeURIComponent(path)}`);
     const note = page.getByRole('region', { name: 'Note' });
     await expect(note.getByRole('heading', { name: 'Shared result', level: 1 })).toBeVisible();
-    await note.getByRole('toolbar', { name: 'Note' }).getByRole('button', { name: 'Share' }).click();
+    await noteAction(note, 'Share'); // under ⋯ (#118): the link's box under the top line
     const link = await note.getByLabel('Link to this note').inputValue();
     expect(link).toMatch(/^http:\/\/localhost:\d+\/s\/[A-Za-z0-9_-]{43}$/);
     await expect(note.getByText('A copy of the note as it is now: a later edit doesn’t change it.')).toBeVisible();

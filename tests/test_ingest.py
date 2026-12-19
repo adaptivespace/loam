@@ -1601,12 +1601,16 @@ def test_a_note_reports_its_sources_latest_first_at_the_highlight_it_came_from(o
     highlight = owner.get(f"{R}/highlights", params={"document_id": doc}).json()["highlights"][0]["id"]
     monday = next(s for s in inputs(run)["sources"] if s.get("path") == MONDAY)
     assert run.post(f"{API}/ingest/{made['id']}", json={"sources": [filed(MONDAY, monday["sha"], work, notes=[{"vault_id": work, "path": RESULTING}])]}).status_code == 200
+    with db.write(conn):  # its byline, as an article saved from the web has it
+        conn.execute("UPDATE item SET data_json = json_set(data_json, '$.author', 'A. Writer', '$.site_name', 'example.org') WHERE remote_key = ?",
+                     (f"doc:{doc}",))
     [rates] = sources_of(owner, work, RATES)
     assert rates == {"kind": "article", "vault_id": None, "path": None, "document_id": doc, "title": "An article on base rates", "highlight": highlight,
-                     "gone": False, "at": rates["at"]}
+                     "gone": False, "at": rates["at"], "author": "A. Writer", "site": "example.org"}
     # Two sources, the daily note reported after the article, whose report named no highlight for this note: the article.
     assert shortly(sources_of(owner, work, RESULTING)) == [("note", MONDAY, None, "2026-11-02", None, False),
                                                           ("article", None, doc, "An article on base rates", None, False)]
+    assert [(s["author"], s["site"]) for s in sources_of(owner, work, RESULTING)] == [(None, None), ("A. Writer", "example.org")]  # a note has none
     assert sources_of(owner, work, ANA) == []
 
 
@@ -1617,6 +1621,7 @@ def test_a_highlight_gone_falls_back_to_the_article_and_an_article_gone_says_so(
     assert shortly(sources_of(owner, work, RATES)) == [("article", None, doc, "An article on base rates", None, False)]
     assert owner.delete(f"{R}/documents/{doc}").status_code == 204
     assert shortly(sources_of(owner, work, RATES)) == [("article", None, doc, "An article on base rates", None, True)]  # by the title it was filed with
+    assert [(s["author"], s["site"]) for s in sources_of(owner, work, RATES)] == [(None, None)]  # gone: unknown
 
 
 def test_an_article_filed_twice_is_one_source_at_the_latest_highlight_still_there(app, owner, orchestrator, conn, work, reader_curator, run):

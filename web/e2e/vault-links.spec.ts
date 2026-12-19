@@ -62,8 +62,8 @@ test('a link into the other vault opens there, is a backlink there, and [[office
     await page.goto(href(home, RESULTING));
     const editor = pane.getByRole('textbox', { name: 'The note' });
     await expect(editor).toBeVisible();
-    await editor.getByText('Related to').click();
-    await page.keyboard.press('End');
+    await editor.locator('.cm-line').nth(1).click(); // the blank line after its first paragraph, then back: that paragraph's end
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.type(' and [[office:Pri');
     await page.getByRole('option', { name: /office:Pricing review/ }).click();
     await page.keyboard.type(', ![[Office:Pri'); // an embed's `![[` too: a link, never an embed
@@ -72,7 +72,7 @@ test('a link into the other vault opens there, is a backlink there, and [[office
     await expect(pane.getByRole('status')).toHaveText('Saved · Synced');
     const body = (await read(page, home, RESULTING)).body;
     const link = '[Pricing review](obsidian://open?vault=Office&file=Meetings%2FPricing)';
-    expect(body).toContain(`### Related to and ${link}, ${link}\n`);
+    expect(body).toContain(`[[Decision log#Why]]. and ${link}, ${link}\n`);
     expect(body).not.toMatch(/\[\[office|!\[Pricing|/i);
 
     // Office's note now has Home's among its backlinks.
