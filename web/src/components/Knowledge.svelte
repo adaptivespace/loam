@@ -1612,7 +1612,7 @@
               {@const c = colophon}
               <!-- The colophon (#118): what the note is and where it came from, after the reading. Not over the whole file
                    (Markdown, a conflict's views): the file is the subject there. -->
-              <p class="fleuron" aria-hidden="true">⁂</p>
+              <p class="fleuron" class:edited={editable && !note.truncated} aria-hidden="true">⁂</p>
               <!-- role group: a footer in an article has no role of its own, and its name would be dropped -->
               <footer class="colophon" role="group" aria-label="About this note">
                 <dl>
@@ -1879,7 +1879,11 @@
   .body :global(table) { border-collapse: collapse; margin: 0 0 1em; font-size: var(--read-sm); display: block; overflow-x: auto; }
   .body :global(:is(th, td)) { padding: 4px 8px; border: 1px solid var(--paper-line); }
   /* The colophon (#118): after the reading, in the app's sans, small upper-case labels left of muted values; each
-     label above its value in a narrow column (a phone). */
+     label above its value in a narrow column (a phone). The editor's theme leaves 40vh under the text to scroll past
+     its end; here the colophon follows the text, so that space would only be a gap before it, as wide as the view is
+     tall. The ⁂'s margin instead, as when reading, but in the editor: a click or tap under the text is in it. */
+  .reading :global(.note-editor .cm-content) { padding-bottom: calc(3 * var(--fs-md)); }
+  .fleuron.edited { margin-top: 0; }
   .fleuron { margin: 3em 0 1.2em; text-align: center; color: var(--paper-muted); font: 400 var(--fs-md) / 1 var(--font); letter-spacing: 0.3em; }
   .colophon { container-type: inline-size; font: 400 var(--fs-sm) / 1.5 var(--font); color: var(--paper-muted); overflow-wrap: anywhere; }
   .colophon dl { display: grid; gap: var(--s2); margin: 0; }

@@ -111,10 +111,15 @@ test('the sections a note ends with are its colophon: never in the editor, never
     await expect(pane.getByRole('group', { name: 'About this note' })).toBeVisible(); // its name said
     await expect(colophonRow(pane, 'Linked from').getByRole('link')).toHaveText(['Third example']); // not the log, not one in Related
     await expect(colophonRow(pane, 'Kept in')).toHaveText(`Editor · ${FOLDER}`);
+    // Right after the text: no scroll-past-end space between them (900px tall, 40vh was 360px), only the ⁂'s margin.
+    const text = await editor.locator('.cm-line').last().evaluate((l) => l.getBoundingClientRect().bottom);
+    expect((await pane.locator('.fleuron').boundingBox())!.y - text).toBeLessThan(80);
 
-    // Typed at the prose's end and saved: the sections come back byte for byte.
-    await editor.locator('.cm-line').filter({ hasText: 'A second paragraph, the last.' }).click();
-    await page.keyboard.press('ControlOrMeta+End');
+    // Typed at the prose's end and saved: the sections come back byte for byte. A click under the text is in the editor,
+    // its caret at the end, as the 40vh's was.
+    const last = (await editor.locator('.cm-line').last().boundingBox())!;
+    await page.mouse.click(last.x + 40, last.y + last.height + 10);
+    await expect(editor).toBeFocused();
     await page.keyboard.type(' One more sentence.');
     await page.keyboard.press('Enter'); // a line break at its end: the tail's in the next split, not this editor's
     await page.keyboard.press('ControlOrMeta+s');
