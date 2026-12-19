@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from fastapi import Request
 
-from loam import agents, db, goals, lint, notes, reading, secrets
+from loam import agents, db, goals, levels, lint, notes, reading, secrets
 from loam.errors import Invalid, NotFound
 from loam.http import ApiError, get_principal
 from loam.integrations import core, engine, vault
@@ -36,16 +36,20 @@ INSERT = ("INSERT INTO note_reading (vault_id, path, document_id, title, highlig
 
 def recording(conn: sqlite3.Connection, request: Request, vault_id: int, named: list | None) -> Callable[[core.Written], None] | None:
     """The write's `then` (loam.notes.land_locked) recording the documents `named` (notes.FromReading), or None for none.
-    Checked here, before anything is written: `403 scope` for a caller that can't read the Reader (as finish_ingest asks),
-    `422` for a document not in the library or a highlight not one of its own. A document named twice is one record. The
-    record names the document's title now, kept for once it's gone. Books and highlights-only documents are documents
-    too: this is only a link."""
+    Checked here, before anything is written: `403 scope` for a caller that can't read the Reader (as finish_ingest asks;
+    above its clearance or the run's ceiling, it can't), then a run raised to your reading's level, as the reading tools
+    raise it, then `422` for a document not in the library or a highlight not one of its own. A document named twice is
+    one record. The record names the document's title now, kept for once it's gone. Books and highlights-only documents
+    are documents too: this is only a link."""
     from loam import highlights  # here: it reads loam.reading as it loads, which loads loam.notes, which loads this
 
     if not named:
         return None
     if "reading" not in request.state.scopes:
         raise ApiError(403, "scope", "This token can't see your owner's reading, so it can't name a document in from_reading")
+    # before it reads the library, as the reading tools' gate raises a run before it answers (loam.tokens): what it names,
+    # and the 422s, are of your reading. Its scope is gone above its clearance or the run's ceiling (403 scope above).
+    agents.taint(conn, getattr(request.state, "in_run", None), levels.rank(levels.own(conn)["reading"]), "your reading library")
     merged: dict[str, list[str]] = {}
     for n in named:
         merged.setdefault(n.document_id, [])
@@ -213,7 +217,7 @@ def _clean(text: str, most: int = 120) -> str:
 def _document(doc: sqlite3.Row) -> str:
     d = reading.data_of(doc)
     where = {"archive": "in Archive", "new": "in the Inbox"}.get(d.get("location"))
-    said = ", ".join(x for x in ((f"saved {d['saved_at'][:10]}" if isinstance(d.get("saved_at"), str) else None), where) if x)
+    said = ", ".join(x for x in ((f"saved {_clean(d['saved_at'][:10])}" if isinstance(d.get("saved_at"), str) else None), where) if x)
     return _clean(doc["title"] + "".join(f" {sep} {d[k]}" for sep, k in (("—", "author"), ("·", "site_name")) if isinstance(d.get(k), str) and d[k])) \
         + (f" ({said})" if said else "")
 

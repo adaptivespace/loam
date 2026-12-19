@@ -16,7 +16,7 @@ need_running
 report=$(docker exec "$CONTAINER" loam link-reading </dev/null) || fail "loam couldn't list them (why is above); nothing was recorded"
 n=$(printf '%s\n' "$report" | sed -n 's/^\([0-9][0-9]*\) to record, .*/\1/p')
 fingerprint=$(printf '%s\n' "$report" | sed -n 's/^fingerprint \([0-9a-f]\{64\}\)$/\1/p')
-[ -n "$n" ] && [ -n "$fingerprint" ] || fail "loam answered something unexpected: $report; nothing was recorded"
+if [ -z "$n" ] || [ -z "$fingerprint" ]; then fail "loam answered something unexpected: $report; nothing was recorded"; fi
 printf '%s\n' "$report" | sed '/^fingerprint /d'
 if [ "$n" = 0 ]; then
   ok "nothing to record: every note that cites one document of your library by its title is linked to it already"

@@ -7,10 +7,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from test_ingest import (API, ARTICLE, NOW, PASSAGE, R, RATES, RESULTING, UI, article, conn, filed_with_a_note_made_one_changed_and_a_question,  # noqa: F401
-                         note, orchestrator, reader_curator, remote, run, setup, shortly, sources_of, work)
-from test_mcp import bearer
-from loam import db, goals, ingest, note_reading, reading
+from test_ingest import (API, ARTICLE, NOW, PASSAGE, R, RATES, RESULTING, UI, article, clear, conn,  # noqa: F401
+                         filed_with_a_note_made_one_changed_and_a_question, note, orchestrator, reader_curator, remote, run, run_level, setup,
+                         set_level, shortly, sources_of, work)
+from test_mcp import bearer, goal, run_as
+from loam import cli, db, goals, ingest, note_reading, reading
 from loam.integrations import store
 
 NEW = "Knowledge/Concepts/Priors.md"
@@ -151,6 +152,58 @@ def test_an_unknown_document_a_foreign_highlight_or_no_reading_scope_is_refused_
     assert run.get(f"{API}/vaults/{work}/notes/{NEW}").status_code == 404
 
 
+def test_naming_a_document_raises_the_run_to_your_readings_level(owner, conn, work, run):
+    """A write that names a document read your library, as the reading tools do: the run is raised to its level
+    (restricted) before anything is written, so what it wrote from it can't go to a vault below that (Work lowered to
+    standard here, where a write alone leaves the run at standard)."""
+    set_level(owner, work, "standard")
+    doc = article(conn, owner)
+    before = head(owner, work)
+    r = run.put(f"{API}/vaults/{work}/notes/{NEW}", json={"body": note("Priors", "concept", ["Resulting", "Base rates"]), "from_reading": [{"document_id": doc}]})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "level", r.text
+    assert tuple(conn.execute("SELECT level, level_why FROM agent_run WHERE id = ?", (run.run_id,)).fetchone()) == (1, "your reading library")
+    assert (head(owner, work), rows(conn)) == (before, [])
+
+
+def test_a_write_that_names_no_document_leaves_the_run_as_it_was(owner, conn, work, run):
+    set_level(owner, work, "standard")
+    r = run.put(f"{API}/vaults/{work}/notes/{NEW}", json={"body": note("Priors", "concept", ["Resulting", "Base rates"])})
+    assert r.status_code == 201, r.text
+    assert run_level(conn, run) == 0
+
+
+def test_your_reading_above_the_agents_clearance_or_the_runs_ceiling_is_403_scope(app, owner, orchestrator, conn, work, run, reader_curator):
+    """Its reading scope reads nothing there (ADR 0066), so it names no document either; nothing is written or raised."""
+    set_level(owner, work, "standard")  # a write alone leaves the run at standard
+    doc = article(conn, owner)
+    body = {"body": note("Priors", "concept", ["Resulting", "Base rates"]), "from_reading": [{"document_id": doc}]}
+    assert owner.patch(f"{UI}/levels", json={"reading": "private", "code": owner.code()}).status_code == 200  # above restricted
+    r = run.put(f"{API}/vaults/{work}/notes/{NEW}", json=body)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "scope", r.text
+    assert run_level(conn, run) == 0
+    assert run.post(f"{API}/runs/{run.run_id}/end", json={"status": "ok"}).status_code == 200
+    clear(owner, reader_curator, "private")
+    task = goal(owner, title="File the article", assignee_id=reader_curator.id)
+    assert owner.patch(f"{UI}/goals/{task['id']}", json={"ceiling": "restricted"}).status_code == 200
+    under = run_as(app, owner, orchestrator, reader_curator)
+    assert conn.execute("SELECT ceiling FROM agent_run WHERE id = ?", (under.run_id,)).fetchone()[0] == 1
+    r = under.put(f"{API}/vaults/{work}/notes/{NEW}", json=body)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "scope", r.text
+    assert rows(conn) == [] and run.get(f"{API}/vaults/{work}/notes/{NEW}").status_code != 200
+
+
+def test_a_stale_etag_or_a_create_where_a_note_is_records_nothing(owner, conn, work, run):
+    doc = article(conn, owner)
+    named = {"from_reading": [{"document_id": doc}]}
+    r = run.put(f"{API}/vaults/{work}/notes/{RESULTING}", json={"body": note("Resulting", "concept", ["Priors"]), "etag": "0" * 40} | named)
+    assert r.status_code == 412, r.text
+    r = run.patch(f"{API}/vaults/{work}/notes/{RESULTING}", json={"edits": [{"old": "Judging a decision", "new": "Judging a call"}], "etag": "0" * 40} | named)
+    assert r.status_code == 412, r.text
+    r = run.put(f"{API}/vaults/{work}/notes/{RESULTING}", json={"body": note("Resulting", "concept", ["Priors"])} | named)
+    assert r.status_code == 409, r.text
+    assert rows(conn) == []
+
+
 def test_a_rename_takes_no_from_reading(owner, conn, work):
     doc = article(conn, owner)
     r = owner.patch(f"{UI}/vaults/{work}/notes/{RESULTING}", json={"rename": "Knowledge/Concepts/Results.md", "from_reading": [{"document_id": doc}]})
@@ -272,6 +325,12 @@ def test_the_fingerprint_is_of_the_list_as_numbered():
     doc = {"remote_key": "doc:" + "a" * 24, "title": "T"}
     one, two = (note_reading.Proposal(1, "V", p, "c", doc) for p in ("a.md", "b.md"))
     assert note_reading.Listing([one, two], [], []).fingerprint != note_reading.Listing([two, one], [], []).fingerprint
+
+
+def test_leave_out_without_record_is_an_error(app, settings, conn, work, capsys, monkeypatch):
+    monkeypatch.setenv("LOAM_DB", settings.db_path)
+    assert cli.main(["link-reading", "--leave-out", "3"]) == 1
+    assert "--leave-out goes with --record: nothing was recorded" in capsys.readouterr().err and rows(conn) == []
 
 
 def test_a_vault_not_synced_is_skipped_with_a_line(app, owner, conn, work):

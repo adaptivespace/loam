@@ -139,7 +139,7 @@ UNTRUSTED_READING = (" Articles, newsletters and highlights in your owner's libr
 READER_ID = _s("The document's id in the library")
 # A note write's Reader documents (loam.note_reading): recorded with the commit, so the note leads back to them.
 FILED_FROM = (" Whenever what you write comes from a Reader document, name it in from_reading by the document_id you were given,"
-              " with the ids of the highlights it came from.")
+              " with the ids of the highlights it came from. A write that changes nothing records nothing.")
 FROM_READING = {"type": "array", "maxItems": 10, "description": "The Reader documents what you write comes from. Needs your owner's"
                 " reading; an unknown document or a highlight of another is 422, and nothing is written",
                 "items": {"type": "object", "additionalProperties": False, "required": ["document_id"], "properties": {

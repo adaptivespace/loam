@@ -721,9 +721,11 @@ def _cmd_link_reading(conn: sqlite3.Connection, settings: Settings, args: argpar
     """scripts/link-reading-sources.sh (docs/OPERATIONS.md J13): the notes that cite a document of your library by its
     title, listed (loam.note_reading); with --record, the list you approved recorded."""
     if args.record is None:
+        if args.leave_out is not None:
+            raise ValueError("--leave-out goes with --record: nothing was recorded")
         note_reading.show(note_reading.listing(conn, settings))
         return 0
-    return note_reading.record(conn, settings, args.record, set(args.leave_out), out=print)
+    return note_reading.record(conn, settings, args.record, set(args.leave_out or []), out=print)
 
 
 def _numbers(value: str) -> list[int]:
@@ -2270,8 +2272,9 @@ COMMANDS = {
                                       " (scripts/snipd-login.sh, docs/OPERATIONS.md J12)"),
     "snipd-check": (_cmd_snipd_check, "what Snipd's API answers that ADR 0036 left to check live: counts and forms only"
                                       " (scripts/snipd-check.sh, docs/OPERATIONS.md J12)"),
-    "link-reading": (_cmd_link_reading, "list the notes that cite a document of your library by its title, to link them to it;"
-                                        " writes nothing (scripts/link-reading-sources.sh, docs/OPERATIONS.md J13)"),
+    "link-reading": (_cmd_link_reading, "list the notes that cite a document of your library by its title, writing nothing;"
+                                        " with --record, record the links of the list you were shown"
+                                        " (scripts/link-reading-sources.sh, docs/OPERATIONS.md J13)"),
 }
 PATHS = {"backup": "where to write the copy, e.g. /data/backup/loam.db", "restore": "a file made by `loam backup` (with --offline,"
          " - reads it from stdin)",
@@ -2308,7 +2311,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--probe", action="store_true", help="then say what the pairing showed (docs/OPERATIONS.md J12's live checks)")
         if name == "link-reading":  # the script's own: it asks you first
             command.add_argument("--record", metavar="FINGERPRINT", default=None, help="record the list you were shown, by its fingerprint")
-            command.add_argument("--leave-out", type=_numbers, default=[], help="with --record: the numbers not to record, e.g. 3,7")
+            command.add_argument("--leave-out", type=_numbers, default=None, help="only with --record: the numbers not to record, e.g. 3,7")
         if name == "snipd-check":
             command.add_argument("--mark", default=None, help="the high-water mark a run before printed: did it move since?")
         if name == "outlook-mail-login":
