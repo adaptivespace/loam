@@ -16,6 +16,7 @@ export type Vault = {
   agent_reads?: boolean; // an agent may read it now (yours alone): Ask an agent shows (#90)
   chief_reads?: boolean | null; // your chief of staff may read it now, null with none (yours alone): Change… is on (#87)
   generated_indexes?: string[]; // the index notes loam generates: no change in place
+  lint_paths?: string[]; // where the curator's notes go (loam/lint.py): the files at a lint path's top are its hubs
 };
 /** A note's link: a wikilink, or (with `vault`) a link into a vault by its Obsidian name, `vault_id` the vault
  *  in loam it reaches, or null. `path` the note it resolves to, or null. */
