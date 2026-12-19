@@ -187,9 +187,10 @@ def test_your_reading_above_the_agents_clearance_or_the_runs_ceiling_is_403_scop
     assert owner.patch(f"{UI}/goals/{task['id']}", json={"ceiling": "restricted"}).status_code == 200
     under = run_as(app, owner, orchestrator, reader_curator)
     assert conn.execute("SELECT ceiling FROM agent_run WHERE id = ?", (under.run_id,)).fetchone()[0] == 1
+    level = run_level(conn, under)
     r = under.put(f"{API}/vaults/{work}/notes/{NEW}", json=body)
     assert r.status_code == 403 and r.json()["error"]["code"] == "scope", r.text
-    assert rows(conn) == [] and run.get(f"{API}/vaults/{work}/notes/{NEW}").status_code != 200
+    assert run_level(conn, under) == level and rows(conn) == [] and owner.get(f"{UI}/vaults/{work}/notes/{NEW}").status_code == 404
 
 
 def test_a_stale_etag_or_a_create_where_a_note_is_records_nothing(owner, conn, work, run):
