@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { noteHtml } from './knowledge';
-import { frontOf } from './noteedit';
+import { frontOf, partsOf } from './noteedit';
 import { changedWords, changeOff, changeOf, fromReading, overMax, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc } from './passage';
 
 const FRONT = '---\ntitle: Decision memory\n---\n';
@@ -41,6 +41,34 @@ describe('the anchor in the editor', () => {
     expect(toDoc(BODY, FRONT.length, REST, from, from + PASSAGE.length)).toEqual({ from: from - FRONT.length, to: from - FRONT.length + PASSAGE.length });
     expect(toDoc(BODY, FRONT.length, REST, 4, 10)).toBeNull();
     expect(toDoc(BODY, FRONT.length, `${REST}typed`, from, from + 3)).toBeNull();
+  });
+});
+
+describe('a note whose closing sections are outside the editor (#118)', () => {
+  const TAIL = '\n### Related to\n- [[Note one]]\n';
+  const body = `${BODY}${TAIL}`;
+  const [front, text, tail] = partsOf(body);
+  const end = body.length - tail.length;
+
+  it('maps between the editor’s text and the file within [start, end)', () => {
+    expect([front, tail]).toEqual([FRONT, `\n${TAIL}`]); // REST's own last line break too
+    const at = text.indexOf(PASSAGE);
+    const got = toBody(body, front.length, text, at, at + PASSAGE.length, end)!;
+    expect(got).toEqual({ from: FRONT.length + at, to: FRONT.length + at + PASSAGE.length, passage: PASSAGE });
+    expect(toDoc(body, front.length, text, got.from, got.to, end)).toEqual({ from: at, to: at + PASSAGE.length });
+    expect(toBody(body, front.length, text, at, at + PASSAGE.length)).toBeNull(); // without `end`: the tail isn't the editor's
+    expect(toDoc(body, front.length, text, end + 2, end + 6, end)).toBeNull(); // a range in the closing sections
+    expect(overMax(body, front.length, text, 0, text.length, end)).toBe(false);
+  });
+
+  it('counts a CRLF note’s line breaks as the file has them', () => {
+    const crlf = body.replace(/\n/g, '\r\n');
+    const [f, t, tl] = partsOf(crlf);
+    const doc = t.replace(/\r\n/g, '\n'), e = crlf.length - tl.length;
+    const from = doc.indexOf('🧩'), to = doc.length;
+    const got = toBody(crlf, f.length, doc, from, to, e)!;
+    expect(got.passage).toBe(t.slice(t.indexOf('🧩')));
+    expect(toDoc(crlf, f.length, doc, got.from, got.to, e)).toEqual({ from, to });
   });
 });
 

@@ -18,11 +18,12 @@ export const PASSAGE_MAX = 5_000; // characters of a passage (loam/chat.py PASSA
 /** CodeMirror reads `\r\n` and a lone `\r` as one line break, `\n`: the editor's text is the file's with them so. */
 const asEditor = (text: string) => text.replace(/\r\n?/g, '\n');
 
-/** The editor's selection [from, to) of its text `doc` as a range of the note's whole file `body`, `start` where `doc`
- *  begins in it (after the frontmatter, or 0 when the editor shows the raw file), with the file's own text of it; null
- *  when `doc` isn't that part of `body` (edits not saved yet) or the selection is empty. */
-export function toBody(body: string, start: number, doc: string, from: number, to: number): { from: number; to: number; passage: string } | null {
-  if (from >= to || asEditor(body.slice(start)) !== doc) return null;
+/** The editor's selection [from, to) of its text `doc` as a range of the note's whole file `body`, `doc` being
+ *  `body`'s [start, end) (after the frontmatter, before the closing sections: lib/noteedit `partsOf`; or all of it when
+ *  the editor shows the raw file), with the file's own text of it; null when `doc` isn't that part of `body` (edits not
+ *  saved yet) or the selection is empty. */
+export function toBody(body: string, start: number, doc: string, from: number, to: number, end = body.length): { from: number; to: number; passage: string } | null {
+  if (from >= to || asEditor(body.slice(start, end)) !== doc) return null;
   const at = (pos: number) => {
     let i = start;
     for (let j = 0; j < pos; j++) i += body[i] === '\r' && body[i + 1] === '\n' ? 2 : 1;
@@ -35,14 +36,15 @@ export function toBody(body: string, start: number, doc: string, from: number, t
 /** Whether the editor's selection [from, to) of its text `doc` is over PASSAGE_MAX as loam counts a passage: in code
  *  points of the note's own text of it (`\r\n` two of them), when the editor shows `body` as it's saved; else (edits not
  *  saved yet) of the editor's text, which Change… saves first. */
-export function overMax(body: string, start: number, doc: string, from: number, to: number): boolean {
-  return [...(toBody(body, start, doc, from, to)?.passage ?? doc.slice(from, to))].length > PASSAGE_MAX;
+export function overMax(body: string, start: number, doc: string, from: number, to: number, end = body.length): boolean {
+  return [...(toBody(body, start, doc, from, to, end)?.passage ?? doc.slice(from, to))].length > PASSAGE_MAX;
 }
 
-/** The anchor's range [from, to) of the whole file `body` in the editor's text, `start` where that text begins: null
- *  when the editor doesn't show `body` (edits not saved yet) or the range isn't all in what it shows (the frontmatter). */
-export function toDoc(body: string, start: number, doc: string, from: number, to: number): { from: number; to: number } | null {
-  if (from < start || to > body.length || from > to || asEditor(body.slice(start)) !== doc) return null;
+/** The anchor's range [from, to) of the whole file `body` in the editor's text, `body`'s [start, end): null when the
+ *  editor doesn't show `body` (edits not saved yet) or the range isn't all in what it shows (the frontmatter, the
+ *  closing sections). */
+export function toDoc(body: string, start: number, doc: string, from: number, to: number, end = body.length): { from: number; to: number } | null {
+  if (from < start || to > end || from > to || asEditor(body.slice(start, end)) !== doc) return null;
   const at = (pos: number) => asEditor(body.slice(start, pos)).length;
   return { from: at(from), to: at(to) };
 }
