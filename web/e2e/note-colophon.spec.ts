@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, freshCode, test } from './fixtures';
 import { audit } from './fresh';
 import { colophonRow, writeHeaders } from './helpers';
@@ -76,6 +76,9 @@ async function select(page: Page, text: string) {
   await page.waitForFunction((wanted) => getSelection()?.toString() === wanted, text);
 }
 
+/** The menu as it settles: its rise (app.css `ink-rise`, from opacity 0) over, so axe reads its colours, not a frame's. */
+const risen = (menu: Locator) => menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+
 test('the sections a note ends with are its colophon: never in the editor, never changed by a save; its actions under ⋯', async ({ page }) => {
   let s: Setup | null = null;
   try {
@@ -152,6 +155,7 @@ test('the sections a note ends with are its colophon: never in the editor, never
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
     await expect(menu.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
+    await risen(menu);
     await audit(page); // the menu open: its Delete on the ink, in both themes
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
@@ -227,6 +231,7 @@ test.describe('at 360 px', () => {
       await expect(menu).toBeVisible();
       const [box, room] = [(await menu.boundingBox())!, (await pane.boundingBox())!];
       expect(box.y + box.height).toBeGreaterThan(room.y + room.height - 40); // a sheet at the pane's foot
+      await risen(menu);
       await audit(page, '.strip'); // the sheet open: its items and Delete on the ink, in both themes
       await page.keyboard.press('Escape');
       await expect(menu).toHaveCount(0);
