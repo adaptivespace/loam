@@ -52,6 +52,9 @@ describe('the sections a note ends with (#118)', () => {
       ['a second Tags section', `${FRONT}Text.\n### Tags\n#a\n### Tags\n#b\n`, false],
       ['Tags with prose', `${FRONT}Text.\n### Tags\n#a and some words\n`, false],
       ['a fence in the tail', `${FRONT}Text.\n### Related to\n\`\`\`\n[[A]]\n\`\`\`\n`, false],
+      ['a link reference definition under Source', `${FRONT}Prose\n\n### Source\n- Kahneman, Thinking [1]\n\n[1]: https://example.org/book\n`, false], // its URL kept
+      ['a prose reference defined in the tail', `${FRONT}See [the book][1].\n\n### Tags\n#a\n\n[1]: https://example.org/book\n`, false], // it resolves
+      ['a footnote definition in the tail', `${FRONT}A claim.[^1]\n\n### Source\n- A book\n\n[^1]: Page 12.\n`, false],
       ['an indented line in the tail', `${FRONT}Text.\n### Related to\n- [[A]]\n  - [[B]]\n`, false],
       ['a line of text after a section', `${FRONT}Text.\n### Related to\n- [[A]]\n\nA line after it.\n`, true], // no heading: the section's
       ['no sections', `${FRONT}Text only.\n`, false],
@@ -83,11 +86,21 @@ describe('the sections a note ends with (#118)', () => {
   });
 
   it('reads the sections’ items: their non-blank lines without list markers', () => {
-    expect(closingSections(TAIL)).toEqual({ related: ['[[Note one]]'], tags: ['#examples, #more'], source: [] });
-    expect(closingSections('\n### Sources\n* One\n\n1. Two\n+ Three\n-\nFour\n')).toEqual({ related: [], tags: [], source: ['One', 'Two', 'Three', 'Four'] });
+    expect(closingSections(TAIL)).toEqual({ related: ['[[Note one]]'], tags: ['#examples, #more'], source: [], sourced: false });
+    expect(closingSections('\n### Sources\n* One\n\n1. Two\n+ Three\n-\nFour\n')).toEqual({ related: [], tags: [], source: ['One', 'Two', 'Three', 'Four'], sourced: true });
     expect(closingSections('\n### Tags\n- #a\n- #b, #c\n')?.tags).toEqual(['#a', '#b, #c']);
     expect(closingSections('\n### Tags\n#a, b\n')).toBeNull(); // a word that isn't a #tag
     expect(closingSections('\n### Tags\n# a\n')).toBeNull(); // a heading of another kind
+    expect(closingSections('\n### Sources\n- A\n[1]: https://example.org/\n')).toBeNull(); // a definition: the colophon can't show it
+  });
+
+  it('says whether the tail has a Source section, even an empty one: the Sources row follows the split, not the saved text', () => {
+    expect(closingSections('\n### Source\n')?.sourced).toBe(true); // its own list, empty: the frontmatter's give way
+    expect(closingSections('\n### Related to\n- [[A]]\n')?.sourced).toBe(false); // none: the frontmatter's show
+    expect(closingSections('\n### Tags\n#a\n### sources ##\n- B\n')?.sourced).toBe(true);
+    // A Source section added at the end (as in Markdown, before the save), and then taken out: the split says so.
+    expect(closingSections(partsOf(`${YOURS}\n### Source\n- A book\n`)[2])).toMatchObject({ source: ['A book'], sourced: true });
+    expect(closingSections(partsOf(YOURS)[2])?.sourced).toBe(false);
   });
 
   it('knows a vault’s own notes by place: its generated indexes, its logs and the hubs at a lint path’s top', () => {
@@ -96,7 +109,8 @@ describe('the sections a note ends with (#118)', () => {
     expect(systemNote('Wiki/log.md', v)).toBe(true); // append-only
     expect(systemNote('Wiki/Glossary.md', v)).toBe(true); // a hub at the lint path's top
     expect(systemNote('wiki/GLOSSARY.md', v)).toBe(true); // any case
-    expect(systemNote('Wiki/Cafe\u0301s.md', { ...v, lint_paths: ['Wiki'] })).toBe(true); // NFC, a lint path without its slash
+    expect(systemNote('Caf\u00e9/Glossary.md', { ...v, lint_paths: ['Cafe\u0301'] })).toBe(true); // NFC on both, a lint path without its slash
+    expect(systemNote('Cafe\u0301/Glossary.md', { ...v, lint_paths: ['Caf\u00e9/'] })).toBe(true);
     expect(systemNote('Wiki/Concepts/Glossary.md', v)).toBe(false); // one folder down: a typed note
     expect(systemNote('Daily/2026-12-01.md', v)).toBe(false);
     expect(systemNote('Wiki/index.md', undefined)).toBe(false); // a vault the page doesn't know

@@ -223,7 +223,7 @@
   let saver = $state<NoteSave | null>(null);
   let front = ''; // the open note's frontmatter, kept outside the editor (raw mode shows it)
   let tail = $state(''); // the closing sections it ends with, kept outside the editor too (#118): carried, never parsed on a save
-  let full = ''; // the whole file as you have it now
+  let full = $state(''); // the whole file as you have it now
   let doc = $state(''); // what the editor starts with
   let raw = $state(false);
   let mount = $state(0); // a new editor: raw toggled, a draft taken up, a conflict settled
@@ -1191,6 +1191,9 @@
 
   /** The colophon's rows: from the closing sections only while they're out of the text (the editor's, as it opened;
    *  else the reading view's), the rest from the note and its records. */
+  /** The note's text has a Source heading (knowledge `hasSourceHeading`): the editor's text as it is now while it's open,
+   *  unsaved too, else the note's. A boolean of its own, so a keystroke reaches the colophon only when it flips. */
+  const textSourced = $derived(editing ? hasSourceHeading(frontOf(full)[1]) : !!note && hasSourceHeading(note.text));
   const colophon = $derived.by(() => {
     if (!note) return null;
     const t = editing ? tail : readTail;
@@ -1199,7 +1202,7 @@
     const inRelated = relatedKeys(related, note.links, note.vault_id);
     const created = note.frontmatter.created;
     return {
-      sources: sourceRows(sec ? sec.source : null, note.frontmatter.sources, hasSourceHeading(note.text), came),
+      sources: sourceRows(sec ? sec.source : null, note.frontmatter.sources, sec ? sec.sourced : textSourced, came), // the split's, as its items
       tags: tagsOf(note.tags, sec?.tags ?? []),
       related,
       linked: note.backlinks.filter((b) => !systemNote(b.path, vaultOf(b.vault_id)) && !inRelated.has(`${b.vault_id}:${b.path}`)),
@@ -1918,8 +1921,9 @@
   .sharing { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); margin: 0 0 var(--s3); font: 400 var(--fs-sm) / 1.4 var(--font); }
   .sharing:empty { display: none; }
   .menu-room .sep { height: 1px; margin: var(--s1) var(--s2); background: rgb(127 127 127 / 0.5); }
-  /* Delete on the ink: the theme's danger, mostly the ink's own text colour, so it reads (4.5:1) on the ink and on its focus. */
-  .menu-room .danger { color: color-mix(in srgb, var(--danger) 20%, var(--bg)); }
+  /* Delete on the ink: the theme's danger mixed into the ink's own text colour, red enough to read as one and over 4.5:1
+     on the ink and on its focus (contrast.test.ts reads this rule). */
+  .menu-room .danger { color: color-mix(in srgb, var(--danger) 40%, var(--bg)); }
   .phone-tools { display: none; }
   .append { display: grid; gap: var(--s2); margin-top: 2em; font: 400 var(--fs-md) / 1.4 var(--font); }
   .append label { font-size: var(--fs-sm); color: var(--paper-muted); }

@@ -24,6 +24,7 @@
   }
 
   export async function share() {
+    if (busy) return; // a second press (⋯ → Share again) while the first is on its way: one link
     busy = true;
     try {
       const made = await make();

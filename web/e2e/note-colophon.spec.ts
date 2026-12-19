@@ -182,6 +182,26 @@ test('the sections a note ends with are its colophon: never in the editor, never
     await expect(colophonRow(pane, 'Related')).toHaveText('Second example');
     expect((await read(page, s)).body).toBe(BODY.replace(TAIL, ` One more sentence.\n${TAIL}`)); // nothing written by the switch
     await audit(page);
+
+    // ⋯ → Share twice while the first is on its way (held here, answered without the server): one link made.
+    let posts = 0;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route('**/ui/api/vaults/*/shares', async (route) => {
+      posts++;
+      await held;
+      await route.fulfill({ json: { path: '/s/held' } });
+    });
+    for (let i = 0; i < 2; i++) {
+      await more.click();
+      await menu.getByRole('menuitem', { name: 'Share' }).click();
+    }
+    await expect.poll(() => posts).toBe(1);
+    release();
+    await expect(pane.getByRole('textbox', { name: 'Link to this note' })).toHaveValue(/\/s\/held$/);
+    await expect(page.getByText(/^Link (?:copied|made)/)).toHaveCount(1);
+    expect(posts).toBe(1);
+    await page.unroute('**/ui/api/vaults/*/shares');
   } finally {
     await tearDown(page, s);
   }
@@ -207,6 +227,7 @@ test.describe('at 360 px', () => {
       await expect(menu).toBeVisible();
       const [box, room] = [(await menu.boundingBox())!, (await pane.boundingBox())!];
       expect(box.y + box.height).toBeGreaterThan(room.y + room.height - 40); // a sheet at the pane's foot
+      await audit(page, '.strip'); // the sheet open: its items and Delete on the ink, in both themes
       await page.keyboard.press('Escape');
       await expect(menu).toHaveCount(0);
     } finally {

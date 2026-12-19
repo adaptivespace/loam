@@ -50,19 +50,25 @@ function closing(lines: string[]): number {
   return start;
 }
 
-export type Sections = { related: string[]; tags: string[]; source: string[] };
+/** The closing sections' items, and whether there's a Source section (`sourced`: its own list, even an empty one, which
+ *  the frontmatter's sources give way to; knowledge `hasSourceHeading` says the same of a text). */
+export type Sections = { related: string[]; tags: string[]; source: string[]; sourced: boolean };
+
+const DEFINITION = /^\s{0,3}\[[^\]]+\]:/; // a link reference's definition (`[1]: url`) or a footnote's (`[^1]: text`)
 
 /** The closing sections of a tail (`partsOf`'s), each as its items: its non-blank lines, their list markers taken off.
- *  Null when the colophon couldn't show all of it: a line indented or fenced, a Tags section with anything but #tags,
- *  commas, spaces and list markers, or a section twice (`### Source` and `### Sources` are one). */
+ *  Null when the colophon couldn't show all of it: a line indented or fenced, a link reference's or footnote's
+ *  definition (the colophon's items don't show it, and the prose's `[text][1]` wouldn't resolve without it), a Tags
+ *  section with anything but #tags, commas, spaces and list markers, or a section twice (`### Source` and `### Sources`
+ *  are one). */
 export function closingSections(tail: string): Sections | null {
-  const out: Sections = { related: [], tags: [], source: [] };
+  const out: Sections = { related: [], tags: [], source: [], sourced: false };
   const seen = new Set<keyof Sections>();
   let at: keyof Sections | null = null;
   for (const raw of linesOf(tail)) {
     const line = raw.replace(/[\r\n]+$/, '');
     if (!line.trim()) continue;
-    if (/^[ \t]/.test(line) || /^(?:```|~~~)/.test(line)) return null;
+    if (/^[ \t]/.test(line) || /^(?:```|~~~)/.test(line) || DEFINITION.test(line)) return null;
     const m = HEADING.exec(line);
     if (m) {
       const name = m[2].trim().toLowerCase();
@@ -76,6 +82,7 @@ export function closingSections(tail: string): Sections | null {
     if (at === 'tags' && !TAG_LINE.test(item)) return null;
     if (at && item) out[at].push(item);
   }
+  out.sourced = seen.has('source');
   return out;
 }
 
