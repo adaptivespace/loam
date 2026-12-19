@@ -79,6 +79,7 @@ export function closingSections(tail: string): Sections | null {
       continue;
     }
     const item = line.replace(MARKER, '').trim();
+    if (DEFINITION.test(item)) return null; // a definition written as a list item (`- [1]: url`) is one too
     if (at === 'tags' && !TAG_LINE.test(item)) return null;
     if (at && item) out[at].push(item);
   }
