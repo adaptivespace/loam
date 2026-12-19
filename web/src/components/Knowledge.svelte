@@ -1534,7 +1534,7 @@
                   {#if editing || canShare}
                     <!-- pointerdown: a press on ⋯ while its menu is open mustn't take the focus from it first (which closes it), so the click closes it -->
                     <button class="btn quiet more" bind:this={moreBtn} aria-label="More actions" aria-haspopup="menu" aria-expanded={!!more} title="More actions"
-                      onpointerdown={(e) => more && e.preventDefault()} onclick={() => (more ? closeMore(false) : void openMore())} onkeydown={onMoreKey}><span aria-hidden="true">⋯</span></button>
+                      onpointerdown={(e) => more && e.preventDefault()} onclick={() => (more ? closeMore(false) : void openMore())} onkeydown={onMoreKey}><Icon name="more" size={16} /></button>
                   {/if}
                 </div>
               {/if}
@@ -1909,10 +1909,10 @@
   /* The top line: what the note is on the left, Ask an agent and ⋯ on the right. */
   .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s3); margin: 0 0 var(--s2); }
   .top .kind { margin: 0; }
-  .note-actions { display: flex; gap: var(--s1); margin-right: calc(-1 * var(--s2)); font: 400 var(--fs-sm) / 1.4 var(--font); }
+  .note-actions { display: flex; gap: var(--s1); margin: 0 calc(-1 * var(--s2)) 0 auto; font: 400 var(--fs-sm) / 1.4 var(--font); } /* right, wrapped or not */
   .note-actions .btn { height: 28px; padding: 0 var(--s2); color: var(--paper-muted); }
   .note-actions .btn:is(:hover, :focus-visible), .note-actions .more[aria-expanded='true'] { color: var(--paper-ink); background: var(--hover); }
-  .note-actions .more { min-width: 32px; justify-content: center; font-size: var(--fs-md); letter-spacing: 0.05em; }
+  .note-actions .more { min-width: 32px; justify-content: center; }
   /* Share from ⋯: once made, its link and what it is, under the top line. */
   .sharing { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); margin: 0 0 var(--s3); font: 400 var(--fs-sm) / 1.4 var(--font); }
   .sharing:empty { display: none; }

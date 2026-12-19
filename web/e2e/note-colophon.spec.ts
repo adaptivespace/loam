@@ -88,7 +88,10 @@ test('the sections a note ends with are its colophon: never in the editor, never
 
     // The top line: its type and Ask an agent and ⋯, nothing else; the colophon after the note.
     await expect(pane.locator('.kind')).toContainText('Concept');
-    await expect(pane.getByRole('toolbar', { name: 'Note' }).getByRole('button')).toHaveText(['Ask an agent', '⋯']);
+    const actions = pane.getByRole('toolbar', { name: 'Note' }).getByRole('button');
+    await expect(actions).toHaveCount(2);
+    await expect(actions.nth(0)).toHaveAccessibleName('Ask an agent');
+    await expect(actions.nth(1)).toHaveAccessibleName('More actions');
     await expect(colophonRow(pane, 'Last updated')).toHaveText(/, by you$/);
     await expect(colophonRow(pane, 'Created')).toHaveText(/1 Sep/);
     await expect(colophonRow(pane, 'Tagged')).toHaveText('examples, colophon-only'); // the frontmatter's and the section's, once each
