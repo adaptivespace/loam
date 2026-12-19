@@ -1121,7 +1121,8 @@ def sources(conn: sqlite3.Connection, request: Request, vault_id: int, path: str
     document, opened at the first highlight the note came from that's still there (latest report first), else at the
     article (`highlight` None); `gone` once it's out of your library, named by the title it was reported with. A note by
     its vault and path, with its title now; `gone` once its vault doesn't have it. A source in a path hidden from you
-    isn't listed. The ledger keeps a note by the path it was written at, so a note renamed since has none."""
+    isn't listed. The ledger keeps a note by the path it was written at, so a note renamed since has none. An article's
+    `author` and `site` are its document's (null when gone or unknown), a note's always null."""
     acc = notes.access(conn, request, vault_id)
     if not notes.shown(acc, path):
         raise NotFound("No such note")
@@ -1143,8 +1144,10 @@ def sources(conn: sqlite3.Connection, request: Request, vault_id: int, path: str
             continue
         if isinstance(key, str):  # an article: its document's id
             doc = docs.get(key)
+            d = reading.data_of(doc) if doc is not None else {}  # its author and site, as its byline shows them (#118)
             out.append({"kind": "article", "vault_id": None, "path": None, "document_id": key, "title": doc["title"] if doc is not None else s["title"],
-                        "highlight": next((h for h in s["highlights"] if h in there.get(key, set())), None), "gone": doc is None, "at": r["at"]})
+                        "highlight": next((h for h in s["highlights"] if h in there.get(key, set())), None), "gone": doc is None, "at": r["at"],
+                        "author": d.get("author") or None, "site": d.get("site_name") or None})
             continue
         v = vaults(r["vault_id"])
         # Hidden from you: git's, Obsidian's and the tools' folders, whatever the vault, so one gone is filtered too.
@@ -1154,7 +1157,7 @@ def sources(conn: sqlite3.Connection, request: Request, vault_id: int, path: str
         # A vault loam can't read just now (syncing) still has it: only a vault deleted means gone.
         gone = agents.vault(conn, r["vault_id"]) is None if v is None else (r["path"] not in v[1] and not notes.hidden(v[0], r["path"]))
         out.append({"kind": "note", "vault_id": r["vault_id"], "path": r["path"], "document_id": None, "title": _named(vaults, r["vault_id"], r["path"])["title"],
-                    "highlight": None, "gone": gone, "at": r["at"]})
+                    "highlight": None, "gone": gone, "at": r["at"], "author": None, "site": None})
     return out
 
 

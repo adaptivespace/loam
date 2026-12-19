@@ -81,7 +81,7 @@
     type NoteSource, type Order, type Vault,
   } from '../lib/knowledge';
   import { heldLink, knowledge, type Found } from '../lib/knowledge.svelte';
-  import { editableIn, frontOf, linkTarget, merged, newNote, resolver, sides, under, type Submit } from '../lib/noteedit';
+  import { editableIn, frontOf, linkTarget, merged, newNote, partsOf, resolver, sides, under, type Submit } from '../lib/noteedit';
   import { NoteSave } from '../lib/notesave.svelte';
   import { tagStore } from '../lib/tagstore.svelte';
   import { toast } from '../lib/toasts.svelte';
@@ -129,7 +129,14 @@
   const all = $derived(knowledge.inScope.flatMap((v) => (knowledge.notes[v.id] ?? []).map((n) => ({ ...n, vault: v.id }) as Found)));
   const total = $derived(knowledge.inScope.reduce((n, v) => n + v.note_count, 0));
   const totalSaid = $derived(total.toLocaleString('en-GB'));
-  const rendered = $derived(note ? renderNote(note.text, {
+  // The reading view's text: the note's, less the closing sections it ends with (lib/noteedit `partsOf`), which the
+  // colophon shows. Its `text` (the server's), not `partsOf`'s: they differ when its frontmatter doesn't read.
+  const readTail = $derived.by(() => {
+    const t = note ? partsOf(note.body)[2] : '';
+    return note && note.text.endsWith(t) ? t : '';
+  });
+  const readText = $derived(note ? note.text.slice(0, note.text.length - readTail.length) : '');
+  const rendered = $derived(note ? renderNote(readText, {
     vault: note.vault_id, resolve: (t) => note!.links.find((l) => !l.vault && l.target === t)?.path ?? null,
     embed: (t) => note!.embeds.find((e) => e.target === t)?.path ?? null, across: (v, f) => acrossTo(note!, v, f, false) }) : null);
   const html = $derived(rendered?.html ?? '');
@@ -211,6 +218,7 @@
 
   let saver = $state<NoteSave | null>(null);
   let front = ''; // the open note's frontmatter, kept outside the editor (raw mode shows it)
+  let tail = $state(''); // the closing sections it ends with, kept outside the editor too (#118): carried, never parsed on a save
   let full = ''; // the whole file as you have it now
   let doc = $state(''); // what the editor starts with
   let raw = $state(false);
@@ -256,12 +264,13 @@
     if (editable && note && !saver) untrack(() => void begin($state.snapshot(note!) as Note)); // plain, as the answer came
   });
 
-  /** The editor shows this file: its text after the frontmatter, or (raw) all of it. */
+  /** The editor shows this file: its text between the frontmatter and the closing sections, or (raw) all of it. */
   function show(file: string, asRaw = false) {
     full = file;
-    [front] = frontOf(file);
+    let text: string;
+    [front, text, tail] = partsOf(file);
     raw = asRaw;
-    doc = asRaw ? file : frontOf(file)[1];
+    doc = asRaw ? file : text;
     mount++;
   }
 
@@ -270,6 +279,7 @@
     void saver?.leave();
     saver = null;
     editor = undefined;
+    tail = '';
   }
 
   /** A commit landed: the note's header, links and backlinks as they are now, and the list too. */
@@ -418,7 +428,7 @@
   const hooks: Hooks = {
     suggest, resolves, open: openLink, link: openUrl, picture, paste,
     change: (text) => {
-      full = raw ? text : front + text;
+      full = raw ? text : front + text + tail;
       saver?.change(full);
     },
     save: () => void saver?.commit(),
@@ -681,6 +691,10 @@
 
   /** Where the editor's text starts in the file: after the frontmatter, unless it shows the raw file. */
   const editorStart = (body: string) => (raw ? 0 : frontOf(body)[0].length);
+  /** Where it ends: before the closing sections it was opened without (`show`'s, not this version's: a line break typed
+   *  at the end would be the tail's in a new split), unless it shows the raw file. A note that doesn't end with them
+   *  any more maps nowhere: "Select the passage again". */
+  const editorEnd = (body: string) => (raw || !body.endsWith(tail) ? body.length : body.length - tail.length);
 
   /** The whole note as a chat's anchor, before the chat is made: no range; the server's anchor brings its passage. */
   const wholeOf = (n: Note): Anchor => ({ vault_id: n.vault_id, path: n.path, from: null, to: null, passage: null, etag: n.etag });
@@ -699,7 +713,7 @@
       return toast(`Save your changes first: ${whole ? 'the agent reads the note' : 'the passage has to be in the note'} as it’s saved`, { tone: 'error' });
     }
     if (whole || !sel) return void (asking = { anchor: wholeOf(note), chat: null });
-    openAnchor(passage(note, toBody(note.body, editorStart(note.body), sel.doc, sel.from, sel.to)));
+    openAnchor(passage(note, toBody(note.body, editorStart(note.body), sel.doc, sel.from, sel.to, editorEnd(note.body))));
   }
 
   /** The selection's range of the note as its anchor, or why not. */
@@ -713,15 +727,16 @@
   const openAnchor = (a: Anchor | string) => (typeof a === 'string' ? toast(a, { tone: 'error' }) : void (asking = { anchor: a, chat: null }));
 
   /** The selection in a reading view as its note's anchor, or why it can't be; null when nothing there is selected. The
-   *  view renders `n.text`, the file after its frontmatter, with `\n` line endings: mapped there, then to the whole file. */
+   *  view renders `readText`, the file after its frontmatter and before its closing sections, with `\n` line endings:
+   *  mapped there, then to the whole file. */
   function readingPick(n: Note): Anchor | string | null {
     const sel = getSelection();
     const picked = bodyEl && sel?.rangeCount ? ends(bodyEl, sel.getRangeAt(0)) : null;
     if (!bodyEl || !picked) return null;
-    const text = n.text.replace(/\r\n?/g, '\n');
+    const text = readText.replace(/\r\n?/g, '\n');
     const got = fromReading(text, bodyEl, picked.start, picked.end, picked.selected);
     if ('error' in got) return got.error;
-    return passage(n, n.body.endsWith(n.text) ? toBody(n.body, n.body.length - n.text.length, text, got.from, got.to) : null);
+    return passage(n, n.body.endsWith(n.text) ? toBody(n.body, n.body.length - n.text.length, text, got.from, got.to, n.body.length - readTail.length) : null);
   }
 
   /** A note without its editor: asked only, about the selection in its reading view (as it was when its menu
@@ -768,8 +783,9 @@
     const a = asking?.anchor;
     void mount;
     untrack(() => {
+      const [s, e] = note ? [editorStart(note.body), editorEnd(note.body)] : [0, 0];
       const r = a && a.from !== null && a.to !== null && note && a.vault_id === note.vault_id && a.path === note.path && a.etag === note.etag
-        ? toDoc(note.body, editorStart(note.body), raw ? note.body.replace(/\r\n?/g, '\n') : frontOf(note.body)[1].replace(/\r\n?/g, '\n'), a.from, a.to) : null;
+        ? toDoc(note.body, s, note.body.slice(s, e).replace(/\r\n?/g, '\n'), a.from, a.to, e) : null;
       mark = r ? { ...r, n: 1 } : null;
     });
   });
@@ -785,7 +801,7 @@
   /** Under the selection's end, or above its start when there's no room below; kept in the note's visible part. */
   function placeMenu() {
     const sel = editable ? editor?.selected() : null;
-    selLong = !!sel && !!note && overMax(note.body, editorStart(note.body), sel.doc, sel.from, sel.to);
+    selLong = !!sel && !!note && overMax(note.body, editorStart(note.body), sel.doc, sel.from, sel.to, editorEnd(note.body));
     const box = editable ? editor?.selectionBox() : readingBox(), room = noteSection?.getBoundingClientRect(), seen = pane?.getBoundingClientRect();
     if (!box || !room || !seen) return void (selMenu = null);
     const [w, h] = [selMenuEl?.offsetWidth ?? 200, selMenuEl?.offsetHeight ?? 40];
@@ -946,7 +962,7 @@
     if (!n || keyOf(n) !== key || editor !== ed || saver !== s || s.state !== 'saved' || !sel) {
       return toast('Save your changes first: the passage has to be in the note as it’s saved', { tone: 'error' });
     }
-    const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to));
+    const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to, editorEnd(n.body)));
     if (typeof a === 'string') return toast(a, { tone: 'error' });
     ed.startChange(sel.from, sel.to);
     ed.select(sel.to, sel.to); // the caret after it: no selection, so no menu on it while it shimmers
