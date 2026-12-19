@@ -2,8 +2,10 @@
   // Knowledge: your vaults' notes, to read. One page for both vaults: a scope switch (All, or one
   // vault, coloured like its tag), then the notes as folders, the typed lists (by frontmatter `type`), or the changes
   // (each file's diff on a tap); a search across the vaults in scope. A note opens on warm paper, as the Reader's articles
-  // do: its frontmatter as a quiet header, wikilinks into loam (muted when they resolve to nothing), images from the
-  // vault, its backlinks, and an outline on wide screens, which folds away. #/knowledge, a note at
+  // do: a quiet top line (its type, its last change, its flags, its save; Ask an agent and ⋯ for the rest), wikilinks
+  // into loam (muted when they resolve to nothing), images from the vault, an outline on wide screens, which folds away,
+  // and after it the colophon (#118): who last changed it, its sources, tags, related notes, backlinks and where it's kept,
+  // the sections it ends with (### Related to, Tags, Source) shown there and kept out of its text and its editor. #/knowledge, a note at
   // #/knowledge/<vault>/n/<path>, a change at #/knowledge/<vault>/c/<sha>/<path>. Notes in your hidden paths are yours,
   // marked so. The typed lists and a search sort by last change or title, either way round; a folder's notes by name,
   // A→Z or Z→A, its folders A→Z: each kept in this browser.
@@ -23,10 +25,10 @@
   // there, its sentence and its diff, and each problem it asked you about, leading to Needs you while it waits; its
   // commits are in it. Every word in it came from a note, an article or an agent: text, never HTML. The vaults' commits,
   // as they were, stay under it.
-  // Back to the source: a note the curator filed from an article says so under its header ("From your reading"),
-  // opening it in the Reader at the highlight it came from, or at the article; one filed from a daily note, an input or a
-  // meeting, "From your notes", opening that. Each source once, latest first, from loam's ledger, never the Markdown; one
-  // gone says so, unlinked.
+  // Back to the source: a note the curator filed from an article says so in its colophon's Sources, opening it in the
+  // Reader at the highlight it came from, or at the article (the item of its Source section that names it carries the
+  // link); one filed from a daily note, an input or a meeting opens that. Each source once, latest first, from loam's
+  // ledger; one gone says so, unlinked.
   // Ask an agent (ADR 0046): select a passage in the editor and press Ask an agent (Ctrl/Cmd+J): the panel beside
   // the note (PassagePanel) is a chat about that passage, the passage marked with its number while the panel is open.
   // With nothing selected it's about the whole note. A selection that settles has its menu (InkMenu, the Reader's
