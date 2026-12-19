@@ -73,15 +73,15 @@
   import type { Hooks } from '../lib/cm';
   import { connection } from '../lib/connection.svelte';
   import { drafts, draftKey } from '../lib/drafts';
-  import { ago } from '../lib/format';
+  import { ago, dayLabel, loamDay, loamToday } from '../lib/format';
   import { runsLine, type Intelligent } from '../lib/knowledgesetup';
   import {
-    ACROSS, attachment, backTo, byType, diffHref, diffLines, direction, fileName, fileUrl, indexOf, madeLabel, needsHref, noteHref, noteUrl, outcomeLabel, outline, outlined,
-    passageHref, passLabel, passNoteLabel, plain, renderNote, routeOf, ruleLabel, shareHtml, sorted, sourceHref, tree, vaultLink, vaultLinkMd, type Entry, type FiledNote, type Folder, type Heading, type Note,
-    type NoteSource, type Order, type Vault,
+    ACROSS, attachment, backTo, byType, diffHref, diffLines, direction, fileName, fileUrl, hasSourceHeading, indexOf, madeLabel, needsHref, noteHref, noteUrl, outcomeLabel, outline, outlined,
+    passageHref, passLabel, passNoteLabel, relatedKeys, renderNote, routeOf, ruleLabel, shareHtml, sorted, sourceHref, sourceRows, tagsOf, tree, vaultLink, vaultLinkMd, type Context, type Entry,
+    type FiledNote, type Folder, type Heading, type Note, type NoteSource, type Order, type Vault,
   } from '../lib/knowledge';
   import { heldLink, knowledge, type Found } from '../lib/knowledge.svelte';
-  import { editableIn, frontOf, linkTarget, merged, newNote, partsOf, resolver, sides, under, type Submit } from '../lib/noteedit';
+  import { closingSections, editableIn, frontOf, linkTarget, merged, newNote, partsOf, resolver, sides, systemNote, under, type Submit } from '../lib/noteedit';
   import { NoteSave } from '../lib/notesave.svelte';
   import { tagStore } from '../lib/tagstore.svelte';
   import { toast } from '../lib/toasts.svelte';
@@ -136,12 +136,12 @@
     return note && note.text.endsWith(t) ? t : '';
   });
   const readText = $derived(note ? note.text.slice(0, note.text.length - readTail.length) : '');
-  const rendered = $derived(note ? renderNote(readText, {
+  const noteCtx = $derived<Context | null>(note ? {
     vault: note.vault_id, resolve: (t) => note!.links.find((l) => !l.vault && l.target === t)?.path ?? null,
-    embed: (t) => note!.embeds.find((e) => e.target === t)?.path ?? null, across: (v, f) => acrossTo(note!, v, f, false) }) : null);
+    embed: (t) => note!.embeds.find((e) => e.target === t)?.path ?? null, across: (v, f) => acrossTo(note!, v, f, false) } : null);
+  const rendered = $derived(noteCtx ? renderNote(readText, noteCtx) : null);
   const html = $derived(rendered?.html ?? '');
   const heads = $derived(note && rendered ? outlined(rendered.headings, note.title) : []);
-  const sources = $derived(note ? plain(note.frontmatter.sources) : '');
 
   onMount(() => {
     const onHash = () => (hash = location.hash);
@@ -176,6 +176,8 @@
     untrack(() => leave()); // another note, or none: what you typed in this one is committed as you go
     asking = null;
     came = [];
+    more = null;
+    expanded = {};
     if (r.view === 'note') {
       note = null;
       shownDiff = null;
@@ -857,6 +859,7 @@
   function onPagePress(e: PointerEvent) {
     pressedAsk = e.target instanceof Element && !!e.target.closest('[data-ask]');
     if (selMenu && !selMenuEl?.contains(e.target as Node)) selMenu = null;
+    if (more && !moreEl?.contains(e.target as Node) && !moreBtn?.contains(e.target as Node)) more = null; // ⋯ itself toggles it
     if (changeBox && !changeEl?.contains(e.target as Node)) changeBox = null;
     if (bodyEl?.contains(e.target as Node)) pressing = true;
   }
@@ -1150,8 +1153,71 @@
     return n && { vault: n.vault_id, path: n.path, etag: n.etag, html: shareHtml(n.text, n.vault_id) };
   }
 
-  const noteLine = (n: Note, v: Vault | undefined) =>
-    [n.type, v?.name, n.updated && `changed ${ago(n.updated)}${n.last_commit ? ` by ${n.provenance === 'owner' ? 'you' : n.last_commit.author}` : ''}`].filter(Boolean).join(' · ');
+  // --- the top line's ⋯ and the colophon (#118) ------------------------------------------------------------------
+
+  /** Above the title: its type (capitalised) and when it last changed (the last commit's time, never the frontmatter's). */
+  const noteLine = (n: Note) => [n.type?.replace(/^./, (c) => c.toUpperCase()), n.updated && ago(n.updated)].filter(Boolean).join(' · ');
+  const editing = $derived(editable && !!saver);
+  const canShare = $derived(!!note && !note.hidden && !note.truncated); // the server refuses a note hidden from agents
+  let more = $state<{ x: number; y: number } | null>(null); // the ⋯ menu, open
+  let moreBtn = $state<HTMLButtonElement>();
+  let moreEl = $state<HTMLElement>();
+  let moreRef = $state<InkMenu>();
+  let shareRef = $state<ShareLink>();
+  /** Under ⋯, its right edge at the button's, in the note's pane (a sheet at its foot on a phone: InkMenu). */
+  function placeMore() {
+    const b = moreBtn?.getBoundingClientRect(), room = noteSection?.getBoundingClientRect();
+    if (!b || !room) return void (more = null);
+    more = { x: Math.max(8, b.right - room.left - (moreEl?.offsetWidth ?? 200)), y: b.bottom - room.top + 4 };
+  }
+  async function openMore() {
+    placeMore();
+    await tick();
+    placeMore(); // measured now
+    moreRef?.focus();
+  }
+  /** Closed; `back` (by the keys, or an item that leaves the page as it is): the focus on ⋯ again. */
+  function closeMore(back: boolean) {
+    more = null;
+    if (back) moreBtn?.focus();
+  }
+  function onMoreKey(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' || more) return;
+    e.preventDefault();
+    void openMore();
+  }
+
+  /** The colophon's rows: from the closing sections only while they're out of the text (the editor's, as it opened;
+   *  else the reading view's), the rest from the note and its records. */
+  const colophon = $derived.by(() => {
+    if (!note) return null;
+    const t = editing ? tail : readTail;
+    const sec = t ? closingSections(t) : null;
+    const related = sec?.related ?? [];
+    const inRelated = relatedKeys(related, note.links, note.vault_id);
+    const created = note.frontmatter.created;
+    return {
+      sources: sourceRows(sec ? sec.source : null, note.frontmatter.sources, hasSourceHeading(note.text), came),
+      tags: tagsOf(note.tags, sec?.tags ?? []),
+      related,
+      linked: note.backlinks.filter((b) => !systemNote(b.path, vaultOf(b.vault_id)) && !inRelated.has(`${b.vault_id}:${b.path}`)),
+      created: typeof created === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(created) && !Number.isNaN(Date.parse(created)) ? created : null,
+      folder: note.path.split('/').slice(0, -1).join('/'),
+    };
+  });
+  /** A section's item, rendered as the note is (its links resolved, sanitised), its one paragraph unwrapped to sit inline. */
+  function inlined(md: string): string {
+    const t = document.createElement('template'); // inert: nothing in it loads
+    t.innerHTML = noteCtx ? renderNote(md, noteCtx).html : '';
+    const [p] = t.content.children;
+    if (t.content.childElementCount === 1 && p.tagName === 'P' && !t.content.textContent!.replace(p.textContent!, '').trim()) p.replaceWith(...p.childNodes);
+    return t.innerHTML;
+  }
+  const LONG = 8; // Related, Linked from and Sources: the first 8, then "and N more"
+  let expanded = $state<Record<string, boolean>>({});
+  const upTo = <T,>(key: string, list: T[]) => (expanded[key] ? list : list.slice(0, LONG));
+  /** A record's way back: the Reader at its highlight, or the note; with its author and site. */
+  const recordOf = (s: NoteSource) => ({ ...backTo(s), open: s.kind === 'article' ? 'Open in Reader' : 'Open the note', by: [s.author, s.site].filter(Boolean).join(' · ') });
   const meta = (n: Entry) => [n.type, n.updated && ago(n.updated)].filter(Boolean).join(' · ');
   const who = (c: { agent: string | null; run_id: number | null; author: string }) => (c.agent ? `${c.agent}${c.run_id ? ` (run ${c.run_id})` : ''}` : c.author);
   const count = (f: Folder): number => f.notes.length + f.folders.reduce((n, s) => n + count(s), 0);
@@ -1173,7 +1239,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} onresize={() => selMenu && placeMenu()} />
+<svelte:window onkeydown={onKey} onresize={() => { if (selMenu) placeMenu(); if (more) placeMore(); }} />
 <svelte:document onpointerdown={onPagePress} onpointerup={onPageRelease} onpointercancel={onPageRelease} onselectionchange={() => readingMoved(SETTLE_MS)} />
 
 <!-- A note a curator's run wrote, in the changelog: what it did, its diff, its sentence. -->
@@ -1214,6 +1280,11 @@
       onchange={(e) => knowledge.sortBy({ by: e.currentTarget.value as Order['by'], reversed: false })}><option value="updated">last changed</option><option value="title">by title</option></select></label>
     {@render turn(direction(knowledge.order), () => knowledge.sortBy({ ...knowledge.order, reversed: !knowledge.order.reversed }))}
   </div>
+{/snippet}
+
+<!-- A long list of the colophon's: its first 8, and a button for the rest, in place. -->
+{#snippet moreOf(key: string, n: number)}
+  {#if n > LONG}<button class="link more-items" aria-expanded={!!expanded[key]} onclick={() => (expanded = { ...expanded, [key]: !expanded[key] })}>{expanded[key] ? 'show fewer' : `and ${n - LONG} more`}</button>{/if}
 {/snippet}
 
 <!-- Which way a list runs, said as its name too (what you see is in it), and that pressing it turns it round. -->
@@ -1434,56 +1505,42 @@
   {#snippet detail()}
   <section class="pane" aria-label="Note" bind:this={noteSection}>
     <!-- tabindex -1: where ListPane puts the focus as it folds the list, so the keys page the note -->
-    <div class="scroll" bind:this={pane} tabindex="-1" onkeydowncapture={onEditorKey} onscroll={() => selMenu && placeMenu()}>
+    <div class="scroll" bind:this={pane} tabindex="-1" onkeydowncapture={onEditorKey} onscroll={() => { if (selMenu) placeMenu(); if (more) placeMore(); }}>
       {#if failure}
         <p class="pick">{failure}</p>
       {:else if route.view === 'note' && note}
         {@const v = vaultOf(note.vault_id)}
         <div class="reading">
           <article>
-            <p class="kind">
-              <span>{noteLine(note, v)}</span>
-              {#if note.hidden}<span class="flag">hidden from agents</span>{/if}
-              {#if editable && saver}
-                {@const state = saver.state === 'unsaved' && !connection.online ? 'offline' : saver.state}
-                <span class="status" class:warn={['offline', 'conflict', 'failed'].includes(state) || saver.held} role="status" title={saver.error || undefined}>{state === 'saved' && local ? 'Saved' : STATUS[state]}{saver.held && state === 'unsaved' ? ' · conflict markers left: ⌘S saves it as it is' : ''}</span>
-                {#if saver.state === 'failed'}<button class="link" onclick={() => saver?.commit()}>Try again</button>{/if}
-              {/if}
-            </p>
-            {#if editable && saver}
-              <div class="note-actions" role="toolbar" aria-label="Note">
-                <button class="btn quiet" aria-pressed={raw} onclick={toggleRaw} title="⌘E">{raw ? 'Preview' : 'Markdown'}</button>
-                <button class="btn quiet" onclick={() => note && (form = { mode: 'move', start: { vault: note.vault_id, title: fileName(note.path), folder: note.path.split('/').slice(0, -1).join('/') } })}>Rename or move</button>
-                <button class="btn quiet danger" onclick={remove}>Delete</button>
-                {#if askable}<button class="btn quiet" onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"
-                        aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
-                {#if !note.hidden}{#key `${note.vault_id}:${note.path}`}<span class="sharing"><ShareLink note={toShare} /></span>{/key}{/if}
-              </div>
-            {:else if !note.truncated && !note.hidden}
-              <!-- Asked about only: the selection in the reading view, or the whole note. -->
-              <div class="note-actions" role="toolbar" aria-label="Note">
-                {#if askable}<button class="btn quiet" data-ask onpointerdown={(e) => e.preventDefault()} onclick={ask} title="Ask an agent about the selection, or the whole note (⌘J)"
-                        aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
-                {#if !note.hidden}{#key `${note.vault_id}:${note.path}`}<span class="sharing"><ShareLink note={toShare} /></span>{/key}{/if}
-              </div>
-            {/if}
-            <h1>{note.title}</h1>
-            {#if note.tags.length || sources || byAgent}
-              <p class="front">
-                {#if byAgent}<span class="by-agent">Written by an agent</span>{/if}
-                {#each [...new Set(note.tags)] as t (t)}<span class="tag" data-badge={tagStore.badgeOf(t)}>#{t}</span>{/each}
-                {#if sources}<span class="sources">Sources: {sources}</span>{/if}
+            <!-- The top line: what it is, when it last changed, who owns the text and whether agents see it, its save; Ask
+                 an agent and ⋯ (the rest of its actions) on the right. -->
+            <div class="top">
+              <p class="kind">
+                {#if noteLine(note)}<span>{noteLine(note)}</span>{/if}
+                {#if byAgent}<span class="flag">Written by an agent</span>{/if}
+                {#if note.hidden}<span class="flag">hidden from agents</span>{/if}
+                {#if editing && saver}
+                  {@const state = saver.state === 'unsaved' && !connection.online ? 'offline' : saver.state}
+                  <span class="status" class:warn={['offline', 'conflict', 'failed'].includes(state) || saver.held} role="status" title={saver.error || undefined}>{state === 'saved' && local ? 'Saved' : STATUS[state]}{saver.held && state === 'unsaved' ? ' · conflict markers left: ⌘S saves it as it is' : ''}</span>
+                  {#if saver.state === 'failed'}<button class="link" onclick={() => saver?.commit()}>Try again</button>{/if}
+                {/if}
               </p>
-            {/if}
-            {#if came.length}
-              <ul class="came" aria-label="Where it came from">
-                {#each came as s (s.document_id ?? `${s.vault_id}:${s.path}`)}
-                  {@const b = backTo(s)}
-                  <li>{b.label}: {#if b.href}<a href={b.href}>{b.name}</a>{:else}<span class="gone">{b.name}</span> · {b.gone}{/if}</li>
-                {/each}
-              </ul>
-            {/if}
-            {#if note.frontmatter_invalid}<p class="notice warn">Its frontmatter can’t be read: the header above may be missing something.</p>{/if}
+              {#if askable || editing || canShare}
+                <div class="note-actions" role="toolbar" aria-label="Note">
+                  {#if askable}<button class="btn quiet" data-ask={editing ? undefined : true} onpointerdown={(e) => e.preventDefault()} onclick={ask}
+                          title="Ask an agent about the selection, or the whole note (⌘J)" aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
+                  {#if editing || canShare}
+                    <!-- pointerdown: a press on ⋯ while its menu is open mustn't take the focus from it first (which closes it), so the click closes it -->
+                    <button class="btn quiet more" bind:this={moreBtn} aria-label="More actions" aria-haspopup="menu" aria-expanded={!!more} title="More actions"
+                      onpointerdown={(e) => more && e.preventDefault()} onclick={() => (more ? closeMore(false) : void openMore())} onkeydown={onMoreKey}><span aria-hidden="true">⋯</span></button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            <!-- Share from ⋯: the link's box shows here once it's made (ShareLink without its own button). -->
+            {#if canShare}{#key `${note.vault_id}:${note.path}`}<div class="sharing"><ShareLink bind:this={shareRef} button={false} note={toShare} /></div>{/key}{/if}
+            <h1>{note.title}</h1>
+            {#if note.frontmatter_invalid}<p class="notice warn">Its frontmatter can’t be read: the details at the end may be missing something.</p>{/if}
             {#if note.truncated}
               <p class="notice">{local ? 'This note is over 2 MB, too large to open here.' : 'This note is over 2 MB: open it in Obsidian.'}</p>
             {:else if editable && saver?.clash}
@@ -1545,16 +1602,56 @@
                 </form>
               {/if}
             {/if}
-            <footer>
-              <h2 class="end">Linked from</h2>
-              {#if note.backlinks.length}
-                <!-- another vault's notes too, marked with that vault -->
-                <ul class="backlinks">{#each note.backlinks as b (`${b.vault_id}:${b.path}`)}
-                  {@const from = b.vault_id !== note.vault_id ? vaultOf(b.vault_id) : undefined}
-                  <li><a href={noteHref(b.vault_id, b.path)}>{b.title}</a>{#if from}<span class="vault" data-badge={badge(from)}>{label(from)}</span>{/if}<span class="m">{b.path}</span></li>
-                {/each}</ul>
-              {:else}<p class="empty">No other note links here.</p>{/if}
-            </footer>
+            {#if colophon && !(editable ? raw || saver?.clash || (marked && !handMerge) : note.conflict)}
+              {@const c = colophon}
+              <!-- The colophon (#118): what the note is and where it came from, after the reading. Not over the whole file
+                   (Markdown, a conflict's views): the file is the subject there. -->
+              <p class="fleuron" aria-hidden="true">⁂</p>
+              <footer class="colophon" aria-label="About this note">
+                <dl>
+                  {#if note.updated}
+                    <div><dt>Last updated</dt><dd>{dayLabel(loamDay(note.updated), loamToday())}{#if note.last_commit}, by {note.provenance === 'owner' ? 'you' : note.last_commit.author}{/if}</dd></div>
+                  {/if}
+                  {#if c.created}<div><dt>Created</dt><dd>{dayLabel(c.created, loamToday())}</dd></div>{/if}
+                  {#if c.sources.length}
+                    <div><dt>Sources</dt><dd>
+                      <ul class="sources">
+                        {#each upTo('sources', c.sources) as row, i (i)}
+                          {@const r = row.record && recordOf(row.record)}
+                          <li>
+                            {#if row.item !== null}
+                              {#if row.markdown}{@html inlined(row.item)}{:else}{row.item}{/if}
+                              {#if r}<span class="by">{' · '}{#if r.href}<a href={r.href}>{r.open}</a>{:else}{r.gone}{/if}{r.by ? ` · ${r.by}` : ''}</span>{/if}
+                            {:else if r}
+                              {#if r.href}<a href={r.href}>{r.name}</a>{:else}<span class="gone">{r.name}</span><span class="by"> · {r.gone}</span>{/if}{#if r.by}<span class="by"> · {r.by}</span>{/if}
+                            {/if}
+                          </li>
+                        {/each}
+                      </ul>
+                      {@render moreOf('sources', c.sources.length)}
+                    </dd></div>
+                  {/if}
+                  {#if c.tags.length}<div><dt>Tagged</dt><dd>{c.tags.join(', ')}</dd></div>{/if}
+                  {#if c.related.length}
+                    <div><dt>Related</dt><dd>
+                      <ul class="inline">{#each upTo('related', c.related) as item, i (i)}<li>{@html inlined(item)}</li>{/each}</ul>
+                      {@render moreOf('related', c.related.length)}
+                    </dd></div>
+                  {/if}
+                  {#if c.linked.length}
+                    <div><dt>Linked from</dt><dd>
+                      <!-- another vault's notes too, marked with that vault -->
+                      <ul class="inline backlinks">{#each upTo('linked', c.linked) as b (`${b.vault_id}:${b.path}`)}
+                        {@const from = b.vault_id !== note.vault_id ? vaultOf(b.vault_id) : undefined}
+                        <li><a href={noteHref(b.vault_id, b.path)}>{b.title}</a>{#if from}{' '}<span class="vault" data-badge={badge(from)}>{label(from)}</span>{/if}</li>
+                      {/each}</ul>
+                      {@render moreOf('linked', c.linked.length)}
+                    </dd></div>
+                  {/if}
+                  <div><dt>Kept in</dt><dd>{v?.name ?? 'A vault'} · {c.folder || 'the top of the vault'}</dd></div>
+                </dl>
+              </footer>
+            {/if}
           </article>
           {#if heads.length > 1 && !(editable && (saver?.clash || (marked && !handMerge)))}
             {@const shut = knowledge.outlineShut}
@@ -1601,6 +1698,21 @@
         </InkMenu>
       </div>
     {/if}
+    {#if more && route.view === 'note' && note}
+      <div class="menu-room">
+        <InkMenu label="More actions" x={more.x} y={more.y} bind:el={moreEl} bind:this={moreRef} onclose={closeMore}>
+          {#if editing}
+            <button role="menuitem" tabindex="-1" aria-keyshortcuts="Meta+E Control+E" onclick={() => { closeMore(true); toggleRaw(); }}>{raw ? 'Preview' : 'Markdown'}{' '}<kbd aria-hidden="true">⌘E</kbd></button>
+            <button role="menuitem" tabindex="-1" onclick={() => { closeMore(false); if (note) form = { mode: 'move', start: { vault: note.vault_id, title: fileName(note.path), folder: note.path.split('/').slice(0, -1).join('/') } }; }}>Rename or move</button>
+          {/if}
+          {#if canShare}<button role="menuitem" tabindex="-1" onclick={() => { closeMore(true); void shareRef?.share(); }}>Share</button>{/if}
+          {#if editing}
+            <div class="sep" role="separator"></div>
+            <button role="menuitem" tabindex="-1" class="danger" onclick={() => { closeMore(false); void remove(); }}>Delete</button>
+          {/if}
+        </InkMenu>
+      </div>
+    {/if}
     {#if changeBox && route.view === 'note'}
       <div class="menu-room">
         <div class="ink change-box" role="dialog" aria-label="Change the selected text" tabindex="-1" bind:this={changeEl} style:--x="{changeBox.x}px" style:--y="{changeBox.y}px"
@@ -1633,7 +1745,7 @@
 <!-- After the page, in the tab and reading order. Not while a passage's panel is open (it takes the pane's right edge, its
      composer in the overlay's corner; a sheet over the page on a phone), nor while the selection's menu shows (a sheet at
      the pane's foot on a phone, its Ask an agent under the +). -->
-{#if writable.length && !asking && !selMenu && !changeBox}<ActionOverlay label="Quick actions" create={{ label: 'New note', onclick: newForm }} />{/if}
+{#if writable.length && !asking && !selMenu && !changeBox && !more}<ActionOverlay label="Quick actions" create={{ label: 'New note', onclick: newForm }} />{/if}
 
 <style>
   /* The frame is ListPane's (docs/UI.md rules 8, 9): the list's column, its fold into a strip, its title. */
@@ -1743,18 +1855,11 @@
   article h1 { margin: 0 0 0.3em; font-size: var(--read-h1); font-weight: 500; line-height: 1.2; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
   .kind { margin: 0 0 var(--s2); font: 400 var(--fs-md) / 1.4 var(--font); color: var(--paper-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
   .front { margin: 0 0 2em; font: 400 var(--fs-md) / 1.4 var(--font); color: var(--paper-muted); display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
-  .tag { padding: 1px 8px; border-radius: 10px; background: color-mix(in srgb, var(--b) 18%, transparent); color: color-mix(in srgb, var(--b) 70%, var(--ink)); font-size: var(--fs-sm); font-weight: 500; }
-  /* Where it came from: under the header, as quiet; a long title or path wraps rather than widen the page. */
-  .came { margin: 0 0 2em; display: grid; gap: var(--s1); font: 400 var(--fs-sm) / 1.4 var(--font); color: var(--paper-muted); overflow-wrap: anywhere; }
-  .front + .came { margin-top: -1.5em; } /* close under the tags, as one header */
-  .came a, .came .gone { color: var(--paper-ink); }
-  .came a { text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
-  .came a:hover { text-decoration-color: currentColor; }
-  .front a, .body :global(a), .backlinks a, .outline a { color: var(--paper-ink); text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
-  .front a:hover, .body :global(a:hover), .backlinks a:hover, .outline a:hover { text-decoration-color: currentColor; }
+  .front a, :is(.body, .colophon) :global(a), .outline a { color: var(--paper-ink); text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
+  .front a:hover, :is(.body, .colophon) :global(a:hover), .outline a:hover { text-decoration-color: currentColor; }
   /* A link into another vault: its vault's tag colour before it, when loam has the note. */
-  .body :global(a.across[data-badge])::before { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 4px 1px 1px; border-radius: 50%; background: var(--b); vertical-align: middle; }
-  .body :global(.wikilink.missing) { color: var(--paper-muted); text-decoration: underline dotted 1px; text-underline-offset: 3px; cursor: help; }
+  :is(.body, .colophon) :global(a.across[data-badge])::before { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 4px 1px 1px; border-radius: 50%; background: var(--b); vertical-align: middle; }
+  :is(.body, .colophon) :global(.wikilink.missing) { color: var(--paper-muted); text-decoration: underline dotted 1px; text-underline-offset: 3px; cursor: help; }
   .body { overflow-wrap: anywhere; } /* a long address mustn't push the page sideways on a phone */
   .body :global(p) { margin: 0 0 1em; }
   .body :global(:is(h1, h2, h3, h4, h5, h6)) { margin: 1.6em 0 0.6em; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; scroll-margin-top: var(--s6); }
@@ -1767,11 +1872,22 @@
   .body :global(img) { max-width: 100%; height: auto; border-radius: var(--radius); }
   .body :global(table) { border-collapse: collapse; margin: 0 0 1em; font-size: var(--read-sm); display: block; overflow-x: auto; }
   .body :global(:is(th, td)) { padding: 4px 8px; border: 1px solid var(--paper-line); }
-  footer { margin-top: 3em; padding-top: 1.2em; border-top: 1px solid var(--paper-line); font: 400 var(--fs-md) / 1.5 var(--font); }
-  .end { margin: 0 0 var(--s2); font-size: var(--fs-sm); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--paper-muted); }
-  .backlinks { display: grid; gap: var(--s1); }
-  .backlinks li { display: flex; flex-wrap: wrap; gap: 0 var(--s2); align-items: baseline; }
-  .backlinks .m { font-size: var(--fs-xs); }
+  /* The colophon (#118): after the reading, in the app's sans, small upper-case labels left of muted values; each
+     label above its value in a narrow column (a phone). */
+  .fleuron { margin: 3em 0 1.2em; text-align: center; color: var(--paper-muted); font: 400 var(--fs-md) / 1 var(--font); letter-spacing: 0.3em; }
+  .colophon { container-type: inline-size; font: 400 var(--fs-sm) / 1.5 var(--font); color: var(--paper-muted); overflow-wrap: anywhere; }
+  .colophon dl { display: grid; gap: var(--s2); margin: 0; }
+  .colophon dl > div { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 0 var(--s3); }
+  .colophon dt { padding-top: 0.15em; font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
+  .colophon dd { margin: 0; }
+  .colophon .inline, .colophon .inline li { display: inline; }
+  .colophon .inline li:not(:last-child)::after { content: ', '; }
+  .colophon .sources { display: grid; gap: 2px; }
+  .colophon :global(code) { font: 0.9em var(--mono); }
+  .colophon .gone { color: var(--paper-ink); }
+  .colophon .by { color: var(--paper-muted); }
+  .more-items { margin-left: var(--s1); color: var(--paper-ink); font-size: var(--fs-sm); }
+  @container (max-width: 420px) { .colophon dl > div { grid-template-columns: minmax(0, 1fr); } }
   .empty { margin: 0; color: var(--paper-muted); }
   .raw { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--read-sm) / 1.5 var(--mono); }
   .outline { flex: 0 0 200px; position: sticky; top: var(--s6); align-self: flex-start; font: 400 var(--fs-sm) / 1.5 var(--font); }
@@ -1788,13 +1904,18 @@
   .status { font-size: var(--fs-sm); color: var(--paper-muted); }
   .status::before { content: '·'; margin-right: var(--s2); }
   .status.warn { color: var(--warn); }
-  .note-actions { display: flex; flex-wrap: wrap; gap: var(--s1); margin: calc(-1 * var(--s1)) 0 var(--s2) calc(-1 * var(--s2)); font: 400 var(--fs-sm) / 1.4 var(--font); }
+  /* The top line: what the note is on the left, Ask an agent and ⋯ on the right. */
+  .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s3); margin: 0 0 var(--s2); }
+  .top .kind { margin: 0; }
+  .note-actions { display: flex; gap: var(--s1); margin-right: calc(-1 * var(--s2)); font: 400 var(--fs-sm) / 1.4 var(--font); }
   .note-actions .btn { height: 28px; padding: 0 var(--s2); color: var(--paper-muted); }
-  .note-actions .btn[aria-pressed='true'] { color: var(--paper-ink); background: var(--hover); }
-  .note-actions .danger { color: var(--danger); }
-  /* Share: ShareLink's button, as the toolbar's; once made, its link and what it is, on a line of their own. */
-  .note-actions .sharing { display: contents; color: var(--paper-muted); }
-  .note-actions .sharing :global(.share) { height: 28px; padding: 0 var(--s2); color: inherit; font-weight: 400; }
+  .note-actions .btn:is(:hover, :focus-visible), .note-actions .more[aria-expanded='true'] { color: var(--paper-ink); background: var(--hover); }
+  .note-actions .more { min-width: 32px; justify-content: center; font-size: var(--fs-md); letter-spacing: 0.05em; }
+  /* Share from ⋯: once made, its link and what it is, under the top line. */
+  .sharing { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); margin: 0 0 var(--s3); font: 400 var(--fs-sm) / 1.4 var(--font); }
+  .sharing:empty { display: none; }
+  .menu-room .sep { height: 1px; margin: var(--s1) var(--s2); background: rgb(127 127 127 / 0.5); }
+  .menu-room .danger { color: color-mix(in srgb, var(--danger) 70%, var(--bg)); } /* on the ink, as the chat list's bar has it */
   .phone-tools { display: none; }
   .append { display: grid; gap: var(--s2); margin-top: 2em; font: 400 var(--fs-md) / 1.4 var(--font); }
   .append label { font-size: var(--fs-sm); color: var(--paper-muted); }

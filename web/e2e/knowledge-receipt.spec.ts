@@ -1,6 +1,6 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { expect, freshCode, test } from './fixtures';
-import { writeHeaders } from './helpers';
+import { colophonRow, writeHeaders } from './helpers';
 
 // what came of what the curator filed. A real run of a curator agent (an orchestrator token starts it; its run
 // token reads the job and writes, as the runner would) files an article you queued and a daily note: it adds a note,
@@ -177,18 +177,19 @@ async function changelog(page: Page, m: Made) {
 }
 
 /** Back to the source: from a note to the article it came from, in the Reader, at the highlight; a note with two sources
- *  lists both, latest first, the article's at the article when the note came from no highlight of it. */
+ *  lists both in its colophon's Sources (#118), latest first, the article's at the article when the note came from no
+ *  highlight of it. */
 async function backToSource(page: Page, m: Made) {
   const [highlight] = (await (await page.request.get(`/ui/api/reading/highlights?document_id=${m.doc}`)).json()).highlights as { id: string }[];
-  const came = page.getByRole('region', { name: 'Note' }).getByRole('list', { name: 'Where it came from' });
+  const came = colophonRow(page.getByRole('region', { name: 'Note' }), 'Sources');
   await page.goto(`/${noteHref(m.vault, RATES)}`);
-  await expect(came.getByRole('listitem')).toHaveText([`From your notes: ${DAILY}`, `From your reading: ${TITLE}`]);
+  await expect(came.getByRole('listitem')).toHaveText([DAILY, TITLE]);
   await expect(came.getByRole('link', { name: DAILY })).toHaveAttribute('href', noteHref(m.vault, DAILY));
   await expect(came.getByRole('link', { name: TITLE })).toHaveAttribute('href', `#/reader/${m.doc}`);
   await fits(page);
   await page.goto(`/${noteHref(m.vault, m.created)}`);
   const back = came.getByRole('link', { name: TITLE });
-  await expect(came.getByRole('listitem')).toHaveText([`From your reading: ${TITLE}`]);
+  await expect(came.getByRole('listitem')).toHaveText([TITLE]);
   await expect(back).toHaveAttribute('href', `#/reader/${m.doc}?h=${highlight.id}`);
   await fits(page);
   await back.click();

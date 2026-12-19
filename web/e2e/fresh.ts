@@ -33,18 +33,20 @@ export async function fits(page: Page) {
 /** axe finds no WCAG 2.1 A or AA failure on this screen as it stands: contrast, names, labels, ARIA; and 2.2's
  *  target size (2.5.8, 24px), as these screens are used by touch. In both
  *  themes (the html's data-theme, as /theme.js sets it), then the page's own put back. Called at each first-run and
- *  Setup screen, on a desktop and at 360px (docs/UI.md, Accessibility). */
+ *  Setup screen, on a desktop and at 360px (docs/UI.md, Accessibility). `exclude`: a selector axe leaves out, said why
+ *  where it's used. */
 // staff-engineer: two known limits. (1) The theme flip is followed straight by analyze(): right only while no audited
 // element has a colour transition, which would be measured mid-way; then audit with page.emulateMedia({ reducedMotion:
 // 'reduce' }), which app.css already zeroes transitions under. (2) axe's `incomplete` results (contrast it couldn't
 // decide, as over an image or a gradient) are dropped; the upgrade is to fail on incomplete color-contrast too.
-export async function audit(page: Page) {
+export async function audit(page: Page, exclude?: string) {
   const html = page.locator('html');
   const own = await html.getAttribute('data-theme');
   const found: string[] = [];
   for (const theme of ['light', 'dark']) {
     await html.evaluate((el, theme) => void (el.dataset.theme = theme), theme);
-    const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+    const axe = new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']);
+    const { violations } = await (exclude ? axe.exclude(exclude) : axe).analyze();
     found.push(...violations.flatMap((v) => v.nodes.map((n) => `${theme}: ${v.id} at ${n.target.join(' ')}: ${n.failureSummary}`)));
   }
   await html.evaluate((el, own) => void (own === null ? el.removeAttribute('data-theme') : (el.dataset.theme = own)), own);

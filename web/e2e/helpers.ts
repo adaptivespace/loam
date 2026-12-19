@@ -175,3 +175,14 @@ export async function openPage(page: Page, theme: string, tab: string, phone = f
   await page.getByRole('navigation', { name: phone ? 'Sections' : 'Main' }).getByRole('link', { name: theme, exact: true }).click();
   await themeTabs(page, theme).getByRole('link', { name: tab, exact: true }).click();
 }
+
+/** One of a note's actions under its ⋯ (Knowledge's top line, #118): Markdown or Preview, Rename or move, Share, Delete. */
+export async function noteAction(pane: Locator, name: string) {
+  await pane.getByRole('button', { name: 'More actions' }).click();
+  await pane.getByRole('menu', { name: 'More actions' }).getByRole('menuitem', { name, exact: true }).click();
+}
+
+/** A row of a note's colophon (#118), its value by its label: Last updated, Created, Sources, Tagged, Related, Linked
+ *  from, Kept in. */
+export const colophonRow = (pane: Locator, label: string) =>
+  pane.locator('footer[aria-label="About this note"] dl > div').filter({ has: pane.page().locator('dt').getByText(label, { exact: true }) }).locator('dd');

@@ -6,11 +6,13 @@
   // A note (ADR 0015 § Notes): `note` gives what to send, the note as it's saved, rendered for the page
   // (lib/knowledge shareHtml), or null when it can't be shared now (it says why). The link is a copy made now, and the
   // box says so: a later edit doesn't change it.
+  // `button` false: no Share button of its own, the owner's menu calls `share()` (the note page's ⋯, #118); the link's
+  // box shows here once it's made.
   import { api, HttpError } from '../lib/api';
   import { toast } from '../lib/toasts.svelte';
 
   type NoteShare = { vault: number; path: string; etag: string; html: string };
-  let { doc, highlight, note }: { doc?: string; highlight?: string; note?: () => Promise<NoteShare | null> } = $props();
+  let { doc, highlight, note, button = true }: { doc?: string; highlight?: string; note?: () => Promise<NoteShare | null>; button?: boolean } = $props();
   let url = $state('');
   let busy = $state(false);
   const what = $derived(note ? 'this copy of the note' : 'this');
@@ -21,7 +23,7 @@
     return n && api.post<{ path: string }>(`/vaults/${n.vault}/shares`, { path: n.path, etag: n.etag, html: n.html });
   }
 
-  async function share() {
+  export async function share() {
     busy = true;
     try {
       const made = await make();
@@ -44,7 +46,7 @@
 {#if url}
   <input class="url" readonly value={url} aria-label={note ? 'Link to this note' : highlight ? 'Link to this passage' : 'Link to this article'} onfocus={(e) => e.currentTarget.select()} />
   {#if note}<span class="copy">A copy of the note as it is now: a later edit doesn’t change it. To share the edit, share the note again.</span>{/if}
-{:else}
+{:else if button}
   <button class="share text-button" onclick={share} disabled={busy}>{busy ? 'Sharing…' : 'Share'}</button>
 {/if}
 
