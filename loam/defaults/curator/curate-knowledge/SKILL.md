@@ -50,6 +50,8 @@ Sort what you find:
 If you can't tell where something belongs, which note it goes in or what a passage means, don't guess. The outcome is `review`, with a reason that names what you'd need to know (e.g. "Unclear whether 'the model' is the pricing model note or a new one").
 
 ### 3. Update before you create
+Whenever what you write comes from a Reader document (an article source, or one you read with `get_document`), name it in `from_reading` on `write_note`, `edit_note` or `append_note`: its `document_id`, with the ids of the highlights it came from.
+
 For each piece of knowledge:
 1. Look at the source's `candidates` first. They're the target vault's notes that the text names, the first 50, best first: by title, then by an alias, then by a person's first name. `candidates_total` counts them all; when it's larger, `list_notes` with `q` finds others before you make a new note. Then `list_notes` with `q` a few key words, or `search`, in the target vault.
 2. **An existing note fits:** `get_note` it, every page (step 1). If its `sources` already lists this source, it has it already: add only what's new. Otherwise add what the source brings to it (a sharper definition, a new example, a counterpoint, an update with its date), set `updated` to today, and add the source to `sources`. Make all of that one `edit_note` call with its `etag`, one edit for each place you change: a line added under a section (`old` the line it goes after, `new` that line with yours after it), `updated: <its date>` to `updated: <today>`, and the `sources` line, or its last item, with this source added.

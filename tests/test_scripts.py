@@ -4692,6 +4692,43 @@ def test_memory_backfill_counts_first_asks_then_keeps_your_past_words_once(box, 
     assert last_line(result) == "OK: nothing to send: every word of yours that reached an agent is in memory already" and len(kept()) == 1
 
 
+def test_link_reading_sources_lists_asks_once_and_records_only_what_you_approve(box, settings):
+    """docs/OPERATIONS.md J13, against a made-up notes base kept in loam and library (tests/test_note_reading.py: the matching)."""
+    from loam import reading
+
+    kept_in_loam(settings.db_path, {"A.md": "---\ntitle: A\nsources: [\"Thinking about base rates\"]\n---\nA.\n",
+                                    "B.md": "# B\n### Source\n- On priors and posteriors, A. Writer\n",
+                                    "C.md": "# C\n### Sources\n1. Notes on forecasting — example.org\n",
+                                    "D.md": "# D\nCites nothing.\n"})
+    with closing(db.connect(settings.db_path)) as conn:
+        for title in ("Thinking about base rates", "On priors and posteriors", "Notes on forecasting"):
+            reading.add_document(conn, datetime.now(UTC), title=title, html="<p>Made up.</p>")
+
+    def linked() -> list[str]:
+        with closing(db.connect(settings.db_path)) as conn:
+            return [r[0] for r in conn.execute("SELECT path FROM note_reading ORDER BY id")]
+
+    result = box.run("link-reading-sources.sh", input="n\n")
+    assert_failed(result, "cancelled; nothing was recorded")
+    assert "  2. Notes · B.md\n     cites \"On priors and posteriors, A. Writer\"\n     → On priors and posteriors (saved " in result.stdout
+    assert "3 to record, 0 ambiguous\nRecord these 3 links? y records all, n none, or type the numbers to leave out (e.g. 3 7): " in result.stdout
+    assert "fingerprint" not in result.stdout
+    for answer in ("", "\n", "4", "two", "1 -2", ","):  # none, as EOF or an empty line; and what isn't an answer
+        assert box.run("link-reading-sources.sh", input=answer).returncode == 1
+    assert_failed(box.run("link-reading-sources.sh", input="4"), "there's no number 4 in the list; nothing was recorded")
+    assert_failed(box.run("link-reading-sources.sh", "--yes"), "unknown argument: --yes")
+    assert linked() == []
+    result = box.run("link-reading-sources.sh", input="2")
+    assert_ok(result)
+    assert last_line(result) == "OK: recorded 2 links to your reading" and linked() == ["A.md", "C.md"]
+    result = box.run("link-reading-sources.sh", input="y\n")
+    assert_ok(result)
+    assert last_line(result) == "OK: recorded 1 link to your reading" and linked() == ["A.md", "C.md", "B.md"]
+    result = box.run("link-reading-sources.sh")
+    assert_ok(result)
+    assert last_line(result).startswith("OK: nothing to record: ") and len(linked()) == 3
+
+
 KINDLE_FIXTURES = ROOT / "tests" / "fixtures" / "kindle"
 KINDLE_PAGES = (("https://read.amazon.com/notebook", "library.html"),
                 ("https://read.amazon.com/notebook?asin=B0KINDLE02&contentLimitState=", "garden-1.html"))

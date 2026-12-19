@@ -56,12 +56,12 @@ from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, Path as RoutePath, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from loam import agents, db, levels, lint
+from loam import agents, db, levels, lint, note_reading
 from loam.errors import Invalid, NotFound
 from loam.http import ANSWER_MAX, ERROR_MAX, ApiError, clip, fill, get_db, get_principal
 from loam.integrations import core, engine, store, vault
@@ -549,10 +549,12 @@ class _Refusal(Exception):
         self.status, self.code, self.path = status, code, path
 
 
-def _land(request: Request, conn: sqlite3.Connection, acc: Access, op: core.WriteOp, action: str | None) -> core.Written:
+def _land(request: Request, conn: sqlite3.Connection, acc: Access, op: core.WriteOp, action: str | None,
+          then: Callable[[core.Written], None] | None = None) -> core.Written:
     """The write through the kind, under the vault's run lock (loam.integrations.scheduler.holding): land_locked."""
     with request.app.state.scheduler.holding(acc.id, place="vault"):
-        return land_locked(request.app.state.integrations, conn, acc, op, get_principal(request), action, getattr(request.state, "in_run", None))
+        return land_locked(request.app.state.integrations, conn, acc, op, get_principal(request), action, getattr(request.state, "in_run", None),
+                           then=then)
 
 
 def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core.WriteOp, principal: int | None, action: str | None = None,
@@ -561,8 +563,8 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
     scheduler runs under it: loam.meetings); what it changed stored, logged in the sync log and, for an agent, in its
     run's audit (`action`). `author`: who the commit is for, when it isn't the principal (Granola, for no principal).
     `then`: the caller's own rows, written in the same database write that stores what the write changed, also when it
-    changed nothing (loam.passage: an applied change and the anchor it moves). `_Refusal` when the note isn't as
-    the caller saw it."""
+    changed nothing (loam.passage: an applied change and the anchor it moves); a write that committed has its commit
+    in `written.commit`. `_Refusal` when the note isn't as the caller saw it."""
     check_level(conn, acc, op.remote_key or op.fields.get("path"), principal, run_id)  # again at the commit: what changed meanwhile counts
     who = author or ("me" if acc.owner else agents.names(conn)[principal])
     op = core.WriteOp(op.action, op.remote_key, op.etag, op.fields | {"author": who, "owner": acc.owner, "run_id": run_id})
@@ -601,6 +603,7 @@ def land_locked(env: engine.Env, conn: sqlite3.Connection, acc: Access, op: core
                 then(written)
         return written
     head = vault.Repo(writer.ctx).head()
+    written = replace(written, commit=head)
     with db.write(conn):  # a note in a hidden path is never an item, whoever wrote it (ADR 0019); a file never is
         if acc.config.local and written.also and op.action != "batch":  # links a rename rewrote: the ingest's chain, as an agent's addition is
             _relinked(conn, acc, written.also, principal, run_id, head)
@@ -717,10 +720,24 @@ def _path(value: str) -> str:
 NotePath = Annotated[str, RoutePath(min_length=1, max_length=1000), AfterValidator(_path)]
 
 
+READER_ID = r"^[0-9a-z]{20,40}$"  # a Reader document's or highlight's id, as loam.reading.ReaderId
+
+
+class FromReading(BaseModel):
+    """A Reader document a write comes from (loam.note_reading, ADR 0073): its id, and the ids of its highlights it came from."""
+    model_config = ConfigDict(extra="forbid")
+    document_id: Annotated[str, StringConstraints(pattern=READER_ID)]
+    highlights: Annotated[list[Annotated[str, StringConstraints(pattern=READER_ID)]], Field(max_length=100)] = []
+
+
+FromReadings = Annotated[list[FromReading], Field(max_length=10)]
+
+
 class NoteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     body: Annotated[str, Field(max_length=BODY_MAX)]
     etag: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")] | None = None  # the blob you read: needed to replace; left out: a new note
+    from_reading: FromReadings | None = None  # the Reader documents it comes from: recorded once it commits
 
 
 class Edit(BaseModel):
@@ -735,11 +752,14 @@ class NotePatch(BaseModel):
     rename: Annotated[str, Field(min_length=4, max_length=1000)] | None = None  # yours alone: the new path, links rewritten
     edits: Annotated[list[Edit], Field(min_length=1, max_length=EDITS_MAX)] | None = None  # parts replaced, at `etag`
     etag: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")] | None = None  # the blob the edits are of: edits' alone
+    from_reading: FromReadings | None = None  # with append or edits: as NoteIn's
 
     @model_validator(mode="after")
     def _within(self):
         if self.edits and sum(len(e.old) + len(e.new) for e in self.edits) > BODY_MAX:
             raise ValueError(f"edits: at most {BODY_MAX:,} characters of old and new in all: make the change in several calls")
+        if self.rename is not None and self.from_reading is not None:
+            raise ValueError("from_reading: a rename brings nothing from your reading; name documents with append or edits")
         return self
 
 
@@ -899,6 +919,7 @@ def put_note(conn: Conn, request: Request, vault_id: int, path: NotePath, body: 
     _not_generated(acc, path)
     if not shown(acc, path) or _withheld_twin(acc, path):
         raise NotFound("No such note")
+    then = note_reading.recording(conn, request, acc.id, body.from_reading)  # checked before anything is written
     if body.etag and vault.under(path, tuple(acc.config.append_only_paths)):
         raise ApiError(403, "append_only", APPEND_ONLY)
     if body.etag:
@@ -911,7 +932,7 @@ def put_note(conn: Conn, request: Request, vault_id: int, path: NotePath, body: 
     text = with_mark(body.body) if not body.etag and not acc.owner and acc.config.local else body.body  # after its lint, as sent
     op = core.WriteOp("update", path, body.etag, {"body": text}) if body.etag else core.WriteOp("create", fields={"path": path, "body": text})
     try:
-        written = _land(request, conn, acc, op, "update" if body.etag else "create")
+        written = _land(request, conn, acc, op, "update" if body.etag else "create", then)
     except _Refusal as exc:
         return _refused(conn, request, acc, exc)
     response.status_code = 200 if body.etag else 201
@@ -1305,8 +1326,9 @@ def patch_note(conn: Conn, request: Request, vault_id: int, path: NotePath, body
     entry = index(conn, acc, repo).get(path) if shown(acc, path) else None
     if entry is None:
         raise NotFound("No such note")
+    then = note_reading.recording(conn, request, acc.id, body.from_reading)  # checked before anything is written
     if body.edits is not None:
-        return _edit(conn, request, acc, path, entry, [(e.old, e.new) for e in body.edits], body.etag)
+        return _edit(conn, request, acc, path, entry, [(e.old, e.new) for e in body.edits], body.etag, then)
     if body.rename is not None:
         if not shown(acc, body.rename):
             raise Invalid("That path is hidden from everyone: git's, Obsidian's and the agents' folders")
@@ -1314,13 +1336,14 @@ def patch_note(conn: Conn, request: Request, vault_id: int, path: NotePath, body
     else:  # added by the kind to what the note has then, so it never goes stale
         op, action = core.WriteOp("update", path, None, {"append": body.append}), "append"
     try:
-        written = _land(request, conn, acc, op, action)
+        written = _land(request, conn, acc, op, action, then)
     except _Refusal as exc:
         return _refused(conn, request, acc, exc)
     return _written(conn, request, acc, written, None)
 
 
-def _edit(conn: sqlite3.Connection, request: Request, acc: Access, path: str, entry: dict, edits: list[tuple[str, str]], etag: str):
+def _edit(conn: sqlite3.Connection, request: Request, acc: Access, path: str, entry: dict, edits: list[tuple[str, str]], etag: str,
+          then: Callable[[core.Written], None] | None = None):
     """edit_note: the edits applied to the note as it is at `etag` (`applied`), then written as `put_note` replaces
     a note, with the same rules, lint and answer: one commit, `Update <path>`, at that etag, which the kind checks under
     the vault's lock, so an edit racing another write either lands on the version it was made against or is `412`, never
@@ -1352,7 +1375,7 @@ def _edit(conn: sqlite3.Connection, request: Request, acc: Access, path: str, en
     if refusal is not None:
         return refusal
     try:
-        written = _land(request, conn, acc, core.WriteOp("update", path, etag, {"body": after}), "update")
+        written = _land(request, conn, acc, core.WriteOp("update", path, etag, {"body": after}), "update", then)
     except _Refusal as exc:
         return _refused(conn, request, acc, exc)
     return _written(conn, request, acc, written, found)

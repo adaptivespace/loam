@@ -9,7 +9,7 @@ ChatGPT subscription and `loam openai-models` for the models it offers (docs/OPE
 and `loam granola-login` to connect Granola (docs/OPERATIONS.md O), `loam outlook-mail-login` to sign an Outlook.com account in
 (docs/OPERATIONS.md I8), `loam skill-import | skills | skills-check` for your skill library (docs/OPERATIONS.md P), and `loam integration
 add-mattermost` for an agent's own Mattermost account (docs/OPERATIONS.md Q), and `loam snipd-login` and `loam snipd-check` for scripts/snipd-login.sh and
-scripts/snipd-check.sh (docs/OPERATIONS.md J12), `loam github act-check` for scripts/github-act-check.sh (docs/OPERATIONS.md R5),
+scripts/snipd-check.sh (docs/OPERATIONS.md J12), `loam link-reading` for scripts/link-reading-sources.sh (J13), `loam github act-check` for scripts/github-act-check.sh (docs/OPERATIONS.md R5),
 and `loam update-take | update-status <text>` for the host's update watcher (ADR 0070)."""
 
 import argparse
@@ -39,7 +39,7 @@ import pyotp
 import segno
 from cryptography.fernet import Fernet
 
-from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, notes_backup, offline_restore, private_rules, providers, releases, runs, search, secrets, skills, tokens
+from loam import agents, attachments, auth, briefing, bundle, chatgpt, db, desk, gateway, goals, instance, levels, mcp, memory, note_reading, notes_backup, offline_restore, private_rules, providers, releases, runs, search, secrets, skills, tokens
 from loam.backups import PRIVATE, backup, database_file  # `loam backup`'s copy, loam's scheduled backups' too
 from loam.config import Settings
 from loam.errors import NotFound
@@ -715,6 +715,23 @@ def _cmd_skills(conn: sqlite3.Connection, settings: Settings, args: argparse.Nam
     for row in skills.list_skills(conn):  # names are [a-z0-9-] only
         print(f"{row['skill_id']}\t{row['name']}\tv{row['version']}\t{row['file_count']}\t{row['size']}\t{'scripts' if row['has_scripts'] else '-'}")
     return 0
+
+
+def _cmd_link_reading(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
+    """scripts/link-reading-sources.sh (docs/OPERATIONS.md J13): the notes that cite a document of your library by its
+    title, listed (loam.note_reading); with --record, the list you approved recorded."""
+    if args.record is None:
+        note_reading.show(note_reading.listing(conn, settings))
+        return 0
+    return note_reading.record(conn, settings, args.record, set(args.leave_out), out=print)
+
+
+def _numbers(value: str) -> list[int]:
+    """--leave-out's numbers, e.g. 3,7."""
+    try:
+        return [int(n) for n in value.split(",") if n.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"numbers from the list, e.g. 3,7, not {value!r}") from None
 
 
 def _cmd_skills_check(conn: sqlite3.Connection, settings: Settings, args: argparse.Namespace) -> int:
@@ -2253,6 +2270,8 @@ COMMANDS = {
                                       " (scripts/snipd-login.sh, docs/OPERATIONS.md J12)"),
     "snipd-check": (_cmd_snipd_check, "what Snipd's API answers that ADR 0036 left to check live: counts and forms only"
                                       " (scripts/snipd-check.sh, docs/OPERATIONS.md J12)"),
+    "link-reading": (_cmd_link_reading, "list the notes that cite a document of your library by its title, to link them to it;"
+                                        " writes nothing (scripts/link-reading-sources.sh, docs/OPERATIONS.md J13)"),
 }
 PATHS = {"backup": "where to write the copy, e.g. /data/backup/loam.db", "restore": "a file made by `loam backup` (with --offline,"
          " - reads it from stdin)",
@@ -2287,6 +2306,9 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--check", action="store_true", help="only say whether loam holds a login")
         if name == "snipd-login":
             command.add_argument("--probe", action="store_true", help="then say what the pairing showed (docs/OPERATIONS.md J12's live checks)")
+        if name == "link-reading":  # the script's own: it asks you first
+            command.add_argument("--record", metavar="FINGERPRINT", default=None, help="record the list you were shown, by its fingerprint")
+            command.add_argument("--leave-out", type=_numbers, default=[], help="with --record: the numbers not to record, e.g. 3,7")
         if name == "snipd-check":
             command.add_argument("--mark", default=None, help="the high-water mark a run before printed: did it move since?")
         if name == "outlook-mail-login":

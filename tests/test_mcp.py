@@ -448,6 +448,16 @@ def test_contact_tools_work_as_rest_does_and_need_the_contacts_scope(owner, make
     assert not CONTACTS_WRITE & reader.names() and CONTACTS_READ <= reader.names()
 
 
+def test_the_note_tools_take_from_reading_and_tell_agents_to_name_the_document():
+    """loam.note_reading (#119): the route-reaching test, which needs a vault and the Reader, is tests/test_note_reading.py's."""
+    from loam.knowledge_setup import DEFAULTS, SKILL
+    tools = {t.name: t for t in mcp.TOOLS}
+    for name in ("write_note", "edit_note", "append_note"):
+        assert tools[name].properties["from_reading"] == mcp.FROM_READING and mcp.FILED_FROM in tools[name].description
+    assert "from_reading" in tools["get_document"].description
+    assert "`from_reading`" in (DEFAULTS / SKILL / "SKILL.md").read_text()
+
+
 def test_the_docs_list_exactly_the_tools():
     import re
     from pathlib import Path
