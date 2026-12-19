@@ -64,7 +64,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from loam import agents, db, goals, highlights, levels, notes, reading, tags, unplanned
+from loam import agents, db, goals, highlights, levels, note_reading, notes, reading, tags, unplanned
 from loam.errors import Invalid, NotFound
 from loam.http import ANSWER_MAX, ApiError, answer_size, clip, get_db, get_principal, get_today
 from loam.integrations import store, vault
@@ -1121,19 +1121,26 @@ def sources(conn: sqlite3.Connection, request: Request, vault_id: int, path: str
     document, opened at the first highlight the note came from that's still there (latest report first), else at the
     article (`highlight` None); `gone` once it's out of your library, named by the title it was reported with. A note by
     its vault and path, with its title now; `gone` once its vault doesn't have it. A source in a path hidden from you
-    isn't listed. The ledger keeps a note by the path it was written at, so a note renamed since has none. An article's
-    `author` and `site` are its document's (null when gone or unknown), a note's always null."""
+    isn't listed. The ledger keeps a note by the path it was written at, so a note renamed since has none. An article is
+    also listed from loam.note_reading's records (a write's `from_reading`, a link you approved in the backfill): one
+    entry per document across both, by their latest record. An article's `author` and `site` are its document's (null
+    when gone or unknown), a note's always null."""
     acc = notes.access(conn, request, vault_id)
     if not notes.shown(acc, path):
         raise NotFound("No such note")
     vaults, found = _vaults(conn, request), {}
     # staff-engineer: a scan of the ledger's notes, as the changelog's; fine at a curator's few rows a night. A table of
     # (note, ledger row) written by finish is the upgrade if this is ever slow.
-    for r in conn.execute("SELECT * FROM ingest i WHERE EXISTS (SELECT 1 FROM json_each(i.notes_json) n WHERE json_extract(n.value, '$.vault_id') = ?"
-                          " AND json_extract(n.value, '$.path') = ?) ORDER BY i.id DESC", (vault_id, path)):
-        s = found.setdefault(r["document_id"] or (r["vault_id"], r["path"]), {"row": r, "title": None, "highlights": []})
+    records = [(r, r["document_id"] or (r["vault_id"], r["path"]), [h for n in json.loads(r["notes_json"]) if (n["vault_id"], n["path"]) == (vault_id, path)
+                                                                    for h in n.get("highlights", [])])
+               for r in conn.execute("SELECT * FROM ingest i WHERE EXISTS (SELECT 1 FROM json_each(i.notes_json) n WHERE json_extract(n.value, '$.vault_id') = ?"
+                                     " AND json_extract(n.value, '$.path') = ?) ORDER BY i.id DESC", (vault_id, path))]
+    records += [(r, r["document_id"], json.loads(r["highlights_json"])) for r in note_reading.of_note(conn, vault_id, path)]
+    records.sort(key=lambda x: x[0]["at"], reverse=True)  # latest first across both; stable, so the ledger's own order among equal times
+    for r, key, marks in records:
+        s = found.setdefault(key, {"row": r, "title": None, "highlights": []})
         s["title"] = s["title"] or r["title"]
-        s["highlights"] += [h for n in json.loads(r["notes_json"]) if (n["vault_id"], n["path"]) == (vault_id, path) for h in n.get("highlights", [])]
+        s["highlights"] += marks
     with db.snapshot(conn):  # each article and its highlights as of one moment: each `shown` joins the snapshot
         docs = reading.documents_shown(conn, [k for k in found if isinstance(k, str)]) if found else {}
         there = {key: {h["id"] for h in highlights.shown(conn, key)} for key in docs}

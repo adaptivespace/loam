@@ -26,7 +26,7 @@ Steps have labels, such as B4 or H14. Scripts, error messages and the code cite 
 | [G. Shared calendars](#g-shared-calendars) | G1–G4 | Your goals as a calendar others subscribe to |
 | [H. Agent runs](#h-agent-runs) | H1–H4, H7–H10, H12, H14 | Agents that run in Claude Code, OpenCode or Codex |
 | [I. Email accounts](#i-email-accounts) | I1–I5, I7, I8 | Mailboxes an agent reads or sends from |
-| [J. The Reader](#j-the-reader) | J4–J7, J11, J12 | Share links, newsletters, saved pages, feeds, Kindle and Snipd highlights |
+| [J. The Reader](#j-the-reader) | J4–J7, J11–J13 | Share links, newsletters, saved pages, feeds, Kindle and Snipd highlights, old notes linked to your reading |
 | [K. Daily briefing](#k-daily-briefing) | K1, K2, K4 | A morning mail from an agent |
 | [L. Agent memory](#l-agent-memory) | L1–L3, L12, L14–L17 | Memory for agents, through a Honcho of yours |
 | [M. Vaults](#m-vaults) | M1–M3 | Notes in a git repository (an Obsidian vault, say) |
@@ -669,6 +669,13 @@ It prints Snipd's answers, counts and forms only, never what your snips say: `to
 | `FAILED: Snipd didn't take the sign-in (above)` | Snipd refused the new token. | Run it again. |
 
 **Good to know:** if Snipd ends the sign-in, the source shows **Needs attention** with `Snipd refused loam's sign-in (HTTP 401): scripts/snipd-login.sh signs in again`: run it again. It replaces the token and keeps every snip. There is no need to delete the source to sign in again: deleting it stops the sync and keeps what it brought in your library. A note you edit in loam stays yours; a snip you delete in loam never comes back. A snip you delete in Snipd stays in loam, marked *Deleted on Snipd*, out of the daily review. If Snipd changes its API, the source shows **Needs attention** with `Snipd's export isn't in the form loam asked for…`, and nothing in loam changes.
+
+### J13. Link old notes to your reading
+**When:** once, after updating to a loam that records which Reader document a note was filed from. A note's Source line opens the article in the Reader only when loam has that record; notes the curator filed earlier from articles it read itself have none. Safe to run again later: it never records a link twice.
+```bash
+scripts/link-reading-sources.sh
+```
+It lists each note whose citation (a `sources` entry in its frontmatter, or an item of its `### Source` section) is the title of a document in your library, or starts with it ("On base rates, A. Writer, saved …"), numbered, with the document it would link: its title, author, site, when it was saved and whether it's in Archive. Titles that more than one document has are listed apart and never recorded: delete the duplicate in the Reader and run it again. Nothing is guessed: a title later in the line, or with other words after it, isn't listed. Then it asks once: `y` records them all, `n` (or nothing) none, or type the numbers to leave out, e.g. `3 7`. It changes no note. **You should see** `OK: recorded 12 links to your reading`, and that note's Source line opens the article. Run again with nothing new: `OK: nothing to record: …`. If it says `your notes or your library changed since the list: run it again`, do that: it recorded nothing. A vault that hasn't synced yet is skipped, with a line saying so.
 
 ---
 

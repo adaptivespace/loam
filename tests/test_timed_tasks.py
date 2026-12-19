@@ -313,7 +313,7 @@ def test_series_assigned_before_the_migration_get_their_pick_up(tmp_path):
                       "briefing_template", "reader_newsletter", "chat_context", "chat_anchor", "memory_conclusion", "github_read", "backup",
                       "github_allowance", "private_rule", "refusal_dismissal", "password_reset", "webhook_delivery", "webhook_target",
                       "hook_goal", "hook_call", "hook_allowance", "release_check", "release_update",  # migrations 140, 141, 144 and 145
-                      "note_organise_place", "note_organise"):  # 149
+                      "note_organise_place", "note_organise", "note_reading"):  # 149 and 151
             conn.execute(f"DROP TABLE {table}")
         conn.execute("ALTER TABLE login_attempt DROP COLUMN recovery")  # 105
         conn.execute("ALTER TABLE agent DROP COLUMN can_reading")

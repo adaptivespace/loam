@@ -66,6 +66,7 @@ ROWS = {
     "push_token": "INSERT INTO push_token (integration_id, prefix, token_hash, created_at) VALUES (:p, 'x', 'h' || :n, 'x')",
     "ingest_job": "INSERT INTO ingest_job (name, agent_id, sources_json, created_at, updated_at) VALUES ('j' || :n, :p, '[]', 'x', 'x')",
     "ingest": "INSERT INTO ingest (job_id, run_id, agent_id, vault_id, path, sha, outcome, at) VALUES (:p, :n, 1, 1, 'p', 's', 'filed', 'x')",
+    "note_reading": "INSERT INTO note_reading (vault_id, path, document_id, at) VALUES (1, 'p', 'd', 'x')",
     "lint_job": "INSERT INTO lint_job (vault_id, agent_id, created_at, updated_at) VALUES (:p, :q, 'x', 'x')",
     "note_organise": "INSERT INTO note_organise (vault_id, agent_id, asked_at) VALUES (1, 1, 'x')",
     "desk_spark": "INSERT INTO desk_spark (code, name, brief_json, created_at) VALUES ('C' || :n, 'x', '{}', 'x')",

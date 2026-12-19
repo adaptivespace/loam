@@ -183,6 +183,7 @@ class Written:
     removed: tuple[str, ...] = ()  # other items the write took away at the remote (an archived document's text)
     also: tuple["Item", ...] = ()  # other items the write changed at the remote (the notes a vault's rename relinked)
     cursor: str | None = None  # where the source's cursor is now, stored with the items (a base kept in loam); None: where it was
+    commit: str | None = None  # the commit a note's write made, as loam.notes.land_locked hands it to its `then`
 
 
 # --- the HTTP client adapters get --------------------------------------------------------------------------------
