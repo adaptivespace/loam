@@ -53,7 +53,7 @@ describe('the sections a note ends with (#118)', () => {
       ['Tags with prose', `${FRONT}Text.\n### Tags\n#a and some words\n`, false],
       ['a fence in the tail', `${FRONT}Text.\n### Related to\n\`\`\`\n[[A]]\n\`\`\`\n`, false],
       ['a link reference definition under Source', `${FRONT}Prose\n\n### Source\n- Kahneman, Thinking [1]\n\n[1]: https://example.org/book\n`, false], // its URL kept
-      ['a prose reference defined in the tail', `${FRONT}See [the book][1].\n\n### Tags\n#a\n\n[1]: https://example.org/book\n`, false], // it resolves
+      ['a prose reference defined in the tail', `${FRONT}See [the book][1].\n\n### Related to\n- [[A]]\n\n[1]: https://example.org/book\n`, false], // it resolves
       ['a footnote definition in the tail', `${FRONT}A claim.[^1]\n\n### Source\n- A book\n\n[^1]: Page 12.\n`, false],
       ['an indented line in the tail', `${FRONT}Text.\n### Related to\n- [[A]]\n  - [[B]]\n`, false],
       ['a line of text after a section', `${FRONT}Text.\n### Related to\n- [[A]]\n\nA line after it.\n`, true], // no heading: the section's
