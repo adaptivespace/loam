@@ -12,7 +12,8 @@ const URL = 'https://github.test/owner/editor.git';
 const FOLDER = 'Colophon';
 const NOTE = `${FOLDER}/Example note.md`, SECOND = `${FOLDER}/Second example.md`, THIRD = `${FOLDER}/Third example.md`, LOG = `${FOLDER}/log.md`;
 const PROSE = 'The prose of the example note. It says one thing.\n\nA second paragraph, the last.';
-const TAIL = '\n\n### Related to\n- [[Second example]]\n\n### Tags\n#examples #colophon-only\n\n### Source\n- A made-up book by A. Writer\n';
+const SOURCES = ['A made-up book by A. Writer', ...['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'].map((n) => `Source ${n}`)];
+const TAIL = `\n\n### Related to\n- [[Second example]]\n\n### Tags\n#examples #colophon-only\n\n### Source\n${SOURCES.map((s) => `- ${s}\n`).join('')}`;
 const BODY = `---\ntitle: Example note\ntype: concept\ntags: [examples]\ncreated: 2026-09-01\nsources: [raw/import.md]\n---\n${PROSE}${TAIL}`;
 const at = (vault: number, path: string) => `/ui/api/vaults/${vault}/notes/${path.split('/').map(encodeURIComponent).join('/')}`;
 const href = (vault: number, path: string) => `/#/knowledge/${vault}/n/${encodeURIComponent(path)}`;
@@ -96,7 +97,15 @@ test('the sections a note ends with are its colophon: never in the editor, never
     await expect(colophonRow(pane, 'Created')).toHaveText(/1 Sep/);
     await expect(colophonRow(pane, 'Tagged')).toHaveText('examples, colophon-only'); // the frontmatter's and the section's, once each
     await expect(colophonRow(pane, 'Related').getByRole('link', { name: 'Second example' })).toBeVisible();
-    await expect(colophonRow(pane, 'Sources')).toHaveText('A made-up book by A. Writer'); // the section's, not the frontmatter's raw one
+    // The section's, not the frontmatter's raw one: the first 8, then the rest in place.
+    const sources = colophonRow(pane, 'Sources');
+    await expect(sources.getByRole('listitem')).toHaveText(SOURCES.slice(0, 8));
+    const rest = sources.getByRole('button', { name: 'and 2 more' });
+    await expect(rest).toHaveAttribute('aria-expanded', 'false');
+    await rest.click();
+    await expect(sources.getByRole('listitem')).toHaveText(SOURCES);
+    await expect(sources.getByRole('button', { name: 'show fewer' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(pane.getByRole('group', { name: 'About this note' })).toBeVisible(); // its name said
     await expect(colophonRow(pane, 'Linked from').getByRole('link')).toHaveText(['Third example']); // not the log, not one in Related
     await expect(colophonRow(pane, 'Kept in')).toHaveText(`Editor · ${FOLDER}`);
 
@@ -143,10 +152,22 @@ test('the sections a note ends with are its colophon: never in the editor, never
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
     await expect(menu.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
+    await audit(page); // the menu open: its Delete on the ink, in both themes
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
     await expect(more).toBeFocused();
     await expect(page).toHaveURL(new RegExp(encodeURIComponent('Example note.md').replace(/\./g, '\\.'))); // Escape closed the menu, not the note
+
+    // Rename or move from ⋯ by the keys: its dialog, and Esc there back on ⋯, still on the note.
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    const rename = page.getByRole('dialog', { name: 'Rename or move' });
+    await expect(rename).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(rename).toHaveCount(0);
+    await expect(more).toBeFocused();
+    await expect(pane.getByRole('heading', { name: 'Example note', level: 1 })).toBeVisible();
 
     // ⋯ → Markdown: the whole file, its sections too, and no colophon; Preview: out again.
     await page.keyboard.press('ArrowDown');

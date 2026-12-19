@@ -1213,7 +1213,7 @@
     t.innerHTML = noteCtx ? renderNote(md, noteCtx).html : '';
     const [p] = t.content.children;
     if (t.content.childElementCount === 1 && p.tagName === 'P' && !t.content.textContent!.replace(p.textContent!, '').trim()) p.replaceWith(...p.childNodes);
-    return t.innerHTML;
+    return t.innerHTML.trim(); // the renderer's line break after its paragraph: no space before what follows the item
   }
   const LONG = 8; // Related, Linked from and Sources: the first 8, then "and N more"
   let expanded = $state<Record<string, boolean>>({});
@@ -1303,7 +1303,8 @@
 {/if}
 
 {#if form}
-  <NoteForm mode={form.mode} vaults={writable} start={form.start} notesOf={(v) => knowledge.notes[v] ?? []} onsubmit={submitForm} onclose={() => (form = null)} />
+  <NoteForm mode={form.mode} vaults={writable} start={form.start} notesOf={(v) => knowledge.notes[v] ?? []} onsubmit={submitForm}
+    onclose={() => { const back = form?.mode === 'move'; form = null; if (back) void tick().then(() => moreBtn?.focus()); }} /> <!-- Rename or move came from ⋯: back on it -->
 {/if}
 
 {#snippet notesSaid()}{totalSaid} notes{/snippet}
@@ -1527,9 +1528,9 @@
                   {#if saver.state === 'failed'}<button class="link" onclick={() => saver?.commit()}>Try again</button>{/if}
                 {/if}
               </p>
-              {#if askable || editing || canShare}
+              {#if (askable && !note.truncated) || editing || canShare}
                 <div class="note-actions" role="toolbar" aria-label="Note">
-                  {#if askable}<button class="btn quiet" data-ask={editing ? undefined : true} onpointerdown={(e) => e.preventDefault()} onclick={ask}
+                  {#if askable && !note.truncated}<button class="btn quiet" data-ask={editing ? undefined : true} onpointerdown={(e) => e.preventDefault()} onclick={ask}
                           title="Ask an agent about the selection, or the whole note (⌘J)" aria-keyshortcuts="Meta+J Control+J">Ask an agent</button>{/if}
                   {#if editing || canShare}
                     <!-- pointerdown: a press on ⋯ while its menu is open mustn't take the focus from it first (which closes it), so the click closes it -->
@@ -1609,7 +1610,8 @@
               <!-- The colophon (#118): what the note is and where it came from, after the reading. Not over the whole file
                    (Markdown, a conflict's views): the file is the subject there. -->
               <p class="fleuron" aria-hidden="true">⁂</p>
-              <footer class="colophon" aria-label="About this note">
+              <!-- role group: a footer in an article has no role of its own, and its name would be dropped -->
+              <footer class="colophon" role="group" aria-label="About this note">
                 <dl>
                   {#if note.updated}
                     <div><dt>Last updated</dt><dd>{dayLabel(loamDay(note.updated), loamToday())}{#if note.last_commit}, by {note.provenance === 'owner' ? 'you' : note.last_commit.author}{/if}</dd></div>
@@ -1622,8 +1624,7 @@
                           {@const r = row.record && recordOf(row.record)}
                           <li>
                             {#if row.item !== null}
-                              {#if row.markdown}{@html inlined(row.item)}{:else}{row.item}{/if}
-                              {#if r}<span class="by">{' · '}{#if r.href}<a href={r.href}>{r.open}</a>{:else}{r.gone}{/if}{r.by ? ` · ${r.by}` : ''}</span>{/if}
+                              {#if row.markdown}{@html inlined(row.item)}{:else}{row.item}{/if}{#if r}<span class="by">{' · '}{#if r.href}<a href={r.href}>{r.open}</a>{:else}{r.gone}{/if}{r.by ? ` · ${r.by}` : ''}</span>{/if}
                             {:else if r}
                               {#if r.href}<a href={r.href}>{r.name}</a>{:else}<span class="gone">{r.name}</span><span class="by"> · {r.gone}</span>{/if}{#if r.by}<span class="by"> · {r.by}</span>{/if}
                             {/if}
@@ -1705,7 +1706,7 @@
         <InkMenu label="More actions" x={more.x} y={more.y} bind:el={moreEl} bind:this={moreRef} onclose={closeMore}>
           {#if editing}
             <button role="menuitem" tabindex="-1" aria-keyshortcuts="Meta+E Control+E" onclick={() => { closeMore(true); toggleRaw(); }}>{raw ? 'Preview' : 'Markdown'}{' '}<kbd aria-hidden="true">⌘E</kbd></button>
-            <button role="menuitem" tabindex="-1" onclick={() => { closeMore(false); if (note) form = { mode: 'move', start: { vault: note.vault_id, title: fileName(note.path), folder: note.path.split('/').slice(0, -1).join('/') } }; }}>Rename or move</button>
+            <button role="menuitem" tabindex="-1" onclick={() => { closeMore(true); if (note) form = { mode: 'move', start: { vault: note.vault_id, title: fileName(note.path), folder: note.path.split('/').slice(0, -1).join('/') } }; }}>Rename or move</button>
           {/if}
           {#if canShare}<button role="menuitem" tabindex="-1" onclick={() => { closeMore(true); void shareRef?.share(); }}>Share</button>{/if}
           {#if editing}
@@ -1917,7 +1918,8 @@
   .sharing { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); margin: 0 0 var(--s3); font: 400 var(--fs-sm) / 1.4 var(--font); }
   .sharing:empty { display: none; }
   .menu-room .sep { height: 1px; margin: var(--s1) var(--s2); background: rgb(127 127 127 / 0.5); }
-  .menu-room .danger { color: color-mix(in srgb, var(--danger) 70%, var(--bg)); } /* on the ink, as the chat list's bar has it */
+  /* Delete on the ink: the theme's danger, mostly the ink's own text colour, so it reads (4.5:1) on the ink and on its focus. */
+  .menu-room .danger { color: color-mix(in srgb, var(--danger) 20%, var(--bg)); }
   .phone-tools { display: none; }
   .append { display: grid; gap: var(--s2); margin-top: 2em; font: 400 var(--fs-md) / 1.4 var(--font); }
   .append label { font-size: var(--fs-sm); color: var(--paper-muted); }
