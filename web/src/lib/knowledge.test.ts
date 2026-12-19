@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api } from './api';
 import {
-  addedLabel, attachment, backTo, byType, diffLines, direction, fileName, indexOf, madeLabel, needsHref, noteHref, noteHtml as placedHtml, outcomeLabel, passageHref, outline, outlined, passLabel, passNoteLabel,
+  addedLabel, attachment, backTo, byType, hasSourceHeading, relatedKeys, sourceRows, tagsOf, diffLines, direction, fileName, indexOf, madeLabel, needsHref, noteHref, noteHtml as placedHtml, outcomeLabel, passageHref, outline, outlined, passLabel, passNoteLabel,
   imageLoads, imagePath, loads, resolvedIn, routeOf, renderNote, ruleLabel, slug, sorted, sourceHref, tree, uncommented, URIS, vaultLink, vaultLinkMd, type Added, type Entry, type LintAsk, type LintPass, type LogEntry,
   type NoteSource, type Order,
 } from './knowledge';
@@ -536,5 +536,50 @@ describe('the changelog', () => {
     asked[0](day('older'));
     await first;
     expect(knowledge.log).toMatchObject({ to: 'newer' });
+  });
+});
+
+describe('the note’s colophon (#118)', () => {
+  const article = (title: string | null, more: Partial<NoteSource> = {}): NoteSource =>
+    ({ kind: 'article', vault_id: null, path: null, document_id: `d-${title}`, title, highlight: null, gone: false, at: '2026-12-01T10:00:00Z', ...more });
+  const daily: NoteSource = { kind: 'note', vault_id: 1, path: 'Daily/2026-12-01.md', document_id: null, title: '2026-12-01', highlight: null, gone: false, at: '2026-12-01T09:00:00Z' };
+
+  it('tags: the frontmatter’s, then the section’s, once each whatever the case, without #', () => {
+    expect(tagsOf(['Examples', 'decisions'], ['#examples, #More', '#decisions #new'])).toEqual(['Examples', 'decisions', 'More', 'new']);
+    expect(tagsOf([], ['#a,#b', '#A'])).toEqual(['a', 'b']);
+    expect(tagsOf(['x'], [])).toEqual(['x']);
+  });
+
+  it('sources: every item of the Source section in order, a matched one with its record, unmatched records after', () => {
+    const records = [article('An Example Article', { author: 'A. Writer', site: 'example.org' }), daily, article('Not in the list')];
+    const rows = sourceRows(['[[Other note]]', 'An  example article — A. Writer', 'From 2026-12-01'], ['raw/import.md'], true, records);
+    expect(rows).toEqual([
+      { item: '[[Other note]]', markdown: true, record: null },
+      { item: 'An  example article — A. Writer', markdown: true, record: records[0] }, // case and spaces folded
+      { item: 'From 2026-12-01', markdown: true, record: daily }, // a note's record by its file's name
+      { item: null, markdown: false, record: records[2] },
+    ]);
+  });
+
+  it('sources: the frontmatter’s only without a Source heading, as text; a record without a title matches nothing', () => {
+    const untitled = article(null);
+    expect(sourceRows(null, ['A made-up book', 42], false, [untitled])).toEqual([
+      { item: 'A made-up book', markdown: false, record: null }, { item: '42', markdown: false, record: null }, { item: null, markdown: false, record: untitled }]);
+    expect(sourceRows(null, 'A single source', false, [])).toEqual([{ item: 'A single source', markdown: false, record: null }]);
+    expect(sourceRows(null, undefined, false, [])).toEqual([]);
+    // A Source heading the note still shows in its text (its sections not hidden): the records alone, not the frontmatter.
+    const gone = article('Gone', { gone: true });
+    expect(sourceRows(null, ['raw/import.md'], true, [gone])).toEqual([{ item: null, markdown: false, record: gone }]);
+  });
+
+  it('knows a Source heading by a line of its own, any case, CRLF too', () => {
+    expect(hasSourceHeading('Text.\n### Sources\n- A\n')).toBe(true);
+    expect(hasSourceHeading('Text.\r\n###  source ##\r\n')).toBe(true);
+    expect(hasSourceHeading('#### Source\n## Sources\nOpen source\n')).toBe(false);
+  });
+
+  it('related: the notes its wikilinks resolve to in this vault, to leave out of Linked from', () => {
+    const links = [{ target: 'Note one', path: 'Wiki/Note one.md' }, { target: 'Missing', path: null }, { target: 'Far', path: 'X.md', vault: 'Other', vault_id: 2 }];
+    expect(relatedKeys(['[[Note one|the first]] and [[Missing]]', '[[Note one#Part]]', '[[Far]]'], links, 1)).toEqual(new Set(['1:Wiki/Note one.md']));
   });
 });

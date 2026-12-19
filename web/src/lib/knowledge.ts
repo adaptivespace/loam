@@ -110,10 +110,11 @@ export function addedLabel(a: Added): string {
 export const sourceHref = (s: Filing['source']) => (s.document_id ? `#/reader/${s.document_id}` : noteHref(s.vault_id, s.path ?? ''));
 
 /** Where a note came from (loam.ingest.sources): an article of your reading, with the highlight the note came from
- *  while it's there, or a note of yours; `gone` once it isn't. Its title is the open web's or a note's: text. */
+ *  while it's there, or a note of yours; `gone` once it isn't. Its title is the open web's or a note's: text. An
+ *  article's `author` and `site` as its byline has them (null when unknown or gone; a note's always null). */
 export type NoteSource = {
   kind: 'article' | 'note'; vault_id: number | null; path: string | null; document_id: string | null; title: string | null; highlight: string | null;
-  gone: boolean; at: string;
+  gone: boolean; at: string; author?: string | null; site?: string | null;
 };
 
 /** A note's source, as its view says it: "From your reading: <article>" or "From your notes: <path>", with where it opens
@@ -122,6 +123,58 @@ export function backTo(s: NoteSource): { label: string; name: string; href: stri
   return s.kind === 'article'
     ? { label: 'From your reading', name: s.title || 'An article', href: s.gone ? null : `#/reader/${s.document_id}${s.highlight ? `?h=${s.highlight}` : ''}`, gone: 'no longer in your library' }
     : { label: 'From your notes', name: s.path ?? '', href: s.gone ? null : noteHref(s.vault_id ?? 0, s.path ?? ''), gone: 'no longer in the vault' };
+}
+
+// --- the note's colophon (#118) ------------------------------------------------------------------------------------
+// What the note page shows after the note: who changed it last, its sources, tags, related notes and backlinks, where it
+// is. Its closing sections (lib/noteedit `partsOf`, `closingSections`) are read here only while they're out of the text.
+
+/** Tagged: the frontmatter's tags, then the `#tags` of its Tags section, once each whatever the case (the first
+ *  spelling kept), without their `#`. Both, so hiding the section never loses a tag. */
+export function tagsOf(front: string[], items: string[]): string[] {
+  const seen = new Set<string>();
+  return [...front, ...items.flatMap((i) => i.match(/#[^\s#,]+/g) ?? [])].map((t) => t.replace(/^#/, '').trim())
+    .filter((t) => t && !seen.has(t.toLowerCase()) && !!seen.add(t.toLowerCase()));
+}
+
+/** A row of Sources: an item of the note's own list (`markdown`: its Source section's, rendered as the note is; else a
+ *  frontmatter value, as text) with the record whose name it contains, or a record no item named (`item` null). */
+export type SourceRow = { item: string | null; markdown: boolean; record: NoteSource | null };
+
+const folded = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** Sources: the note's own list first, every item of it, in order: its Source section's items (`items`, while its
+ *  closing sections are out of the text), or, only when its text has no `### Source(s)` heading at all (`heading`), its
+ *  frontmatter's `sources`, which are often raw. An item that contains a record's name (an article's title, a note's
+ *  file name) carries that record, for its link back. Then each record no item named, as `backTo` names it.
+ *  staff-engineer: "contains the name" can put a Reader link on an item that only looks like it (a very short title);
+ *  nothing is hidden by it. Matching wikilink targets and Reader ids only is the upgrade if it bites. */
+export function sourceRows(items: string[] | null, frontSources: unknown, heading: boolean, records: NoteSource[]): SourceRow[] {
+  const own: [string, boolean][] = heading ? (items ?? []).map((i) => [i, true])
+    : (Array.isArray(frontSources) ? frontSources : [frontSources]).map(plain).filter(Boolean).map((i) => [i, false]);
+  const name = (r: NoteSource) => folded((r.kind === 'article' ? r.title : r.path && fileName(r.path)) ?? '');
+  const left = [...records];
+  const rows = own.map(([item, markdown]): SourceRow => {
+    const at = left.findIndex((r) => name(r) !== '' && folded(item).includes(name(r)));
+    return { item, markdown, record: at < 0 ? null : left.splice(at, 1)[0] };
+  });
+  return [...rows, ...left.map((record) => ({ item: null, markdown: false, record }))];
+}
+
+/** A note's text has a `### Source` or `### Sources` heading: its own list of sources, which the frontmatter's give way to. */
+export const hasSourceHeading = (text: string) => /^###[ \t]+sources?[ \t#]*\r?$/im.test(text);
+
+/** The notes a Related section links to, as `this vault's id:path`: its wikilinks' targets, resolved as the server
+ *  resolved the note's links. */
+export function relatedKeys(items: string[], links: Link[], vault: number): Set<string> {
+  const out = new Set<string>();
+  for (const item of items) {
+    for (const m of item.matchAll(new RegExp(WIKILINK.source.slice(1), 'g'))) {
+      const path = links.find((l) => !l.vault && l.target === m[2].trim())?.path;
+      if (path) out.add(`${vault}:${path}`);
+    }
+  }
+  return out;
 }
 
 // --- where a hash points ---------------------------------------------------------------------------------------------
