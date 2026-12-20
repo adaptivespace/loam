@@ -243,11 +243,15 @@ def test_a_saved_page_keeps_its_lead_image_at_the_top_as_loams_copy(owner, web):
     assert "logo.png" not in text and html.image_key("https://news.example/logo.png") not in text
 
 
-def test_the_lead_image_is_added_once_and_only_to_a_text():
-    """Not when the text shows that image already (the same address), not to a page without text (it stays unreadable),
-    and only an http(s) address: else twitter:image, else none."""
+def test_the_lead_image_is_added_only_to_a_text_without_images():
+    """Not when the text has any image of its own (that one, another, a lazy one), not to a page without text (it stays
+    unreadable), and only an http(s) address: else twitter:image, else none."""
     og = '<meta property="og:image" content="https://news.example/img/map.png">'
-    assert images(html.page(map_page(og, '<figure><img src="/img/map.png" alt="A map"></figure>'), MAP).html) == ["https://news.example/img/map.png"]
+    assert images(html.page(map_page(og), MAP).html) == ["https://news.example/img/map.png"]
+    for own, shown in (('<img src="/img/map.png" alt="A map">', "https://news.example/img/map.png"),
+                       ('<img src="/img/chart.png" alt="A chart">', "https://news.example/img/chart.png"),
+                       ('<img src="data:image/gif;base64,R0lGOD" data-src="/img/lazy.jpg">', "https://news.example/img/lazy.jpg")):
+        assert images(html.page(map_page(og, f"<figure>{own}</figure>"), MAP).html) == [shown], own
     assert html.page(f"<html><head>{og}<title>An app</title></head><body><div id=root></div></body></html>", MAP).html == ""
     for bad in ("data:image/png;base64,iVBORw0KGgo=", "javascript:alert(1)", "ftp://news.example/map.png"):
         assert images(html.page(map_page(f'<meta property="og:image" content="{bad}">'), MAP).html) == [], bad

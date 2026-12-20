@@ -805,8 +805,8 @@ def page(markup: str, url: str) -> Page:
     canonical address (on its own site), publication time and description, and its main text by readability-lxml, with links
     and images made absolute and sanitised. ValueError when it's too complex to read safely (too_complex). The text is
     empty when readability finds none (a page that needs a login or JavaScript). Lazy-loaded images get their real
-    address first (_unlazy); a text gets the page's lead image (og:image, else twitter:image) at its top, its title as
-    its alt, unless the text shows that image already (the same address, as image_key compares them)."""
+    address first (_unlazy); a text with no image at all gets the page's lead image (og:image, else twitter:image) at
+    its top, its title as its alt."""
     if too_complex(markup):
         raise ValueError("it's too complex to read safely")
     head = page_head(markup, url)
@@ -826,10 +826,10 @@ def page(markup: str, url: str) -> Page:
         clean = ""
     title = clip(meta.get("og:title") or "".join(head.title)) or ""
     lead = next((a for k in ("og:image", "twitter:image") if meta.get(k) and (a := absolute(meta[k], url))), None)
-    if clean and lead:
-        # sanitised alone, like every image: a tracker or a reserved address goes; compared after nh3, as `clean` is
+    if clean and lead and not image_urls(clean):  # a text with an image of its own shows what its author chose
+        # sanitised alone, like every image: a tracker or a reserved address goes
         shown = sanitize(f'<p><img src="{entities.escape(lead)}" alt="{entities.escape(title)}"></p>')
-        if (keys := image_urls(shown)) and not keys.keys() & image_urls(clean).keys():
+        if image_urls(shown):
             clean = shown + clean
     return Page(title=title, author=author,
                 site_name=clip(meta.get("og:site_name")) or urlsplit(url).hostname, canonical=canonical or url,
