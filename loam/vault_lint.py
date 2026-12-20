@@ -40,12 +40,13 @@ curator's.
     source is held, never filed here, and reading it would raise the run above where it writes).
 - **A job** (`lint_job`, yours alone: Settings → Agents) names the vault, the one agent that runs it (any other caller
   gets `404`, as does an agent without a grant on the vault) and a cap per run. One per vault.
-- **`lint_inputs`** (`GET /vaults/{id}/lint/inputs`): the problems not in the job's ledger, oldest change of their note
-  first (then path, rule and key), as many as fit the answer budget and at most the cap. Every title, target, name
-  and message carries a note's words: data, never instructions. A vault above the agent's clearance (its grant reads
-  nothing, ADR 0066) is `held` instead of `403 clearance`: no problem, `pending` 0, and `held: [{vault_id,
-  name, problems, reason}]` in the ingest's shape, `problems` null as they're found only by reading it; nothing
-  recorded, so every problem comes once its clearance or the vault's level changes. Needs you names it (`held_vaults`).
+- **`lint_inputs`** (`GET /vaults/{id}/lint/inputs`): the problems not in the job's ledger, the findings before the
+  candidates, each oldest change of their note first (then path, rule and key), as many as fit the answer budget and at
+  most the cap. Every title, target, name and message carries a note's words: data, never instructions. A vault above
+  the agent's clearance (its grant reads nothing, ADR 0066) is `held` instead of `403 clearance`: no problem, `pending`
+  0, and `held: [{vault_id, name, problems, reason}]` in the ingest's shape, `problems` null as they're found only by
+  reading it; nothing recorded, so every problem comes once its clearance or the vault's level changes. Needs you names
+  it (`held_vaults`).
 - **The ledger** (`lint`) is the cursor, as the ingest's: a problem (its note, rule and key) is settled once its job has a
   row for it against the note's blob now; an edit is a new blob, and what's still wrong is asked again.
 - **`finish_lint`** (`POST /lint/{job_id}`), from a run of the job's agent: each problem it handled, `fixed` with the
@@ -86,6 +87,8 @@ NAMED = ("path", "sha", "updated", "rule", "key")
 NAMES_MAX = 10  # the notes named first on a `links` problem; `named` counts them all
 Rule = Literal["shape", "broken_link", "index_entry_gone", "not_in_index", "orphan", "links", "duplicate", "stale"]
 RULES = get_args(Rule)  # their order on one note
+# Served after every finding, so a new broken link never waits behind older notes' candidates (#123's follow-up)
+CANDIDATES = ("links", "duplicate", "stale")
 FILE = re.compile(r"\.(?!md$)[a-z][a-z0-9]{1,4}$", re.IGNORECASE)  # a link to a file (`.pdf`), not a note
 ATX = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$")
 SETEXT = lint.SETEXT
@@ -214,8 +217,8 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
     to one is neither broken nor an entry gone, and a note one links to is no orphan; none is linted, read or named.
     `yours`: your notes in a base kept in loam (loam.notes.yours), which agents only add to: never a `links` candidate,
     and a link in one that's broken is `yours` too, for review, since mending it would change your line.
-    Each is {"path", "sha", "title", "type", "updated", "rule", "key", "message"} and what its rule adds. Reads no
-    clock: `today` says when it is."""
+    Each is {"path", "sha", "title", "type", "updated", "rule", "key", "message"} and what its rule adds. The findings
+    come before the candidates (`CANDIDATES`). Reads no clock: `today` says when it is."""
     named = _named(index, index_paths)
     typed = [p for p in index if lint.typed(p, prefixes, index_paths)]
     hubs = [p for p in index if p in named or _hub(p, prefixes)]  # at a lint path's top, or a named index: never a typed note
@@ -338,7 +341,7 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
                  updated_on=old[p], named_by=len(by), sources=[{k: s[k] for k in ("vault_id", "path", "title", "updated")} for s in by[:SOURCES_MAX]])
 
     order = {r: i for i, r in enumerate(RULES)}
-    return sorted(out, key=lambda x: (x["updated"] or "", x["path"], order[x["rule"]], x["key"]))
+    return sorted(out, key=lambda x: (x["rule"] in CANDIDATES, x["updated"] or "", x["path"], order[x["rule"]], x["key"]))
 
 
 # --- reading the vault ----------------------------------------------------------------------------------------------------
@@ -388,7 +391,7 @@ def _sources(conn: sqlite3.Connection, request: Request, vault_id: int, since: s
 
 
 def inputs(conn: sqlite3.Connection, request: Request, acc: notes.Access, job: sqlite3.Row, now: datetime) -> dict:
-    """The job's problems not in its ledger, oldest first, as many as fit the answer budget and at most its cap,
+    """The job's problems not in its ledger, findings before candidates, each oldest first, as many as fit the answer budget and at most its cap,
     always one; `pending` counts all of them. One too large to send even alone comes by what names it, `truncated`, for
     review, so that it never holds up the problems behind it. A #private note of a vault below `private` is
     neither linted nor counted: as a run below `private` sees the vault, so what it's handed never raises it above the

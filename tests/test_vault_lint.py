@@ -330,6 +330,21 @@ def test_lint_inputs_serves_the_problems_oldest_first_capped_and_nothing_hidden(
     sync(app, wiki)
     assert inputs(curator, wiki)["problems"][-1]["path"] == "Wiki/Concepts/Loss aversion.md"  # changed last, so asked last
 
+def test_a_new_broken_link_is_served_before_older_notes_candidates(app, owner, remote, wiki, curator):
+    """Candidates come after every finding: an older note's `links` candidate waits behind a broken link in a newer note,
+    whatever the cap. Sunk cost's four findings are older still, so a cap of five holds the broken link and no candidate."""
+    job(owner, wiki, curator, cap=5)
+    remote.write(BASE, REMOTE[BASE].replace("A made-up note.", "Weigh the opportunity cost."))  # a `links` candidate
+    sync(app, wiki)
+    time.sleep(1.1)  # a later commit time than the candidate's
+    remote.write(COST, REMOTE[COST].replace("A made-up note.", "See [[Nowhere else]]."))
+    sync(app, wiki)
+    got = inputs(curator, wiki)
+    assert got["pending"] == 6
+    assert [(p["rule"], p["path"]) for p in got["problems"]] == [
+        ("shape", SUNK), ("broken_link", SUNK), ("not_in_index", SUNK), ("orphan", SUNK), ("broken_link", COST)]
+
+
 def test_lint_inputs_never_takes_a_link_to_a_private_note_for_broken(app, owner, remote, wiki, curator):
     """Over HTTP: a typed note linking to a #private note, and a hand-made index entry for it, are fine; the
     curator (restricted) is never handed the note, and its get_note says the link is `withheld`."""
