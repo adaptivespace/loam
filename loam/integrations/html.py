@@ -1,6 +1,6 @@
 """HTML from elsewhere (a mail's HTML part, a Reader article, a saved web page): as readable text, or sanitised to keep
 as HTML, and what a web page says about itself (`page`: its title, author, site, canonical address and feeds, and its
-main text by readability-lxml).
+main text by readability-lxml, with its lazy-loaded images' real addresses and its lead image).
 
 None of these raise, but `page` refuses markup that's too complex to read safely (`too_complex`): broken markup gives
 what could be read. None fetches anything.
@@ -15,6 +15,7 @@ from collections.abc import Callable
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
+import lxml.html
 import nh3
 from publicsuffixlist import PublicSuffixList
 from readability import Document
@@ -722,11 +723,90 @@ def feeds_of(markup: str, url: str) -> tuple[tuple[str, str], ...]:
     return tuple(found.items())
 
 
+# Where a lazy-loading page keeps an image's real address while its src is a placeholder (#124), in order.
+LAZY_SRC = ("data-src", "data-lazy-src", "data-original")
+_LAZY = re.compile(r"data-src|data-lazy-src|data-original|srcset", re.I)  # in a page with a lazy image: one without isn't parsed
+_GIF = re.compile(r"\.gif(?:[?#]|$)", re.I)  # the address of a gif, a lazy page's usual placeholder
+_DESCRIPTOR = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?)[wx]")  # a candidate's width or density: always a float
+
+
+def _largest(srcset: str | None) -> str | None:
+    """The address of a srcset's largest candidate, by its width (else its density; none is 1x), or None. Split as the
+    HTML standard splits it: an address runs to whitespace (so a CDN's `w_400,h_300` stays whole), commas at its end
+    end the candidate, and its descriptors run to the next comma. One pass over its words: a page's srcset can be
+    megabytes."""
+    found: list[tuple[float, str]] = []
+    address, size = None, 1.0
+    for word in (srcset or "").split():
+        if address is not None:  # a descriptor, up to a comma that ends the candidate and may start the next
+            descriptor, comma, word = word.partition(",")
+            if m := _DESCRIPTOR.fullmatch(descriptor):
+                size = float(m[1])
+            if not comma:
+                continue
+            found.append((size, address))
+            address = None
+        if url := word.lstrip(","):
+            address, size = url.rstrip(","), 1.0
+            if address != url:
+                found.append((size, address))
+                address = None
+    if address is not None:
+        found.append((size, address))
+    return max(found, key=lambda c: c[0])[1] if found else None
+
+
+def _placeholder(img) -> bool:
+    """Whether an `<img>`'s src isn't its image: missing, blank, a `data:` URI, or a gif while it names a lazy address.
+    staff-engineer: a placeholder at an http(s) address that isn't a gif can't be told from a real image without
+    fetching it: it stays (the lazy address is lost), as any `<img>` with a real src does."""
+    src = (img.get("src") or "").strip()
+    lazy = any(img.get(a) for a in (*LAZY_SRC, "data-srcset"))
+    return not src or src.lower().startswith("data:") or (lazy and _GIF.search(src) is not None)
+
+
+def _unlazy(markup: str, url: str) -> str:
+    """The page with each lazy-loaded image's src made its real address (#124): its LAZY_SRC, else the largest candidate
+    of its data-srcset or srcset, else of its <picture>'s <source>s, the first that `absolute` takes against the page's
+    <base href> (else `url`), as readability resolves a src. An `<img>` with a real src is left as it is. The markup
+    itself, unparsed, when it names no lazy address; as it came when there's none to fix or it can't be parsed: this
+    never raises, and the sanitiser still judges every address."""
+    if not _LAZY.search(markup):
+        return markup
+    try:
+        doc = lxml.html.document_fromstring(markup.encode("utf-8", "replace"), parser=lxml.html.HTMLParser(encoding="utf-8"))  # as readability parses
+        base = next((a for b in doc.iter("base") if b.get("href") and (a := absolute(b.get("href"), url))), url)
+        first = lambda found: next((r for f in found if f and (r := absolute(f, base))), None)  # noqa: E731
+        # each <source>'s largest candidate, read once however many <picture>s hold it: libxml2 doesn't know <source> is
+        # empty, so an img may sit inside one, and a page can nest pictures as deep as libxml2 allows
+        sources: dict | None = None
+        pictures: dict = {}  # a <picture>'s address, found once however many images it holds
+        fixed = False
+        for img in doc.iter("img"):
+            if not _placeholder(img):
+                continue
+            real = first((*(img.get(a) for a in LAZY_SRC), *(_largest(img.get(a)) for a in ("data-srcset", "srcset") if img.get(a))))
+            if real is None and (picture := next(img.iterancestors("picture"), None)) is not None:
+                if sources is None:
+                    sources = {s: first([_largest(s.get("data-srcset") or s.get("srcset"))]) for s in doc.iter("source")}
+                if picture not in pictures:
+                    pictures[picture] = next((sources[s] for s in picture.iter("source") if sources.get(s)), None)
+                real = pictures[picture]
+            if real:
+                img.set("src", real)
+                fixed = True
+        return lxml.html.tostring(doc, encoding="unicode") if fixed else markup
+    except Exception:  # markup lxml can't read (an empty page): readability gets it as it came
+        return markup
+
+
 def page(markup: str, url: str) -> Page:
     """A web page fetched from `url`: its title (og:title, else <title>), author, site (og:site_name, else the host),
     canonical address (on its own site), publication time and description, and its main text by readability-lxml, with links
     and images made absolute and sanitised. ValueError when it's too complex to read safely (too_complex). The text is
-    empty when readability finds none (a page that needs a login or JavaScript)."""
+    empty when readability finds none (a page that needs a login or JavaScript). Lazy-loaded images get their real
+    address first (_unlazy); a text with no image at all gets the page's lead image (og:image, else twitter:image) at
+    its top, its title as its alt."""
     if too_complex(markup):
         raise ValueError("it's too complex to read safely")
     head = page_head(markup, url)
@@ -738,13 +818,20 @@ def page(markup: str, url: str) -> Page:
     canonical = next((h for a in head.links if "canonical" in a.get("rel", "").lower().split() and (h := absolute(a["href"], url))
                       and _site(h) == _site(url)), None)  # a page names its own address, never another site's
     try:
-        main = Document(markup[:MAX_HTML], url=url).summary(html_partial=True)
+        main = Document(_unlazy(markup[:MAX_HTML], url), url=url).summary(html_partial=True)
     except Exception:  # readability gives up on some markup (nothing it can score): no main text
         main = ""
     clean = sanitize(main)
     if not html_text(clean).strip() and "<img" not in clean:
         clean = ""
-    return Page(title=clip(meta.get("og:title") or "".join(head.title)) or "", author=author,
+    title = clip(meta.get("og:title") or "".join(head.title)) or ""
+    lead = next((a for k in ("og:image", "twitter:image") if meta.get(k) and (a := absolute(meta[k], url))), None)
+    if clean and lead and not image_urls(clean):  # a text with an image of its own shows what its author chose
+        # sanitised alone, like every image: a tracker or a reserved address goes
+        shown = sanitize(f'<p><img src="{entities.escape(lead)}" alt="{entities.escape(title)}"></p>')
+        if image_urls(shown):
+            clean = shown + clean
+    return Page(title=title, author=author,
                 site_name=clip(meta.get("og:site_name")) or urlsplit(url).hostname, canonical=canonical or url,
                 published=clip(meta.get("article:published_time")), summary=(clip(meta.get("og:description") or meta.get("description")) or "")[:2000],
                 html=clean)
