@@ -449,6 +449,44 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
   });
 }
 
+test('a reply carries the files its run attached, shown under it on its way and once done, each to download (#127)',
+  async ({ page, playwright, baseURL }) => {
+    test.setTimeout(60_000);
+    await page.goto('/');
+    const name = 'e2e-reply-files';
+    const { id, tokenId, auth, headers } = await agentAndOrchestrator(page, name);
+    const starter = await playwright.request.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
+    try {
+      await page.goto('/#/chat/new');
+      await page.getByLabel('Message', { exact: true }).fill(`@${name} A CSV of this week, please`);
+      await page.getByLabel('Message', { exact: true }).press('Enter');
+      await expect(page).toHaveURL(/#\/chat\/[0-9A-HJKMNP-TV-Z]{26}$/);
+      const talk = page.getByRole('region', { name: 'A CSV of this week, please' });
+      const { run, runner } = await working(starter, auth, id);
+      // The MCP tool's way (JSON, a text file), then a shell's (multipart, any file).
+      const csv = await starter.post('/api/v1/chat/files', { headers: runner, data: { name: 'week.csv', text: 'day,goals\nMonday,3\n', media_type: 'text/csv' } });
+      expect(csv.status(), await csv.text()).toBe(201);
+      const pdf = await starter.post('/api/v1/chat/files', { headers: runner, multipart: { file: { name: 'slides.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') } } });
+      expect(pdf.status(), await pdf.text()).toBe(201);
+      const files = talk.locator('.reply').getByRole('list', { name: `Files from @${name}` });
+      await expect(files.getByRole('listitem')).toHaveCount(2); // on its way, as they land
+      const end = await starter.post(`/api/v1/runs/${run.run_id}/end`, { headers: auth, data: { status: 'ok', reply: 'The CSV and the slides are attached.' } });
+      expect(end.status()).toBe(200);
+      await expect(talk.locator('.reply').getByText('The CSV and the slides are attached.')).toBeVisible();
+      await expect(files.getByRole('listitem')).toHaveCount(2);
+      const link = files.getByRole('link', { name: 'week.csv' });
+      await expect(link).toBeVisible();
+      const download = await page.request.get((await link.getAttribute('href'))!);
+      expect([download.status(), await download.text(), download.headers()['content-disposition']?.startsWith('attachment')])
+        .toEqual([200, 'day,goals\nMonday,3\n', true]);
+      await expect(talk.locator('.mine').getByRole('list', { name: 'Files' })).toHaveCount(0); // yours carried none
+    } finally {
+      await starter.dispose();
+      await page.request.delete(`/ui/api/agents/${id}`, { headers });
+      await page.request.delete(`/ui/api/orchestrator/tokens/${tokenId}`, { headers });
+    }
+  });
+
 for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 360, height: 740 }]] as const) {
   test(`@ finds a note by the start of its name and adds it to the message, a chip on it, its copy in the run's bundle (${label})`,
     async ({ page, playwright, baseURL }) => {

@@ -45,7 +45,7 @@ FORM_SLACK = 64 * 1024  # a multipart body's boundaries, headers and `id` field 
 NAME_BYTES = 200  # UTF-8 bytes; a runner writes the name into a path, and file systems allow 255
 CHUNK = MB
 UNUSED_AFTER = 3600  # seconds: cleanup leaves younger files alone, which may be an upload landing right now
-_MEDIA = re.compile(r"^[\w.+-]+/[\w.+-]+$")
+MEDIA = re.compile(r"^[\w.+-]+/[\w.+-]+$")
 _ULID = TypeAdapter(goals.GoalId)
 
 
@@ -63,10 +63,10 @@ def sha256_file(path: Path) -> str:
 
 
 def sanitise(name: str | None) -> str:
-    """The name to keep: its last path component, without control or format characters (no newline, no
-    right-to-left override), trimmed, at most NAME_BYTES of UTF-8 (keeping a short extension), never '', '.' or '..'."""
+    """The name to keep: its last path component, without control, format or line and paragraph separator characters
+    (no newline, no right-to-left override, no U+2028 or U+2029: a name reaches another agent's files.md), trimmed, at most NAME_BYTES of UTF-8 (keeping a short extension), never '', '.' or '..'."""
     name = re.split(r"[/\\]", name or "")[-1]
-    name = "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf")).strip()
+    name = "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp")).strip()
     if len(name.encode()) > NAME_BYTES:
         stem, dot, ext = name.rpartition(".")
         ext = f".{ext}" if dot and stem and len(ext) <= 16 else ""
@@ -137,7 +137,7 @@ def stage(conn: sqlite3.Connection, source: BinaryIO, name: str | None, media_ty
         part.unlink(missing_ok=True)
         raise
     return Staged(attachment_id, part, size, digest, sanitise(name),
-                  media_type if media_type and _MEDIA.match(media_type) else "application/octet-stream")
+                  media_type if media_type and MEDIA.fullmatch(media_type) else "application/octet-stream")
 
 
 def place(conn: sqlite3.Connection, staged: Staged, principal: int, *, goal_id: str | None = None, message_id: str | None = None) -> None:

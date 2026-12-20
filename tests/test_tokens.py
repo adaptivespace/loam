@@ -298,6 +298,8 @@ def test_a_write_only_token_never_reads_through_its_writes(app, agent, owner):
     # A passage's proposed change is only an anchored chat's own run's, for its own turn, and answers what it kept
     # of the run's own text, never anything of yours (tests/test_passage.py).
     runs |= {("POST", "/chat/proposal")}
+    # A reply's file is only a chat run's own, onto its own working turn, and answers the file it kept (tests/test_chat_reply_files.py).
+    runs |= {("POST", "/chat/files")}
     assert routes - calendar - runs - files - contacts - sends - memory - vaults - pushes - desk == set(writes), "a write route under /api/v1 isn't covered here"
     for (method, _), (path, body) in sorted(writes.items(), key=lambda kv: kv[0][0] == "DELETE"):
         r = writer.request(method, f"{API}{path}", json=body)

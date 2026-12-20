@@ -466,6 +466,21 @@ def anchored_run(w: World) -> Agent:
     return bearer(w.owner.app, w.ids["proposer"])
 
 
+def replying_run(w: World) -> Agent:
+    """A plain chat's run, its bundle fetched: the one caller attach_file is listed to (#127). Made once, as anchored_run."""
+    if "replier" not in w.ids:
+        app = w.owner.app
+        made = w.owner.post(f"{UI}/agents", json={"name": "replier", "scopes": ["write"]})
+        assert made.status_code == 201, made.text
+        asked = w.owner.post(f"{UI}/chat/conversations", json={"agent_id": made.json()["id"], "text": "A CSV, please"})
+        assert asked.status_code == 201, asked.text
+        orchestrator = bearer(app, w.owner.post(f"{UI}/orchestrator/tokens").json()["token"])
+        run = orchestrator.post(f"{API}/agents/{made.json()['id']}/runs").json()
+        assert bearer(app, run["run_token"]).get(f"{API}/runs/{run['run_id']}/bundle").status_code == 200
+        w.ids["replier"] = run["run_token"]
+    return bearer(w.owner.app, w.ids["replier"])
+
+
 NEW = "📘 Knowledge/Concepts/🧩 A made-up long note.md"  # write_note's: a new note where the vault lints
 CALLS = [
     Call("me"),
@@ -478,6 +493,8 @@ CALLS = [
     # Only a change in place's run is offered it: the longest proposal, then one over its limit.
     Call("propose_change", {"text": "🧠" * chat.PASSAGE_MAX}, caller=anchored_run),
     Call("propose_change", {"text": "🧠" * (chat.PASSAGE_MAX + 1)}, error=True, name="over", caller=anchored_run),
+    # Only a plain chat's run is offered it: a large text file, whose answer is the file's few fields.
+    Call("attach_file", {"name": "🧠 week.csv", "text": "🧠" * 100_000, "media_type": "text/csv"}, caller=replying_run),
     Call("user_profile", lambda w: {"operations": [{"action": "add", "text": "Prefers made-up examples in every test."}],
                                     "etag": w.owner.get(f"{UI}/user-md").json()["etag"]}),
     Call("user_profile", {"operations": [{"action": "add", "text": "Prefers made-up examples."}], "etag": "0" * 40}, error=True, name="stale"),

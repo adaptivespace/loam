@@ -211,7 +211,8 @@ def test_every_tool_is_a_route_that_takes_its_arguments_and_asks_for_its_scope(a
         operation = schema["paths"][shape[mcp._PARAM.sub("{}", f"{API}{tool.path}")]][tool.method.lower()]
         params = {p["name"] for p in operation.get("parameters", [])}
         body = operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
-        fields = set(schema["components"]["schemas"][body["$ref"].rsplit("/", 1)[1]]["properties"]) if "$ref" in body else set()
+        fields = set(schema["components"]["schemas"][body["$ref"].rsplit("/", 1)[1]]["properties"]) if "$ref" in body \
+            else set(body.get("properties", {}))  # a route that parses its own body (attach_file's) says it inline
         path_args = set(mcp._PARAM.findall(tool.path))
         assert set(tool.properties) - path_args <= params | fields, tool.name
         assert set(tool.required) <= set(tool.properties) and path_args <= set(tool.required), tool.name

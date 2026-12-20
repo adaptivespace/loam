@@ -54,6 +54,13 @@ and the same sha256 checks and download headers. A turn's run is handed the file
 them with its own token while its turn is 'working' (`handed`): never another run, agent or token. Deleting the
 conversation deletes them, rows and files. A file's name isn't searchable: the message it came with is, by its text.
 
+Files in a reply (#127): a chat run attaches files to its own turn while the turn is 'working' (`attach`, POST
+/api/v1/chat/files, the MCP tool attach_file for a text file, multipart with curl for any file), with your files'
+checks and limits: 25 MB a file, FILES_MAX a reply, the conversation's FILES_TOTAL counting yours, and none holding a
+secret loam handed out (secrets.held_in). Only a plain chat takes them (`reply_turn`: not a change in place, a Desk
+interview or a passage chat, whose pages show no files). A later turn is handed them once the reply is done, as its
+text (`files`); a failed turn keeps them, shown and never handed, until Retry deletes it (`retry`) or the chat goes.
+
 Notes (ADR 0046): a message of yours may carry up to NOTES_MAX notes of your vaults, which the page's @ finder adds.
 Each goes as a copy of the note as you read it when you sent the message, one of the message's files, with a `chat_context`
 row saying which note it is (vault, path, title, version). The agent it's for must be able to read the note
@@ -418,7 +425,7 @@ def refuse(conn: sqlite3.Connection, run_id: int) -> None:
 
 def files(conn: sqlite3.Connection, turn: sqlite3.Row, only: str | None = None, *, changed: bool = True) -> list[dict]:
     """What the turn's run is handed: the files of every message before the turn, a hand-off's too, as the text
-    before it is: the newest message's first, each message's in the order you attached them, with when it was sent;
+    before it is (yours, and done replies'): the newest message's first, each message's in the order you attached them, with when it was sent;
     `only` that one file, if it's among them.
     A note's copy has its `vault_id`, `vault`, `note_path` and whether the note has `changed` since; it's handed
     only while the turn's agent may read that note where it was (notes.reach), as of now: its grant, the vault on, the
@@ -431,10 +438,12 @@ def files(conn: sqlite3.Connection, turn: sqlite3.Row, only: str | None = None, 
     for (chat_items.where), not rendered: the bundle's own call renders each once.
     Of a note copied more than once (a whole-note chat's fresh copy at each of your messages, or one you added
     again), only the newest is handed and named: the older ones would only pile up."""
-    rows = conn.execute("SELECT a.*, m.created_at AS sent_at, c.kind AS context, c.vault_id, c.ref, c.title AS context_title,"
-                        " c.etag AS note_etag, v.name AS vault"
+    # Your messages' files and done replies' (#127), as `context` hands their text: never a failed turn's or one on its way.
+    rows = conn.execute("SELECT a.*, m.created_at AS sent_at, m.author_id AS sent_by, c.kind AS context, c.vault_id, c.ref,"
+                        " c.title AS context_title, c.etag AS note_etag, v.name AS vault"
                         " FROM attachment a JOIN chat_message m ON m.id = a.message_id LEFT JOIN chat_context c ON c.attachment_id = a.id"
-                        " LEFT JOIN integration v ON v.id = c.vault_id WHERE m.conversation_id = ? AND m.id < ? ORDER BY m.id DESC, a.id",
+                        " LEFT JOIN integration v ON v.id = c.vault_id WHERE m.conversation_id = ? AND m.id < ?"
+                        " AND (m.state IS NULL OR m.state = 'done') ORDER BY m.id DESC, a.id",
                         (turn["conversation_id"], turn["id"])).fetchall()
     out, newest = [], set()
     for r in rows:
@@ -468,13 +477,81 @@ def files(conn: sqlite3.Connection, turn: sqlite3.Row, only: str | None = None, 
 def handed(conn: sqlite3.Connection, run_id: int, attachment_id: str) -> dict:
     """A file the run's bundle handed it, for its runner to fetch with the run's own token. Only while its turn is
     'working': the bundle fetch makes it so after it judged the conversation, files included (loam.runs.render), and a
-    refused one fails it. 404 for any other, as for one that doesn't exist."""
+    refused one fails it; and only while the run's own level is at least the conversation's, since a reply of a turn
+    beside it (a hand-off) can be done, and its files handable, after this run's bundle was judged. 404 for any other, as
+    for one that doesn't exist: the run isn't raised by a fetch, as its bundle never named that file."""
     turn = turn_of(conn, run_id)
-    found = (next((f for f in files(conn, turn, attachment_id, changed=False) if not f.get("moved")), None)
-             if turn and turn["state"] == "working" else None)
+    judged = turn is not None and turn["state"] == "working" and level_handed(conn, turn["conversation_id"])[0] <= conn.execute(
+        "SELECT level FROM agent_run WHERE id = ?", (run_id,)).fetchone()[0]
+    found = next((f for f in files(conn, turn, attachment_id, changed=False) if not f.get("moved")), None) if judged else None
     if found is None:
         raise NotFound("No such file")
     return found
+
+
+NO_TURN = ("Only a chat run attaches files, to the reply it's writing while its turn is working: nothing was attached;"
+           " say so in your reply, or outside a chat attach your work to a goal (POST /goals/{goal_id}/attachments)")
+NOT_HERE = ("Files can't go with a reply in this chat (a change in place, a Desk interview or a chat about a passage show"
+            " none): nothing was attached; say so in your reply")
+SAY_SO = "nothing was attached; say so in your reply"
+
+
+def plain(conn: sqlite3.Connection, conversation_id: str) -> bool:
+    """Whether the chat is a plain one, whose page shows a reply's files: not a change in place, a Desk interview or
+    a passage chat (their panels show none, and desk.discard deletes an interview on the rule that only your
+    messages carry files)."""
+    return bool(conn.execute("SELECT NOT c.edit AND NOT EXISTS (SELECT 1 FROM chat_anchor WHERE conversation_id = c.id)"
+                             " AND NOT EXISTS (SELECT 1 FROM desk_draft WHERE conversation_id = c.id) FROM conversation c WHERE c.id = ?",
+                             (conversation_id,)).fetchone()[0])
+
+
+def reply_turn(conn: sqlite3.Connection, run_id: int | None) -> sqlite3.Row:
+    """The turn this run may attach files to now: a chat run still running and unexpired, its turn 'working', in a
+    plain chat. `404 no_turn` for any other caller or state, `409 not_here` in a chat that isn't plain."""
+    run = conn.execute("SELECT trigger, status, expires_at FROM agent_run WHERE id = ?", (run_id,)).fetchone() if run_id is not None else None
+    live = run is not None and run["trigger"] == "chat" and run["status"] == "running" and run["expires_at"] > _iso(_now())
+    turn = turn_of(conn, run_id) if live else None
+    if turn is None or turn["state"] != "working":
+        raise ApiError(404, "no_turn", NO_TURN)
+    if not plain(conn, turn["conversation_id"]):
+        raise ApiError(409, "not_here", NOT_HERE)
+    return turn
+
+
+def offered(db_path: str, run_id: int | None) -> bool:
+    """Whether the run's tool list has attach_file (loam.mcp), on a connection of its own."""
+    if run_id is None:
+        return False
+    with closing(db.connect(db_path)) as conn:
+        try:
+            reply_turn(conn, run_id)
+        except ApiError:
+            return False
+        return True
+
+
+def attach(conn: sqlite3.Connection, run_id: int | None, source: BinaryIO, name: str | None, media_type: str | None) -> sqlite3.Row:
+    """A file of the run's reply (#127), checked as yours are on the way in: staged outside the write (copied, hashed,
+    25 MB at most, its name sanitised), refused when it or its name holds a secret loam handed out, then judged again
+    inside the write, since a Stop, a Pause, expiry or a delete may have come while it uploaded: the turn still its
+    run's and working, at most FILES_MAX a reply, the conversation within FILES_TOTAL. Any refusal keeps nothing. The
+    caller has resolved the turn (`reply_turn`) before reading the body; it's judged again in the write, which counts."""
+    try:
+        with attachments.staging(conn, [(source, name, media_type)]) as (staged,):
+            if secrets.held_in(staged.part) or secrets.scrub(staged.name) != staged.name:
+                raise ApiError(422, "secret", f"This file holds a secret loam handed out: {SAY_SO}")
+            with db.write(conn):
+                turn = reply_turn(conn, run_id)
+                if conn.execute("SELECT count(*) FROM attachment WHERE message_id = ?", (turn["id"],)).fetchone()[0] >= FILES_MAX:
+                    raise ApiError(409, "too_many_files", f"A reply carries at most {FILES_MAX} files: {SAY_SO}")
+                if (used := _used(conn, turn["conversation_id"])) + staged.size > FILES_TOTAL:
+                    raise ApiError(413, "too_large", f"{FILES_TOO_LARGE}; this one has {used / attachments.MB:.1f} MB: {SAY_SO}")
+                attachments.place(conn, staged, turn["author_id"], message_id=turn["id"])
+    except ApiError as refused:
+        if refused.code == "too_large" and SAY_SO not in refused.message:  # attachments' own, past MAX_FILE
+            raise ApiError(413, "too_large", f"{refused.message}: {SAY_SO}") from None
+        raise
+    return conn.execute("SELECT * FROM attachment WHERE id = ?", (staged.id,)).fetchone()
 
 
 def context(conn: sqlite3.Connection, turn: sqlite3.Row) -> str:
@@ -842,7 +919,9 @@ def post(conn: sqlite3.Connection, conversation_id: str, text: str, tz: ZoneInfo
 
 def retry(conn: sqlite3.Connection, message_id: str, tz: ZoneInfo, *, built: frozenset[str] | None) -> str:
     """A failed turn, the conversation's newest message, waits again: as a new turn in its place (the failed run stays
-    in the run log). Returns the conversation's id."""
+    in the run log). The files its run attached go with it, rows in this write (they cascade) and files once it's
+    committed. Returns the conversation's id."""
+    owned = not conn.in_transaction
     with db.write(conn):
         row = conn.execute("SELECT m.*, r.status AS run_status, r.expires_at AS run_expires, r.summary AS run_summary"
                            " FROM chat_message m LEFT JOIN agent_run r ON r.id = m.run_id WHERE m.id = ?", (message_id,)).fetchone()
@@ -857,11 +936,14 @@ def retry(conn: sqlite3.Connection, message_id: str, tz: ZoneInfo, *, built: fro
         _raise(conn, row["conversation_id"], *level_and_why(conn, row["conversation_id"]))
         again = goals.ulid_after(newest)  # before the delete, as in _turn: above the id it replaces, which is never reused
         now = _iso(_now())
+        gone = [r[0] for r in conn.execute("SELECT id FROM attachment WHERE message_id = ?", (row["id"],))]
         conn.execute("DELETE FROM chat_message WHERE id = ?", (row["id"],))
         conn.execute("INSERT INTO chat_message (id, conversation_id, author_id, state, created_at) VALUES (?, ?, ?, 'waiting', ?)",
                      (again, row["conversation_id"], row["author_id"], now))
         # You asking again, as a message is: the chat's last activity, and back in the list if it was archived.
         conn.execute("UPDATE conversation SET updated_at = ?, archived_at = NULL WHERE id = ?", (now, row["conversation_id"]))
+    if owned:  # staff-engineer: retry is only ever its route's write; inside another, its files would wait for the cleanup
+        unlink(conn, gone)
     return row["conversation_id"]
 
 
@@ -1508,3 +1590,66 @@ def post_stop(request: Request, conn: Conn, tasks: BackgroundTasks, message_id: 
     wake.later(request, tasks)
     wake.chat(request)
     return _conversation(conn, conversation_id, _tz(request), built=_built(request))
+
+
+# --- HTTP: a chat run's own token (/api/v1) ----------------------------------------------------------------------
+
+api_router = APIRouter()  # /api/v1: any token reaches it (tokens.ANY_SCOPE); only a chat run's working turn takes a file
+
+
+class ReplyFileIn(_Body):
+    """A text file of the reply, as the MCP tool attach_file sends it."""
+    name: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    text: str  # at most attachments.MAX_FILE bytes as UTF-8: the route checks it
+    media_type: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+REPLY_FILE = {"requestBody": {"required": True, "content": {
+    "application/json": {"schema": ReplyFileIn.model_json_schema()},
+    "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}}
+
+
+@api_router.post("/chat/files", status_code=201, openapi_extra=REPLY_FILE)
+async def post_reply_file(request: Request, conn: Conn) -> dict:
+    """attach_file: a file of the reply the caller's run is writing (#127), JSON `{name, text, media_type}` for a text
+    file, or multipart/form-data with the file in `file`. The run is the token's own: nothing in the path or body names
+    a turn. `404 no_turn` for any other caller, or once its turn isn't working; `409 not_here` in a chat that isn't
+    plain; `413 too_large`, `409 too_many_files` and `422 secret` keep nothing."""
+    run_id = getattr(request.state, "in_run", None)
+    await run_in_threadpool(reply_turn, conn, run_id)  # before reading the body
+    too_large = f"A file can be at most {attachments.MAX_FILE // attachments.MB} MB: {SAY_SO}"
+    if int(request.headers.get("content-length") or 0) > attachments.MAX_FILE + attachments.FORM_SLACK:
+        raise ApiError(413, "too_large", too_large)
+    stream = attachments.capped(request, why=too_large)
+    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
+        try:
+            data = json.loads(b"".join([chunk async for chunk in stream]))
+        except ValueError:
+            raise Invalid(f"send JSON {{name, text}}, or multipart/form-data with the file in a field named file: {SAY_SO}") from None
+        try:  # as `_valid` answers, saying so too: whatever's wrong, the agent tells its owner
+            body = ReplyFileIn.model_validate(data)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            raise Invalid(f"{'.'.join(str(p) for p in first['loc']) or 'body'}: {first['msg']}: {SAY_SO}") from None
+        try:  # a lone surrogate (\ud800) is valid JSON but no UTF-8: refused, never a 500
+            data, _ = body.text.encode(), body.name.encode()
+        except UnicodeEncodeError:
+            raise Invalid(f"text and name must be Unicode text without lone surrogates: {SAY_SO}") from None
+        if len(data) > attachments.MAX_FILE:
+            raise ApiError(413, "too_large", too_large)
+        media = body.media_type if body.media_type and attachments.MEDIA.fullmatch(body.media_type) else "text/plain"
+        row = await run_in_threadpool(attach, conn, run_id, io.BytesIO(data), body.name, media)
+    else:
+        try:
+            form = await MultiPartParser(request.headers, stream, max_files=1, max_fields=1).parse()
+        except MultiPartException as exc:
+            raise Invalid(f"file: {exc.message}: {SAY_SO}") from None
+        try:
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                raise Invalid(f"file: send the file in a field named file: {SAY_SO}")
+            row = await run_in_threadpool(attach, conn, run_id, upload.file, upload.filename, upload.content_type)
+        finally:
+            await form.close()
+    wake.chat(request)  # it shows under the reply on its way
+    return {k: row[k] for k in ("id", "name", "size", "media_type", "sha256")}

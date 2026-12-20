@@ -134,6 +134,25 @@ def scrub(text: str) -> str:
     return text
 
 
+def held_in(path) -> bool:
+    """Whether the file at `path` holds a remembered secret value (as UTF-8), for a file that can't be scrubbed without
+    changing it: a chat reply's (loam.chat.attach). Read a chunk at a time, each with the tail of the one before, so a
+    value across two chunks is found too.
+    staff-engineer: the bytes as they are. An encoded or compressed value (base64, a zip, a PDF's deflated streams)
+    isn't found, as `scrub` doesn't find one in a reply; the upgrade would be decoding formats, which isn't worth it."""
+    values = [v.encode() for v in _values()]
+    if not values:
+        return False
+    keep, tail = max(map(len, values)) - 1, b""
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            window = tail + chunk
+            if any(v in window for v in values):
+                return True
+            tail = window[len(window) - keep:]
+    return False
+
+
 # staff-engineer: characters. A shorter tail that starts a secret is too common to cut, and too short to matter. A
 # secret with a common start (a URL holding a token) trims a matching tail from a partial for a moment, until the next
 # partial or the reply replaces it: harmless, and the price of never storing a token's first half.

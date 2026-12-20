@@ -202,7 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                    github_read.router, github_read.api_router,  # GitHub: the github scope, then the repository's own grant
                    github_act.api_router,  # acting on GitHub: the github scope, then the policy (an act grant first)
                    desk.router,  # the Desk: an agent publishes a spark's page, with the reading scope
-                   passage.api_router):  # propose_change: a change in place's run, for its own turn
+                   passage.api_router,  # propose_change: a change in place's run, for its own turn
+                   chat.api_router):  # attach_file: a chat run's files, onto its own reply
         app.include_router(router, prefix=tokens.PREFIX, dependencies=[Depends(tokens.bind_run), Depends(tokens.require_token)])
     app.include_router(runs.api_router, prefix=tokens.PREFIX, dependencies=[Depends(tokens.bind_run), Depends(tokens.require_run_access)])
     app.include_router(push.api_router, prefix=tokens.PREFIX)  # a push token's one route: its own require_push

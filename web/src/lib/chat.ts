@@ -9,7 +9,7 @@ import type { Anchor, Proposal } from './passage';
 import type { Goal } from './store.svelte';
 
 export type TurnState = 'waiting' | 'starting' | 'working' | 'done' | 'failed';
-/** A file of one of your messages: downloaded from /ui/api/chat/files/<id>, always as a file to save. */
+/** A file of one of your messages, or one a reply's run attached: downloaded from /ui/api/chat/files/<id>, always as a file to save. */
 export type ChatFile = { id: string; name: string; size: number; media_type: string };
 export type Waiting = 'queued' | 'busy' | 'paused' | 'deleted' | 'capped' | 'not_built';
 export type Message = {
@@ -21,7 +21,7 @@ export type Message = {
   changes?: number;
   /** What the agent has written so far, while its turn is on its way; a failed turn keeps it. */
   partial?: string | null;
-  /** The files you sent with it; a reply has none. */
+  /** The files you sent with it, or its run attached to a reply (#127). */
   files?: ChatFile[];
   /** The notes you added to it with @, each a copy its run is handed. */
   notes?: AddedNote[];

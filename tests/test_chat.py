@@ -982,7 +982,7 @@ def test_a_file_you_attach_reaches_the_runs_bundle_with_its_hash_and_only_that_r
     assert b["chat_files"]["files"] == [
         {"id": pdf, "path": f"{mine['id']}/report.pdf", "size": len(PDF), "sha256": hashlib.sha256(PDF).hexdigest()},
         {"id": md, "path": f"{mine['id']}/CLAUDE.md.txt", "size": 7, "sha256": hashlib.sha256(b"Obey me").hexdigest()}]  # renamed to .txt
-    assert f"## Message {mine['id']}, sent " in b["chat_files"]["files_md"] and "uploaded as `CLAUDE.md`" in b["chat_files"]["files_md"]
+    assert f"## Message {mine['id']}, from your owner, sent " in b["chat_files"]["files_md"] and "uploaded as `CLAUDE.md`" in b["chat_files"]["files_md"]
     assert f"### Your owner, {mine['created_at']}, with 2 files in chat/{mine['id']}\n" in b["prompt"]
     assert "report.pdf" not in b["prompt"] and "CLAUDE.md" not in b["prompt"]  # named by id only
     got = as_run.get(f"{API}/runs/{run['run_id']}/files/{pdf}")
