@@ -725,6 +725,7 @@ def feeds_of(markup: str, url: str) -> tuple[tuple[str, str], ...]:
 
 # Where a lazy-loading page keeps an image's real address while its src is a placeholder (#124), in order.
 LAZY_SRC = ("data-src", "data-lazy-src", "data-original")
+_LAZY = re.compile(r"data-src|data-lazy-src|data-original|srcset", re.I)  # in a page with a lazy image: one without isn't parsed
 _GIF = re.compile(r"\.gif(?:[?#]|$)", re.I)  # the address of a gif, a lazy page's usual placeholder
 _DESCRIPTOR = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?)[wx]")  # a candidate's width or density: always a float
 
@@ -766,22 +767,30 @@ def _placeholder(img) -> bool:
 
 def _unlazy(markup: str, url: str) -> str:
     """The page with each lazy-loaded image's src made its real address (#124): its LAZY_SRC, else the largest candidate
-    of its data-srcset or srcset, else of its <picture>'s <source>s, the first that `absolute` takes. An `<img>` with a
-    real src is left as it is. The markup as it came when there's none to fix or it can't be parsed: this never raises,
-    and the sanitiser still judges every address."""
+    of its data-srcset or srcset, else of its <picture>'s <source>s, the first that `absolute` takes against the page's
+    <base href> (else `url`), as readability resolves a src. An `<img>` with a real src is left as it is. The markup
+    itself, unparsed, when it names no lazy address; as it came when there's none to fix or it can't be parsed: this
+    never raises, and the sanitiser still judges every address."""
+    if not _LAZY.search(markup):
+        return markup
     try:
         doc = lxml.html.document_fromstring(markup.encode("utf-8", "replace"), parser=lxml.html.HTMLParser(encoding="utf-8"))  # as readability parses
-        first = lambda found: next((r for f in found if f and (r := absolute(f, url))), None)  # noqa: E731
-        pictures: dict = {}  # a <picture>'s address, worked out once however many images it holds
+        base = next((a for b in doc.iter("base") if b.get("href") and (a := absolute(b.get("href"), url))), url)
+        first = lambda found: next((r for f in found if f and (r := absolute(f, base))), None)  # noqa: E731
+        # each <source>'s largest candidate, read once however many <picture>s hold it: libxml2 doesn't know <source> is
+        # empty, so an img may sit inside one, and a page can nest pictures as deep as libxml2 allows
+        sources: dict | None = None
+        pictures: dict = {}  # a <picture>'s address, found once however many images it holds
         fixed = False
         for img in doc.iter("img"):
             if not _placeholder(img):
                 continue
-            real = first((*(img.get(a) for a in LAZY_SRC), _largest(img.get("data-srcset")), _largest(img.get("srcset"))))
-            # libxml2 doesn't know <source> is empty: the img may sit inside one, so its <picture> is an ancestor
+            real = first((*(img.get(a) for a in LAZY_SRC), *(_largest(img.get(a)) for a in ("data-srcset", "srcset") if img.get(a))))
             if real is None and (picture := next(img.iterancestors("picture"), None)) is not None:
+                if sources is None:
+                    sources = {s: first([_largest(s.get("data-srcset") or s.get("srcset"))]) for s in doc.iter("source")}
                 if picture not in pictures:
-                    pictures[picture] = first(_largest(s.get("data-srcset") or s.get("srcset")) for s in picture.iter("source"))
+                    pictures[picture] = next((sources[s] for s in picture.iter("source") if sources.get(s)), None)
                 real = pictures[picture]
             if real:
                 img.set("src", real)
@@ -816,7 +825,8 @@ def page(markup: str, url: str) -> Page:
     if not html_text(clean).strip() and "<img" not in clean:
         clean = ""
     title = clip(meta.get("og:title") or "".join(head.title)) or ""
-    if clean and (lead := meta.get("og:image") or meta.get("twitter:image")) and (lead := absolute(lead, url)):
+    lead = next((a for k in ("og:image", "twitter:image") if meta.get(k) and (a := absolute(meta[k], url))), None)
+    if clean and lead:
         # sanitised alone, like every image: a tracker or a reserved address goes; compared after nh3, as `clean` is
         shown = sanitize(f'<p><img src="{entities.escape(lead)}" alt="{entities.escape(title)}"></p>')
         if (keys := image_urls(shown)) and not keys.keys() & image_urls(clean).keys():

@@ -253,6 +253,8 @@ def test_the_lead_image_is_added_once_and_only_to_a_text():
         assert images(html.page(map_page(f'<meta property="og:image" content="{bad}">'), MAP).html) == [], bad
     twitter = html.page(map_page('<meta name="twitter:image" content="//cdn.example/map.jpg">'), MAP).html
     assert images(twitter) == ["https://cdn.example/map.jpg"] and 'alt="The map"' in twitter
+    both = '<meta property="og:image" content="javascript:x()"><meta name="twitter:image" content="/img/t.jpg">'
+    assert images(html.page(map_page(both), MAP).html) == ["https://news.example/img/t.jpg"]  # an invalid og:image hides nothing
     escaped = html.page(map_page('<meta property="og:image" content="/m.png?a=1&amp;b=&quot;2">'), MAP).html
     assert images(escaped) == ['https://news.example/m.png?a=1&b="2']
 
@@ -283,3 +285,28 @@ def test_a_srcset_is_read_in_one_pass():
     assert html._largest(hostile) == hostile  # one address: a comma inside one is part of it
     assert html._largest(" " * 200_000) is None and html._largest("," * 200_000) is None
     assert html._largest("/a.jpg 400w,/b.jpg 800w 300h,, /c.jpg 1.2.3x") == "/b.jpg"
+
+
+def test_a_lazy_address_is_resolved_against_the_pages_base():
+    page = map_page('<base href="https://cdn.example/assets/">', '<figure><img data-src="b.jpg"></figure>')
+    assert images(html.page(page, MAP).html) == ["https://cdn.example/assets/b.jpg"]
+
+
+def test_a_page_without_a_lazy_image_is_handed_on_unparsed(monkeypatch):
+    parsed = []
+    monkeypatch.setattr(html.lxml.html, "document_fromstring", lambda *a, **k: parsed.append(a))
+    assert html._unlazy(ARTICLE, MAP) is ARTICLE
+    lazy_free = map_page(body='<figure><img src="/img/real.png"></figure>')
+    assert html._unlazy(lazy_free, MAP) is lazy_free
+    assert parsed == []  # no page pays for a second parse it doesn't need
+
+
+def test_a_source_is_read_once_however_many_pictures_hold_it(monkeypatch):
+    """Pictures nest (libxml2 doesn't close them): each <source>'s srcset is read once, not once per picture around it."""
+    calls = []
+    largest = html._largest
+    monkeypatch.setattr(html, "_largest", lambda srcset: calls.append(srcset) or largest(srcset))
+    nested = "<p>x</p>" + '<picture><img alt="p">' * 200 + '<source srcset="/img/p.jpg 1x, /img/p@2x.jpg 2x">' + "</picture>" * 200
+    out = html._unlazy(nested, MAP)
+    assert out.count('src="https://news.example/img/p@2x.jpg"') == 200
+    assert len(calls) <= 1 + 200
