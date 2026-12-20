@@ -86,6 +86,9 @@ def test_a_files_name_is_made_safe_and_nothing_names_another_turn(owner, orchest
     assert attach_text(as_run, "..").json()["name"] == "attachment"
     assert attach_text(as_run, "a\nb.txt").json()["name"] == "ab.txt"
     assert attach_text(as_run, "c.txt", media_type="text/plain; charset=utf-8").json()["media_type"] == "text/plain"  # not plain type/subtype
+    assert attach_text(as_run, "d.csv", media_type="text/csv\n").json()["media_type"] == "text/plain"  # exactly, no trailing newline
+    assert attach_bytes(as_run, "e.bin", b"e", "text/csv\n").json()["media_type"] in ("application/octet-stream", "text/csv")  # a form's header can't hold one
+    assert attach_text(as_run, "f\u2028g\u2029h.txt").json()["name"] == "fgh.txt"  # no line or paragraph separator for files.md
     # Fields that would aim it elsewhere aren't taken: the turn is the token's run's.
     assert as_run.post(FILES, json={"name": "x.txt", "text": "x", "message_id": c["id"]}).status_code == 422
     assert {r[0] for r in conn.execute("SELECT message_id FROM attachment")} == {reply(owner, c["id"])["id"]}
@@ -99,13 +102,14 @@ def test_only_a_chat_runs_own_working_turn_takes_a_file(owner, orchestrator, age
     as_run = bearer(app, run["run_token"])
     assert code(attach_text(as_run)) == (404, "no_turn")  # starting: its bundle hasn't judged the chat yet
     issued = bearer(app, owner.post(f"{AGENTS}/{assistant['id']}/tokens").json()["token"])
-    assert code(attach_text(issued)) == (404, "no_turn")  # the agent's own token is in no run
-    assert attach_text(orchestrator).status_code in (401, 403)  # the orchestrator's never reaches it
-    assert owner.post(FILES, json={"name": "x", "text": "x"}).status_code in (401, 403)  # nor your session
+    r = attach_text(issued)
+    assert code(r) == (404, "no_turn") and r.json()["error"]["message"] == chat.NO_TURN and chat.NO_TURN.count("say so in your reply") == 1
+    assert code(attach_text(orchestrator)) == (403, "orchestrator_only")  # the orchestrator's never reaches it
+    assert owner.post(FILES, json={"name": "x", "text": "x"}).status_code == 401  # nor your session: /api/v1 takes tokens
     as_run.get(f"{API}/runs/{run['run_id']}/bundle")
     assert attach_text(as_run).status_code == 201
     clock.now += timedelta(minutes=31)  # expired
-    assert attach_text(as_run).status_code in (401, 404)
+    assert code(attach_text(as_run)) == (401, "unauthenticated")  # its token went with the run's time
     # A run that isn't a chat run.
     worker = agent("worker", scopes=["write"])
     from test_runs import start
@@ -308,3 +312,23 @@ def test_shown_says_a_reply_with_files_as_before(owner, orchestrator, agent, app
     attach_text(as_run)
     finish(orchestrator, run["run_id"], reply="Attached.")
     assert shown(owner, c["id"])[-1] == ("assistant", "done", "Attached.")
+
+
+def test_a_lone_surrogate_is_refused_not_a_server_error(owner, orchestrator, agent, app, conn):
+    assistant = agent("assistant", scopes=["write"])
+    c, run, as_run = working(owner, orchestrator, app, assistant)
+    for body in ('{"name": "x.txt", "text": "x\\ud800y"}', '{"name": "x\\ud800.txt", "text": "xy"}'):
+        r = as_run.post(FILES, content=body, headers={"Content-Type": "application/json"})
+        assert code(r) == (422, "invalid") and r.json()["error"]["message"].endswith("say so in your reply"), r.text
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "attach_file", "arguments": {"name": "x.txt", "text": "x\ud800y"}}}
+    r = as_run.post("/mcp", content=json.dumps(call), headers={"Content-Type": "application/json"})  # escaped: \\ud800 on the wire
+    assert r.status_code == 200 and r.json()["result"]["isError"] is True and "invalid" in r.json()["result"]["content"][0]["text"]
+    assert nothing_kept(conn)
+
+
+def test_a_stopped_turns_token_is_refused_at_the_gate(owner, orchestrator, agent, app, conn):
+    assistant = agent("assistant", scopes=["write"])
+    c, run, as_run = working(owner, orchestrator, app, assistant)
+    assert owner.post(f"{CHAT}/messages/{reply(owner, c['id'])['id']}/stop").status_code == 200
+    assert code(attach_text(as_run)) == (401, "unauthenticated")
+    assert nothing_kept(conn)

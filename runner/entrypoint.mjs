@@ -317,7 +317,7 @@ async function writeChat(chat, dir, room = TASKS_MAX) {
   const note = missing.length ? `\n## Not handed over\n\nThese files aren't in the chat folder:\n\n${missing.join("\n")}\n` : "";
   await mkdir(folder, { recursive: true, mode: 0o700 });
   await writeFile(join(folder, "files.md"), chat.files_md + note, { mode: 0o600 });
-  const lines = ["", "", `The files your owner attached in this chat are written into this run's folder, ${folder}, each message's in a`
+  const lines = ["", "", `The files attached in this chat are written into this run's folder, ${folder}, each message's in a`
     + ` folder named by its id. ${join(folder, "files.md")} lists them, newest message first. Read them with the Read tool, files.md first.`];
   if (leftOut.length) {
     lines.push(`Left out, to stay within the runner's ${Math.max(Math.floor(room / MB), 0)} MB for files, the oldest first: file`

@@ -1116,9 +1116,13 @@ async def call(request: Request, tool: Tool, arguments: dict) -> tuple[int, str]
     transport = httpx.ASGITransport(app=request.app, root_path=request.scope.get("root_path", ""),
                                    client=(peer.host, peer.port) if peer else ("127.0.0.1", 0))
     async with httpx.AsyncClient(transport=transport, base_url=str(request.base_url)) as client:
-        answer = await client.request(tool.method, f"{tokens.PREFIX}{path}", headers={h: request.headers[h] for h in FORWARDED if h in request.headers},
+        # The body as ASCII JSON, escapes and all: httpx's own `json=` writes UTF-8, which a lone surrogate (\ud800, valid
+        # JSON in the call) can't be, and would be a 500; escaped, the route refuses it as it would over REST.
+        answer = await client.request(tool.method, f"{tokens.PREFIX}{path}",
+                                      headers={h: request.headers[h] for h in FORWARDED if h in request.headers}
+                                      | ({} if get else {"content-type": "application/json"}),
                                       params={k: _query(v) for k, v in args.items() if v is not None} if get else None,
-                                      json=None if get else args)
+                                      content=None if get else json.dumps(args))
     return answer.status_code, answer.text or json.dumps({"ok": True})
 
 

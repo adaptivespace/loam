@@ -489,8 +489,8 @@ def handed(conn: sqlite3.Connection, run_id: int, attachment_id: str) -> dict:
     return found
 
 
-NO_TURN = ("Only a chat run attaches files, to the reply it's writing: elsewhere, attach your work to a goal"
-           " (POST /goals/{goal_id}/attachments)")
+NO_TURN = ("Only a chat run attaches files, to the reply it's writing while its turn is working: nothing was attached;"
+           " say so in your reply, or outside a chat attach your work to a goal (POST /goals/{goal_id}/attachments)")
 NOT_HERE = ("Files can't go with a reply in this chat (a change in place, a Desk interview or a chat about a passage show"
             " none): nothing was attached; say so in your reply")
 SAY_SO = "nothing was attached; say so in your reply"
@@ -534,8 +534,8 @@ def attach(conn: sqlite3.Connection, run_id: int | None, source: BinaryIO, name:
     """A file of the run's reply (#127), checked as yours are on the way in: staged outside the write (copied, hashed,
     25 MB at most, its name sanitised), refused when it or its name holds a secret loam handed out, then judged again
     inside the write, since a Stop, a Pause, expiry or a delete may have come while it uploaded: the turn still its
-    run's and working, at most FILES_MAX a reply, the conversation within FILES_TOTAL. Any refusal keeps nothing."""
-    reply_turn(conn, run_id)  # before the copy
+    run's and working, at most FILES_MAX a reply, the conversation within FILES_TOTAL. Any refusal keeps nothing. The
+    caller has resolved the turn (`reply_turn`) before reading the body; it's judged again in the write, which counts."""
     try:
         with attachments.staging(conn, [(source, name, media_type)]) as (staged,):
             if secrets.held_in(staged.part) or secrets.scrub(staged.name) != staged.name:
@@ -1623,23 +1623,31 @@ async def post_reply_file(request: Request, conn: Conn) -> dict:
     stream = attachments.capped(request, why=too_large)
     if not request.headers.get("content-type", "").startswith("multipart/form-data"):
         try:
-            body = _valid(ReplyFileIn, json.loads(b"".join([chunk async for chunk in stream])))
+            data = json.loads(b"".join([chunk async for chunk in stream]))
         except ValueError:
-            raise Invalid("send JSON {name, text}, or multipart/form-data with the file in a field named file") from None
-        data = body.text.encode()
+            raise Invalid(f"send JSON {{name, text}}, or multipart/form-data with the file in a field named file: {SAY_SO}") from None
+        try:  # as `_valid` answers, saying so too: whatever's wrong, the agent tells its owner
+            body = ReplyFileIn.model_validate(data)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            raise Invalid(f"{'.'.join(str(p) for p in first['loc']) or 'body'}: {first['msg']}: {SAY_SO}") from None
+        try:  # a lone surrogate (\ud800) is valid JSON but no UTF-8: refused, never a 500
+            data, _ = body.text.encode(), body.name.encode()
+        except UnicodeEncodeError:
+            raise Invalid(f"text and name must be Unicode text without lone surrogates: {SAY_SO}") from None
         if len(data) > attachments.MAX_FILE:
             raise ApiError(413, "too_large", too_large)
-        media = body.media_type if body.media_type and attachments.MEDIA.match(body.media_type) else "text/plain"
+        media = body.media_type if body.media_type and attachments.MEDIA.fullmatch(body.media_type) else "text/plain"
         row = await run_in_threadpool(attach, conn, run_id, io.BytesIO(data), body.name, media)
     else:
         try:
             form = await MultiPartParser(request.headers, stream, max_files=1, max_fields=1).parse()
         except MultiPartException as exc:
-            raise Invalid(f"file: {exc.message}") from None
+            raise Invalid(f"file: {exc.message}: {SAY_SO}") from None
         try:
             upload = form.get("file")
             if not isinstance(upload, UploadFile):
-                raise Invalid("file: send the file in a field named file")
+                raise Invalid(f"file: send the file in a field named file: {SAY_SO}")
             row = await run_in_threadpool(attach, conn, run_id, upload.file, upload.filename, upload.content_type)
         finally:
             await form.close()
