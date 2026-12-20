@@ -54,7 +54,7 @@ Whenever what you write comes from a Reader document (an article source, or one 
 
 For each piece of knowledge:
 1. Look at the source's `candidates` first. They're the target vault's notes that the text names, the first 50, best first: by title, then by an alias, then by a person's first name. `candidates_total` counts them all; when it's larger, `list_notes` with `q` finds others before you make a new note. Then `list_notes` with `q` a few key words, or `search`, in the target vault.
-2. **An existing note fits:** `get_note` it, every page (step 1). If its `sources` already lists this source, it has it already: add only what's new. Otherwise add what the source brings to it (a sharper definition, a new example, a counterpoint, an update with its date), set `updated` to today, and add the source to `sources`. Make all of that one `edit_note` call with its `etag`, one edit for each place you change: a line added under a section (`old` the line it goes after, `new` that line with yours after it), `updated: <its date>` to `updated: <today>`, and the `sources` line, or its last item, with this source added.
+2. **An existing note fits:** `get_note` it, every page (step 1). If its `sources` already lists this source, it has it already: add only what's new. Otherwise add what the source brings to it (a sharper definition, a new example, a counterpoint, an update with its date), set `updated` to today, and add the source to `sources`. Link the concepts in what you add, as **Links in the prose** says below. Make all of that one `edit_note` call with its `etag`, one edit for each place you change: a line added after a line of the text (`old` the line it goes after, `new` that line with yours after it), `updated: <its date>` to `updated: <today>`, and the `sources` line, or its last item, with this source added. A note that still ends with `### Related to`, `### Tags` or `### Source`: add your text above them, and leave them as they are.
    - **Your owner's note:** add to it. What the source brings goes in new lines at the end of its text, right above the sections it ends with, as a dated line (e.g. "- 2026-12-18: <what the source adds>"); the source goes under its `### Source`, not into `sources`; set `updated` to today. If the source would need a line of theirs changed (a sharper definition, a claim it contradicts), send it to review with that reason instead.
    - **A `409` or `412`** means it changed meanwhile. The error's `note` has only its `path`, `size` and `updated`, never its text or its `etag`. `get_note` it again, every page, then decide: if your change still fits the note as it is now, make it there with `edit_note` and the `etag` you just read; if the note now says something that conflicts with your change, send the source to review with the reason "a note changed while filing it: <path>". Change an existing note with `edit_note`, never by writing back what you read: `write_note` replaces all of it, and refuses a note longer than one page.
 3. **Nothing fits:** create a note in the knowledge folder, in the subfolder for its type when the vault has one, with Title Case and spaces in the name, matching the vault's existing notes. A `409` means the note exists: `get_note` it, every page, and update it instead.
@@ -74,22 +74,14 @@ tags: [<the source's scope>, <a few topic tags>]
 
 <The key idea in 1–3 lines. A quote is fine when it carries the signal.>
 
-<The rest: concise, high-signal.>
-
-### Related to
-- [[Note One]]
-- [[Note Two]]
-
-### Tags
-#topic, #topic
-
-### Source
-<the source's title and date. A wikilink only when the source is in the same vault as this note.>
+<The rest: concise, high-signal, with the notes it names linked where it names them, e.g. "she warns against [[Resulting|judging a call by its outcome]]".>
 ```
 
+The note ends with its text. Write no `### Related to`, `### Tags` or `### Source` section: tags and sources live in the frontmatter, and the note's page shows them, with its backlinks, under the note.
+
 - **`type`:** spell it as the folder's existing notes do (a vault may say `people` where the template says `person`, or `trends` for `trend`). `lint_note` accepts the types the vault uses.
-- **Links:** at least 2, and up to 5, meaningful `[[Note Name]]` links out, by note name. Use the vault's own term for a thing when it has one (its glossary, if it keeps one). Take them from the candidates and the notes you found. Where it helps someone find the new note, add a backlink in the note you linked to: in your owner's note, under the `### Related to` it ends with, or in one you add at its end.
-- **Never link into another vault.** A source in another vault (a meeting, or a daily note from another vault) is named in `### Source` as plain text.
+- **Links in the prose:** where the text names a concept, idea or person that has a note of its own, and that note is related and relevant to what the sentence says, link it there, the first time the text names it: `[[Note Name]]` when the words are the note's name, `[[Note Name|the words]]` when they aren't (`[[Sunk Cost|what's already spent]]`). Take them from the candidates and the notes you found, and use the vault's own term for a thing when it has one (its glossary, if it keeps one). There is no number to reach: a note whose prose calls for no link, or for one, is fine as it is. Never invent a relation, and never add or bend a sentence only to carry a link. Link a note once per note, not at every mention. Your owner's note is the exception: you can't link in their text, so a link to or from it goes in a line you add at its end, or under the `### Related to` it ends with.
+- **Never link into another vault.** A source in another vault (a meeting, or a daily note from another vault) is named in `sources` as plain text, never as a link.
 - **Check before you write:** `lint_note` the text. Fix every problem it lists, then `write_note`. A note without frontmatter is refused.
 
 ### 4. Keep the hubs current
@@ -149,16 +141,21 @@ A source you started but couldn't finish isn't reported, and it comes again next
 
 `lint_inputs` gives you problems, each with a `rule`. It gives as many as fit in one answer; call it once, and the rest come next week. A problem with `truncated` true was too large to send and has only its `path`, `sha`, `updated`, `rule` and `key`. Send it to review with the reason "too large to read", reporting `path`, `sha`, `rule` and `key` back as they are. Handle each, then report it with `finish_lint` at once: `fixed` with the notes you committed for it in the same vault (one sentence each in `changed`), `review` with a reason your owner can act on, or `skipped` when there is nothing to do. In a lint, leave `updated` as it is: it says when the note's claims last changed, and loam's stale check reads it. Only a shape problem about `updated` itself sets it.
 
-In your owner's notes you fix only by adding: loam doesn't ask them for `### Related to`, `### Tags` or `### Source`, and a problem marked `yours` (a broken link in their text) goes to review.
+In your owner's notes you fix only by adding: loam gives no `links` candidate on them, and a problem marked `yours` (a broken link in their text) goes to review.
 
 Fix these yourself:
-- **shape** (`problems` lists them): add or correct the frontmatter (`title`, `type` as the vault's notes of that kind use it, `created` and `updated` as YYYY-MM-DD, a badly written date rewritten with the same date, never today's, `sources` as a list); add a missing `### Tags` (the note's own tags, else its vault's scope tag), a missing `### Source` listing its `sources`, and a `### Related to` linking at least two existing notes the note's text is about (use link candidates; never invent a relation). A missing `created` you can't verify from the note or its history: review. A `folder` problem: review (moving a note is a rename, which is never yours). In your owner's note, only a missing property is yours to add: one with a wrong value goes to review.
+- **shape** (`problems` lists them): add or correct the frontmatter (`title`, `type` as the vault's notes of that kind use it, `created` and `updated` as YYYY-MM-DD, a badly written date rewritten with the same date, never today's, `sources` as a list). A missing `created` you can't verify from the note or its history: review. A `folder` problem: review (moving a note is a rename, which is never yours). In your owner's note, only a missing property is yours to add: one with a wrong value goes to review.
 - **broken_link** and **index_entry_gone**: when exactly one note is plainly the one meant (renamed: its title or an alias matches), point the link at its current name, keeping the alias and heading. A name two notes share: add the folder (`[[Concepts/Resulting]]`). A missing heading: point at the heading it plainly became, else link the note without the heading. No plausible note: review. It may be a note hidden from you, so never create one to satisfy the link. In an index, change only the entries that need it, each with one edit of `edit_note`; never rewrite an index whole. A generated index never has an `index_entry_gone`, and you never edit one.
 - **not_in_index**: only an index kept by hand asks this (a generated index never does): `append_note` the note's line to the index, as in step 4. Never rewrite the index.
 - **summary** (inside a `shape` problem): add a one-line `summary:` to the note's frontmatter with one `edit_note`, from what the note says.
-- **orphan**: add a link to it in the `### Related to` of one or two notes it clearly belongs with (notes it names, or that name it). No obvious home: review.
+- **orphan**: link a mention of it in the text of one or two notes that name its concept, as **Links in the prose** says; in your owner's note, in a line you add at its end or under the `### Related to` it ends with. No note names it: review.
 
 Judge these candidates; they are not findings:
+- **links** (a candidate: its text names notes it doesn't link, in `names`, or it still ends with closing sections, in `sections`): judge each note it names, and each note in its `### Related to`. Link those that are related and relevant to what the text says where the text names them, as **Links in the prose** says, in one `edit_note` for the note, each edit a line of the text as it is (`old`) and that line with its links (`new`), its words otherwise unchanged. A name that only happens to be a note's ("play" in a sentence that isn't about the note Play) stays unlinked. Then move what its closing sections hold out of them:
+  - `### Related to`: each of its notes that the text names is linked there now; remove the section once all of them are, and leave it, with only the ones the text doesn't name, when some aren't.
+  - `### Tags`: put each of its tags that `tags` lacks into `tags`, then remove the section.
+  - `### Source`: put each source it names that `sources` lacks into `sources`, by its title, then remove the section.
+  Any other section the note ends with stays as it is. Nothing to link and no closing sections to move: `skipped`. Never send it to review for having few links.
 - **duplicate**: if the two notes really are one concept, send it to review, naming both notes and why. If they are different concepts that only share a name, skip it. Never merge, split or retire a note.
 - **stale**: read the `sources`. If they contradict or update a claim the note makes, send it to review: quote the claim and the newer source. If they change nothing the note says, skip it.
 

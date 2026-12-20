@@ -15,7 +15,7 @@ from fake_vault import VaultRemote
 from test_integrations import sync
 from test_mcp import Agent, bearer, run_as
 from test_notes import connect
-from loam import db, ingest, lint, notes, vault_lint
+from loam import db, ingest, lint, mcp, notes, vault_lint
 from loam.http import answer_size
 from loam.integrations import vault
 
@@ -33,9 +33,9 @@ INDEXES = [INDEX]  # the vault's named index notes (index_paths)
 
 
 def note(title: str, kind: str, related: list[str], updated: str = RECENT, extra: str = "", aliases: str = "") -> str:
-    """A note as the wiki's rules want it: frontmatter, a body, then Related to and Tags."""
-    return (f"---\ntitle: {title}\ntype: {kind}\n{aliases}created: 2026-01-05\nupdated: {updated}\n---\n# {title}\n{extra or 'A made-up note.'}\n"
-            "\n### Related to\n" + "".join(f"- [[{r}]]\n" for r in related) + "\n### Tags\n#example\n")
+    """A note as the wiki's rules want it: frontmatter, then its text, the notes it relates to linked in it."""
+    return (f"---\ntitle: {title}\ntype: {kind}\n{aliases}created: 2026-01-05\nupdated: {updated}\ntags: [example]\n---\n# {title}\n"
+            f"{extra or 'A made-up note.'}\n\nIt goes with " + " and ".join(f"[[{r}]]" for r in related) + ".\n")
 
 
 # A clean wiki: every note in shape and in the index, each linked from another, a heading link by the page's rule and by
@@ -87,7 +87,7 @@ SUNK = "Wiki/Concepts/Sunk cost.md"
 
 
 @pytest.mark.parametrize("texts, problems", [
-    (edit(BASE, "### Tags", "### Labels"), [("shape", BASE, "")]),
+    (edit(BASE, "created: 2026-01-05", "created: someday"), [("shape", BASE, "")]),
     (edit(RESULTING, "Judging", "See [[Nowhere]]. Judging"), [("broken_link", RESULTING, "Nowhere")]),
     (edit(RESULTING, "Judging", "See [[Decision journal#Missing part]]. Judging"), [("broken_link", RESULTING, "Decision journal#Missing part")]),
     (edit(INDEX, "- [[Base rates]]", "- [[Base rates]]\n- [[Gone note]]"), [("index_entry_gone", INDEX, "Gone note")]),
@@ -116,9 +116,9 @@ def test_a_link_or_an_index_entry_to_a_withheld_private_note_is_neither_broken_n
     texts[INDEX] += "- [[Sunk cost]]\n"
     problems = vault_lint.check(index_of(texts), texts.get, ["Wiki/"], TODAY, [], APPEND_ONLY, INDEXES,
                                 withheld={zebra: ["Sunk cost", "Resulting"]})
-    assert problems == [] and "Zebra" not in str(problems)  # Sunk cost: two related notes, one withheld; linked from it
+    assert problems == [] and "Zebra" not in str(problems)  # Sunk cost: links a withheld note; linked from it
     without = vault_lint.check(index_of(texts), texts.get, ["Wiki/"], TODAY, [], APPEND_ONLY, INDEXES)  # as it was judged
-    assert {p["rule"] for p in without} == {"broken_link", "index_entry_gone", "orphan", "shape"}
+    assert {p["rule"] for p in without} == {"broken_link", "index_entry_gone", "orphan"}
 
 
 def test_without_index_paths_there_are_no_index_rules():
@@ -165,6 +165,52 @@ def test_a_note_long_unchanged_that_a_recent_source_names_is_a_stale_candidate()
     assert found(texts, [daily | {"text": "Nothing about it."}]) == []
 
 
+def links(texts: dict[str, str], **more) -> list[dict]:
+    return [p for p in vault_lint.check(index_of(texts), texts.get, ["Wiki/"], TODAY, (), APPEND_ONLY, INDEXES, **more) if p["rule"] == "links"]
+
+
+def test_a_note_whose_text_names_a_note_it_doesnt_link_is_a_links_candidate():
+    """By title or alias, stemmed, in any case; never itself, a note it links already, a hub, nor a name in code or in a
+    link's own words. One problem a note, its key empty: which notes it names is in `names`, never in what settles it."""
+    said = lambda words: CLEAN | {BASE: CLEAN[BASE].replace("A made-up note.", words)}  # noqa: E731
+    [found] = links(said("Ignoring base rates breeds resulting, as opportunity costs show; see the index."))
+    assert (found["path"], found["key"], found["named"], found["sections"]) == (BASE, "", 1, [])
+    assert found["names"] == [{"path": COST, "title": "Opportunity cost", "matched": "Opportunity cost"}]
+    assert found["message"] == "Its text names 1 note it doesn't link: Opportunity cost"
+    assert links(said("See the index, `Opportunity cost` and [[Resulting|the opportunity cost]].")) == []
+    assert links(said("As [[Opportunity cost|opportunity costs]] show.")) == []
+    aliased = said("Forgone values matter.") | {COST: CLEAN[COST].replace("type: concept\n", "type: concept\naliases: [Forgone value]\n")}
+    assert [n["matched"] for n in links(aliased)[0]["names"]] == ["Forgone value"]
+
+
+def test_a_person_is_named_by_full_name_only_and_a_withheld_or_hidden_note_never():
+    ana = "Wiki/People/Ana Novak.md"
+    texts = CLEAN | {ana: note("Ana Novak", "person", ["Resulting"]), RESULTING: CLEAN[RESULTING] + "Ana said so.\n"}
+    assert links(texts) == []
+    assert [n["path"] for n in links(texts | {RESULTING: texts[RESULTING] + "Ana Novak agrees.\n"})[0]["names"]] == [ana]
+    hidden = {p: t for p, t in texts.items() if p != ana}  # left out of the index the caller sees: #private, or hidden
+    assert links(hidden | {RESULTING: texts[RESULTING] + "Ana Novak agrees.\n"}, withheld={ana: []}) == []
+
+
+def test_a_note_that_still_ends_with_its_closing_sections_is_a_links_candidate():
+    old = CLEAN[BASE] + "\n### Related to\n- [[Resulting]]\n- Opportunity cost\n\n### Tags\n#example\n\n### Source\n- A made-up book\n"
+    [found] = links(CLEAN | {BASE: old})
+    assert (found["named"], found["names"], found["sections"]) == (0, [], ["Related to", "Tags", "Source"])  # what's under them isn't the text
+    assert found["message"] == "It still ends with ### Related to, ### Tags, ### Source"
+    both = links(CLEAN | {BASE: old.replace("A made-up note.", "See the opportunity cost.")})[0]["message"]
+    assert both == "Its text names 1 note it doesn't link: Opportunity cost; it still ends with ### Related to, ### Tags, ### Source"
+    # another section after them: no ending, so they're text like the rest, and the line naming Opportunity cost too
+    assert [(p["named"], p["sections"]) for p in links(CLEAN | {BASE: old + "\n### Further reading\nMore.\n"})] == [(1, [])]
+    assert links(CLEAN | {BASE: CLEAN[BASE].replace("# Base rates\n", "# Base rates\n### Tags\nA paragraph on tags.\n\n## More\n")}) == []
+
+
+def test_your_note_in_a_base_kept_in_loam_is_never_a_links_candidate():
+    """Linking in your text or removing your sections would change your lines, which an agent only adds to."""
+    texts = CLEAN | {BASE: CLEAN[BASE].replace("A made-up note.", "See the opportunity cost.") + "\n### Related to\n- [[Resulting]]\n"}
+    assert [p["path"] for p in links(texts)] == [BASE]
+    assert links(texts, yours=frozenset({BASE})) == []
+
+
 def test_a_link_to_a_name_two_notes_have_reaches_neither_and_says_which():
     texts = CLEAN | {"Wiki/Models/Resulting.md": note("Outcome bias", "mental-model", ["Base rates", "Decision journal"])}
     links = [p for p in vault_lint.check(index_of(texts), texts.get, ["Wiki/"], TODAY, append_only=APPEND_ONLY, index_paths=INDEXES) if p["rule"] == "broken_link"]
@@ -180,7 +226,7 @@ def test_heading_anchors_are_the_pages():
 
 
 def test_a_note_too_large_to_read_isnt_judged():
-    texts = edit(BASE, "### Tags", "### Labels")
+    texts = edit(BASE, "created: 2026-01-05", "created: someday")
     assert found(texts) == [("shape", BASE, "")]
     assert [(p["rule"], p["path"]) for p in vault_lint.check(index_of(texts), lambda p: None if p == BASE else texts[p], ["Wiki/"], TODAY, append_only=APPEND_ONLY, index_paths=INDEXES)] == []
 
@@ -189,7 +235,7 @@ def test_a_note_too_large_to_read_isnt_judged():
 
 SECRET = "Wiki/Drafts/Resulting.md"  # hidden: its name would make every [[Resulting]] reach neither, were it seen
 REMOTE = CLEAN | {
-    SUNK: note("Sunk cost", "concept", ["Resulting", "Nowhere"]),  # in no index, linked only from the hidden draft
+    SUNK: note("Sunk cost", "concept", ["Resulting", "Nowhere"]).replace("created: 2026-01-05", "created: someday"),  # in no index, linked only from the hidden draft
     SECRET: "---\ntitle: Resulting\ntype: concept\n---\nA private draft: [[Sunk cost]], [[Secret link]].\n",
 }
 
@@ -272,7 +318,7 @@ def test_lint_inputs_serves_the_problems_oldest_first_capped_and_nothing_hidden(
     assert got["job"] == {"id": made["id"], "vault_id": wiki, "cap": 2} and got["pending"] == 4
     assert [(p["rule"], p["path"], p["key"]) for p in got["problems"]] == [("shape", SUNK, ""), ("broken_link", SUNK, "Nowhere")]
     shape, broken = got["problems"]
-    assert (shape["title"], shape["type"], len(shape["sha"]), [p["rule"] for p in shape["problems"]]) == ("Sunk cost", "concept", 40, ["related"])
+    assert (shape["title"], shape["type"], len(shape["sha"]), [p["rule"] for p in shape["problems"]]) == ("Sunk cost", "concept", 40, ["dates"])
     assert (broken["target"], broken["heading"], broken["sha"]) == ("Nowhere", None, shape["sha"])
     assert inputs(curator, wiki) == got  # the same commits, the same answer
     owner.put(f"{JOBS}/{made['id']}", json={"vault_id": wiki, "agent_id": curator.id, "cap": 50})
@@ -551,6 +597,20 @@ def test_a_reported_problem_isnt_served_again_until_its_note_changes(app, owner,
     assert again["sha"] != orphan["sha"]
 
 
+def test_a_links_candidate_judged_fine_comes_again_only_once_its_note_changes(app, owner, orchestrator, remote, wiki, curator):
+    made = job(owner, wiki, curator, cap=50)
+    remote.write(BASE, REMOTE[BASE].replace("A made-up note.", "Weigh the opportunity cost."))
+    sync(app, wiki)
+    run = run_as(app, owner, orchestrator, curator)
+    asked = problem(inputs(run, wiki), "links")
+    assert (asked["path"], asked["key"], [n["title"] for n in asked["names"]]) == (BASE, "", ["Opportunity cost"])
+    assert run.post(f"{API}/lint/{made['id']}", json={"problems": [handled(asked, "skipped")]}).status_code == 200
+    assert "links" not in [p["rule"] for p in inputs(run, wiki)["problems"]]
+    remote.write(BASE, REMOTE[BASE].replace("A made-up note.", "Weigh the opportunity cost, always."))
+    sync(app, wiki)
+    assert problem(inputs(run, wiki), "links")["sha"] != asked["sha"]
+
+
 def test_a_review_waits_in_needs_you_beside_the_ingests_until_filed_or_dismissed(app, owner, orchestrator, wiki, curator, conn):
     made = job(owner, wiki, curator)
     run = run_as(app, owner, orchestrator, curator)
@@ -578,13 +638,17 @@ def test_a_review_waits_in_needs_you_beside_the_ingests_until_filed_or_dismissed
     assert curator.get(f"{API}/ingest/review").status_code in (403, 404)  # yours alone: /ui/api only
 
 
-def test_the_finish_lint_tool_is_the_route(app, owner, orchestrator, wiki, curator):
-    made = job(owner, wiki, curator)
+def test_the_finish_lint_tool_is_the_route(app, owner, orchestrator, remote, wiki, curator):
+    made = job(owner, wiki, curator, cap=50)
+    remote.write(BASE, REMOTE[BASE].replace("A made-up note.", "Weigh the opportunity cost."))
+    sync(app, wiki)
     run = run_as(app, owner, orchestrator, curator)
     assert {"lint_inputs", "finish_lint"} <= run.names()
-    orphan = problem(run.tool("lint_inputs", vault_id=wiki)[1], "orphan")
-    failed, done = run.tool("finish_lint", job_id=made["id"], problems=[handled(orphan, "skipped")])
-    assert not failed and [r["outcome"] for r in done["ledger"]] == ["skipped"]
+    got = run.tool("lint_inputs", vault_id=wiki)[1]
+    assert mcp.LINTED["properties"]["rule"]["enum"] == list(vault_lint.RULES)  # every rule the route takes, the tool offers
+    report = [handled(problem(got, rule), "skipped") for rule in ("orphan", "links")]
+    failed, done = run.tool("finish_lint", job_id=made["id"], problems=report)
+    assert not failed and [(r["rule"], r["outcome"]) for r in done["ledger"]] == [("orphan", "skipped"), ("links", "skipped")]
 
 
 def test_a_fix_names_notes_in_the_jobs_own_vault(app, owner, monkeypatch, orchestrator, remote, wiki, curator):

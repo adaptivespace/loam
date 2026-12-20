@@ -1,13 +1,16 @@
 """Note lint: a knowledge note's shape as plain code, for the curator and any agent that writes notes. It
 returns problems and never rewrites a note.
 
-The rules are a Karpathy-style wiki's (a frontmatter header, a folder per type, typed links at the end):
+The rules are a Karpathy-style wiki's (a frontmatter header, a folder per type):
 - frontmatter, which parses, with a `title`, a `type`, `created` and `updated` dates, and `sources`, when it's there, a list;
   and a one-line `summary:` where the vault asks for one (`summary_paths`: what its generated index shows);
 - the type is one the vault's linted notes use (as loam holds them: a new note's type doesn't vouch for itself), and the
-  note is in the folder most notes of its type are in;
-- a `### Related to` section linking at least two notes that exist, a `### Tags` section, and a `### Source` (or
-  `### Sources`) section when `sources` lists any.
+  note is in the folder most notes of its type are in.
+
+No rule asks for a note's links or the `### Related to`, `### Tags` and `### Source` sections notes used to end with (#123):
+a note's tags and sources are its frontmatter's, which the note's page shows under it with its backlinks, and its links
+belong in its prose, where it names a related note. How many a note needs is the curator's judgment, never a number here;
+the vault lint's `links` candidate (loam.vault_lint) is where a note's unlinked names and old sections come up.
 
 Nothing of one vault is in this code: the types and their folders are read from the vault's own notes, as the editor
 picks a new note's folder (web/src/lib/noteedit.ts `kinds`), and which notes are linted is the vault's configuration,
@@ -134,22 +137,19 @@ def header(text: str, parsed: bool | None = None) -> str | None:
     return None if (vault.frontmatter(text)[2] if parsed is None else parsed) else "Its frontmatter doesn't read as YAML"
 
 
-def problems(path: str, text: str, notes: dict[str, dict], prefixes=(), memo: dict | None = None, summary_paths=(),
-             closing: bool = True) -> list[dict]:
+def problems(path: str, text: str, notes: dict[str, dict], prefixes=(), memo: dict | None = None, summary_paths=()) -> list[dict]:
     """What's wrong with the note at `path` whose whole text is `text`, as [{"rule", "message"}]: `notes` is the vault's
     index as the caller may see it (path → entry with its `type`), which the type, folder and link rules are checked
     against; `prefixes`, the vault's lint paths (empty: every note in a folder is a peer). `memo`: a dict the caller keeps
     while it checks many notes against the same `notes` (the vault lint), so what's read from all of them is read
-    once, not once a note. `summary_paths`: where the vault asks for a `summary:` (none, nowhere). `closing` False: not
-    asked for its closing sections (Related to, Tags, Source), as your note in a base kept in loam isn't
-    (loam.notes.yours): it's yours to shape, and an agent only adds to it."""
+    once, not once a note. `summary_paths`: where the vault asks for a `summary:` (none, nowhere)."""
     out: list[dict] = []
     memo = {} if memo is None else memo
 
     def flag(rule: str, message: str) -> None:
         out.append({"rule": rule, "message": message})
 
-    fm, body, parsed = vault.frontmatter(text)
+    fm, _, parsed = vault.frontmatter(text)
     if (problem := header(text, parsed)) is not None:
         flag("frontmatter", problem)
     title = fm.get("title")
@@ -177,20 +177,4 @@ def problems(path: str, text: str, notes: dict[str, dict], prefixes=(), memo: di
         flag("sources", "frontmatter: sources must be a list")
     if (problem := summary_problem(path, fm, summary_paths)) is not None:
         flag("summary", problem)
-
-    if not closing:
-        return out
-    sections = _sections(body)
-    related = sections.get("related to")
-    if related is None:
-        flag("related", "No ### Related to section")
-    else:
-        resolver = memo["resolver"] = memo.get("resolver") or vault.Resolver(notes)
-        linked = {resolver.resolve(t) for t in vault.outgoing(related)[0]} - {None, path}
-        if len(linked) < 2:
-            flag("related", f"### Related to links {len(linked)} existing note{'' if len(linked) == 1 else 's'}; it needs at least 2")
-    if "tags" not in sections:
-        flag("tags", "No ### Tags section")
-    if isinstance(sources, list) and sources and not {"source", "sources"} & sections.keys():
-        flag("source", "sources is set, but there's no ### Source section")
     return out

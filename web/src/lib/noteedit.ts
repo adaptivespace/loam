@@ -21,7 +21,7 @@ export function frontOf(file: string): [string, string] {
 }
 
 // --- the sections a note ends with (#118) ------------------------------------------------------------------------------
-// A note ends with `### Related to`, `### Tags` and `### Source(s)` (loam/lint.py asks for them, agents add to them:
+// A note may end with `### Related to`, `### Tags` and `### Source(s)` (older notes have them, agents add to yours:
 // loam/notes.py `CLOSING`, ADR 0019). The page shows them in the note's colophon, so the editor never holds them, as it
 // never holds the frontmatter: a save carries them back byte for byte.
 
