@@ -354,12 +354,9 @@ def index(conn: sqlite3.Connection, acc: Access, repo: vault.Repo | None = None)
 
 def linted(conn: sqlite3.Connection, acc: Access, path: str, text: str) -> list[dict]:
     """loam.lint.problems of a note's text at `path`, against the vault as the caller is handed it: the `withheld`
-    #private notes left out, so no message names one or its type, and its links resolved among them all, as Obsidian
-    resolves them, so a link to one counts as one to a note."""
-    notes = index(conn, acc)
-    kept = {p: e for p, e in notes.items() if p not in acc.withheld}
-    return lint.problems(path, text, kept, acc.config.lint_paths, {"resolver": vault.Resolver(notes.keys() | acc.withheld)},
-                         acc.config.summary_paths, closing=not yours(acc, notes.get(path)))
+    #private notes left out, so no message names one or its type."""
+    kept = {p: e for p, e in index(conn, acc).items() if p not in acc.withheld}
+    return lint.problems(path, text, kept, acc.config.lint_paths, summary_paths=acc.config.summary_paths)
 
 
 def _public(entry: dict) -> dict:

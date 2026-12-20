@@ -50,7 +50,7 @@
     <button class="btn" disabled={!vaults.length || !agents.length || drafts === null}
       onclick={() => drafts!.push({ id: null, vault_id: (vaults.find((v) => !drafts!.some((d) => d.vault_id === v.id)) ?? vaults[0]).id, agent_id: agents[0].id, cap: 20 })}>New lint job</button>
   </div>
-  <p class="lead">Which vault the curator looks over as a whole: broken links, notes nothing links to or the index misses, notes out of shape, and candidates for duplicates and stale notes. A task names the vault; only you change a job.</p>
+  <p class="lead">Which vault the curator looks over as a whole: broken links, notes nothing links to or the index misses, notes out of shape, and candidates for links its text could have, duplicates and stale notes. A task names the vault; only you change a job.</p>
   {#if drafts === null}
     <p class="muted">Loading…</p>
   {:else if !drafts.length}

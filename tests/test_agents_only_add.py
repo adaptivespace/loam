@@ -280,22 +280,18 @@ def test_only_your_writing_is_new_material_and_the_curators_additions_never_brin
 
 def test_the_weekly_lint_asks_of_your_note_only_what_an_agent_can_do(app, owner, kept, make):
     curator = make("curator", {kept: "write"})
-    yours = "---\ntitle: Resulting\ntype: concept\ncreated: 2026-09-01\nupdated: 2026-10-20\n---\nJudging by [[Nowhere]].\n"
+    yours = "---\ntitle: Resulting\ntype: concept\ncreated: 2026-09-01\nupdated: 2026-10-20\n---\nJudging by [[Nowhere]], not base rates.\n\n### Tags\n#decisions\n"
     assert put(owner, kept, RESULTING, yours, get(owner, kept, RESULTING, UI)["etag"]).status_code == 200
-    theirs = yours.replace("Resulting", "Base rates").replace("Nowhere", "Elsewhere")
+    theirs = yours.replace("Resulting", "Base rates").replace("Nowhere", "Elsewhere").replace("not base rates", "not resulting")
     assert curator.put(f"{API}/vaults/{kept}/notes/{BASE}", json={"body": theirs}).status_code == 201
     assert owner.post(f"{UI}/lint/jobs", json={"vault_id": kept, "agent_id": curator.id}).status_code == 201
     got = curator.get(f"{API}/vaults/{kept}/lint/inputs")
     assert got.status_code == 200, got.text
     by = {(p["path"], p["rule"]): p for p in got.json()["problems"]}
-    assert (RESULTING, "shape") not in by  # not asked for closing sections: only an agent's note is
-    assert {p["rule"] for p in by[(BASE, "shape")]["problems"]} == {"related", "tags"}
+    assert (RESULTING, "links") not in by  # linking in your text or dropping your sections would change your lines
+    assert (by[(BASE, "links")]["names"], by[(BASE, "links")]["sections"]) == ([{"path": RESULTING, "title": "Resulting", "matched": "Resulting"}], ["Tags"])
     assert by[(RESULTING, "broken_link")]["yours"] is True and by[(RESULTING, "broken_link")]["message"].endswith("report it review")
     assert "yours" not in by[(BASE, "broken_link")]
-    # the write lint: as the weekly one, by the note at the path (a new one is an agent's)
-    asked = {p: {x["rule"] for x in curator.post(f"{API}/vaults/{kept}/lint", json={"path": p, "body": yours}).json()["problems"]}
-             for p in (RESULTING, "Wiki/Concepts/New.md")}
-    assert not asked[RESULTING] & {"related", "tags"} and {"related", "tags"} <= asked["Wiki/Concepts/New.md"]
 
 
 def test_a_question_about_your_note_settled_stays_so_through_agents_additions(app, owner, orchestrator, kept, make):
@@ -325,17 +321,16 @@ def test_a_question_about_your_note_settled_stays_so_through_agents_additions(ap
     assert [p["key"] for p in broken()] == ["Nowhere"]
 
 
-def test_the_lint_rules_skip_closing_sections_and_mark_your_broken_links():
-    text = "---\ntitle: A\ntype: concept\ncreated: 2026-09-01\nupdated: 2026-10-20\n---\nSee [[Nowhere]].\n"
-    assert {p["rule"] for p in lint.problems("Wiki/Concepts/A.md", text, {}, ["Wiki/"])} >= {"related", "tags"}
-    assert lint.problems("Wiki/Concepts/A.md", text, {}, ["Wiki/"], closing=False) == []
+def test_the_lint_rules_ask_your_note_for_no_links_and_mark_your_broken_links():
+    text = "---\ntitle: A\ntype: concept\ncreated: 2026-09-01\nupdated: 2026-10-20\n---\nSee [[Nowhere]].\n\n### Related to\n- [[Nowhere]]\n"
+    assert lint.problems("Wiki/Concepts/A.md", text, {}, ["Wiki/"]) == []
     index = {"Wiki/Concepts/A.md": notes._entry("Wiki/Concepts/A.md", "A", {"type": "concept"}, "2026-11-01", "a" * 40, False, False)
              | {"_links": ["Nowhere"], "_embeds": [], "_across": []}}
     for yours in (frozenset(), frozenset(index)):
         found = vault_lint.check(index, {"Wiki/Concepts/A.md": text}.get, ["Wiki/"], date(2026, 11, 10), yours=yours)
         [link] = [p for p in found if p["rule"] == "broken_link"]
         assert link.get("yours", False) == bool(yours) and ("report it review" in link["message"]) == bool(yours)
-        assert [p["rule"] for p in found if p["rule"] == "shape"] == ([] if yours else ["shape"])
+        assert [p["rule"] for p in found if p["rule"] == "links"] == ([] if yours else ["links"])
 
 
 def test_a_git_vault_keeps_its_rules(app, owner, monkeypatch, make):
