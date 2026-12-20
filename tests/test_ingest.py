@@ -585,8 +585,6 @@ def test_the_invented_wikis_notes_pass_as_they_are_and_its_hubs_arent_linted():
     assert sorted(LINTED) == sorted(p for p in WORK if p.startswith("Knowledge/") and p.count("/") > 1)
     for path, text in LINTED.items():
         assert lint.problems(path, text, index(WORK), ["Knowledge/"]) == [], path
-    assert lint.problems("Knowledge/Concepts/Base rates.md", WORK["Knowledge/Concepts/Base rates.md"], index(WORK) | {"Private/Resulting.md": {"path": "Private/Resulting.md", "type": None}}, ["Knowledge/"])[0][
-        "rule"] == "related"  # two notes named Resulting: the link resolves to neither, as in Obsidian
 
 
 GOOD = note("Sunk cost", "concept", ["Resulting", "Opportunity cost"], ["A book about bets"])
@@ -602,15 +600,18 @@ GOOD = note("Sunk cost", "concept", ["Resulting", "Opportunity cost"], ["A book 
     ("dates", GOOD.replace("created: 2026-09-01\n", ""), None),
     ("dates", GOOD.replace("updated: 2026-10-20", "updated: last week"), None),
     ("sources", GOOD.replace("sources: [A book about bets]", "sources: A book about bets"), None),
-    ("related", GOOD.split("### Related to")[0] + "### Tags\n#example\n\n### Source\n- x\n", None),
-    ("related", GOOD.replace("- [[Opportunity cost]]", "- [[No such note]]"), None),
-    ("related", GOOD.replace("- [[Opportunity cost]]", "- [[Ana]]"), None),  # Private/Ana.md isn't the caller's to see
-    ("tags", GOOD.replace("### Tags", "### Labels"), None),
-    ("source", GOOD.replace("### Source", "### Notes"), None),
 ])
 def test_each_rule_is_flagged_on_its_own(rule, text, path):
     found = [p["rule"] for p in lint.problems(path or "Knowledge/Concepts/Sunk cost.md", text, index(WORK), ["Knowledge/"])]
     assert found[:1] == ["frontmatter"] if rule == "frontmatter" else found == [rule], found
+
+
+def test_no_rule_asks_for_links_or_closing_sections():
+    """#123: a note's links belong in its prose, as many as it calls for, none included; its tags and sources are its
+    frontmatter's. A note without the old sections passes, and one that still has them, or links nothing that exists."""
+    bare = GOOD.split("### Related to")[0]
+    for text in (bare, GOOD, GOOD.replace("- [[Opportunity cost]]", "- [[No such note]]")):
+        assert lint.problems("Knowledge/Concepts/Sunk cost.md", text, index(WORK), ["Knowledge/"]) == []
 
 
 def test_an_agents_write_where_the_vault_lints_is_advisory_but_frontmatter_is_needed(app, owner, work, curator):
@@ -618,7 +619,7 @@ def test_an_agents_write_where_the_vault_lints_is_advisory_but_frontmatter_is_ne
     bare = curator.put(f"{url}/Bare.md", json={"body": "Just text.\n"})
     assert bare.status_code == 422 and bare.json()["error"]["code"] == "lint" and bare.json()["lint"][0]["rule"] == "frontmatter"
     loose = curator.put(f"{url}/Loose.md", json={"body": "---\ntitle: Loose\ntype: concept\n---\nNo sections.\n"})
-    assert loose.status_code == 201 and {p["rule"] for p in loose.json()["lint"]} == {"dates", "related", "tags"}
+    assert loose.status_code == 201 and {p["rule"] for p in loose.json()["lint"]} == {"dates"}
     assert curator.put(f"{API}/vaults/{work}/notes/Daily/2026-11-04.md", json={"body": "Not linted.\n"}).json().get("lint") is None
     assert owner.put(f"{UI}/vaults/{work}/notes/Knowledge/Concepts/Mine.md", json={"body": "Yours: never linted.\n"}).status_code == 201
     asked = curator.post(f"{API}/vaults/{work}/lint", json={"path": "Knowledge/Concepts/Sunk cost.md", "body": GOOD})

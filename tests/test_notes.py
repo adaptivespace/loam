@@ -1009,7 +1009,7 @@ def test_an_edit_is_linted_as_a_write_where_the_vault_lints(app, owner, remote, 
     linted = connect(owner, remote, lint_paths=["📘 Knowledge/"])
     curator = make("curator", {linted: "write"})
     r = edit(curator, linted, RESULTING, note(curator, linted, RESULTING).json()["etag"], ("updated: 2026-10-20", "updated: 2026-11-11"))
-    assert r.status_code == 200 and {p["rule"] for p in r.json()["lint"]} == {"related", "tags", "source"}
+    assert r.status_code == 200 and r.json()["lint"] == []  # linted: no closing sections asked for (#123)
     index = "📘 Knowledge/index.md"  # a hub at the lint path's top: not linted
     r = edit(curator, linted, index, note(curator, linted, index).json()["etag"], ("- [[Resulting]]\n", "- [[Resulting]]\n- [[Long]]\n"))
     assert r.status_code == 200 and "lint" not in r.json()

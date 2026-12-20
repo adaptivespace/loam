@@ -37,7 +37,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from loam import auth, tokens
+from loam import auth, tokens, vault_lint
 from loam.briefing_config import ROLE
 from loam.http import ANSWER_MAX, ERROR_MAX  # the answer budget: there, so routes fill pages to it
 
@@ -187,7 +187,7 @@ INGESTED = {"type": "object", "additionalProperties": False, "required": ["sha",
     "followups": {"type": "array", "items": FOLLOWUP, "maxItems": 20, "description": "Its actions whose owner is your owner"}}}
 LINTED = {"type": "object", "additionalProperties": False, "required": ["path", "sha", "rule", "outcome"], "properties": {
     "path": NOTE_PATH, "sha": _s("The note's sha, as lint_inputs gave it", pattern=r"^[0-9a-f]{40}$"),
-    "rule": {"type": "string", "enum": ["shape", "broken_link", "index_entry_gone", "not_in_index", "orphan", "duplicate", "stale"]},
+    "rule": {"type": "string", "enum": list(vault_lint.RULES)},
     "key": _s("The problem's key, as lint_inputs gave it"),
     "outcome": {"type": "string", "enum": ["fixed", "skipped", "review"]},
     "reason": _s("With review: what you won't decide, for your owner"),
@@ -588,8 +588,9 @@ TOOLS: list[Tool] = [
          {"vault_id": VAULT_ID, "since": _s("A commit sha"), "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ("vault_id",)),
     Tool("lint_note", "notes", "POST", "/vaults/{vault_id}/lint",
          "Check a note's text before you write it, as if it were at path: problems with its frontmatter (title, type,"
-         " created, updated, sources), its folder for its type, and its ### Related to (two links to notes that exist),"
-         " ### Tags and ### Source sections, each with its rule and what to fix. Changes nothing; write_note checks the same"
+         " created, updated, sources, and a summary where the vault asks for one) and its folder for its type, each with its"
+         " rule and what to fix. It asks for no closing sections and no number of links: link related notes in the text"
+         " where it names them. Changes nothing; write_note checks the same"
          " where the vault lints, refuses a note without frontmatter (422 lint) and answers the rest as `lint`.",
          {"vault_id": VAULT_ID, "path": NOTE_PATH, "body": _s("The note's whole text, frontmatter included")}, ("vault_id", "path", "body")),
     # The ingest: which notes are new to a job, and its ledger, are loam's; what they mean is yours.
@@ -642,7 +643,9 @@ TOOLS: list[Tool] = [
          " them back as they are), title, type, rule, key (which one of its rule on that note) and message. `rule`: shape (the"
          " note's own problems, in `problems`, as lint_note gives them), broken_link (a [[link]] to no note, to a name two"
          " notes have, or to a heading the note lacks: `target`, `heading`), index_entry_gone (an entry in the index whose note"
-         " is gone), not_in_index (`index`, the index that doesn't list it), orphan (no other note links to it), duplicate"
+         " is gone), not_in_index (`index`, the index that doesn't list it), orphan (no other note links to it), links (its"
+         " text names notes it doesn't link, `names` the first of them and `named` how many, or it still ends with the"
+         " ### Related to, ### Tags or ### Source `sections`: a candidate only, so judge which are relevant), duplicate"
          " (`other`: a note that may be the same concept, a candidate only) or stale (its `updated` is old and newer"
          " `sources` name it: a candidate only, so judge it). `truncated` true: a problem too large to send, with only its"
          " path, sha, updated, rule and key: send it to review. `held`: when the vault is above your clearance, no problem"

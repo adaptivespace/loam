@@ -1,14 +1,14 @@
 """The vault lint (ADR 0019 "The vault lint"): each vault looked at as a whole, weekly, split as the ingest is (ADR
 0016): loam finds the problems, as plain code; the curator fixes what is safe and its own to fix, and sends the rest to
-review. No model call here: a duplicate or a stale note is a candidate, and judging it is the curator's.
+review. No model call here: a note's unlinked names, a duplicate or a stale note is a candidate, and judging it is the
+curator's.
 
 - **The problems** are in the notes of the vault's `lint_paths` (loam.lint: a typed note is in a folder inside one, the
   files at its top are its hubs), as the caller may see the vault (`notes.index`: a hidden note isn't there, so a link
   to one is a link to nothing, as `get_note` already tells an agent). A #private note of a vault below `private`
   is left out too, but it's there: a link reaching it is never broken, as `get_note` says it's `withheld`. Each has a
   `rule`:
-  - `shape`: a typed note's own (`lint.problems`), all of them as one problem, since one edit fixes them; your note in
-    a base kept in loam isn't asked for its closing sections;
+  - `shape`: a typed note's own (`lint.problems`), all of them as one problem, since one edit fixes them;
   - `broken_link`: a wikilink in a typed note or a hub to no note, or to a name two notes have (neither, as in
     Obsidian), or to a heading the note doesn't have: by the Knowledge page's rule (the heading's anchor is one of the
     note's, web/src/lib/knowledge.ts), or by Obsidian's (`#A#B` is heading B). A block (`#^id`), an embed and a link to
@@ -24,6 +24,13 @@ review. No model call here: a duplicate or a stale note is a candidate, and judg
     a generated index, which lists its notes by itself;
   - `orphan`: a typed note no other note of the vault links to or embeds (as Obsidian's backlinks count them), the
     named indexes and the append-only notes aside: an index or a log names every note filed, and so would save every one;
+  - `links`: a typed note whose text (after its frontmatter, above any closing sections, as `_prose` reads it) names
+    another typed note it can see by its title or an alias (as the ingest's link candidates find them, a person's first
+    name aside) without linking it, or that still ends with `### Related to`, `### Tags` or `### Source` (loam.notes
+    `_closing`; #123: a note's links belong in its prose, its tags and sources in its frontmatter). One per note: the
+    first NAMES_MAX named notes in `names`, `named` counting them all, and the closing sections in `sections`. A
+    candidate, not a finding: relevance is the curator's to judge, and no number of links is asked. Never on your note in
+    a base kept in loam: linking in its text or removing its sections would change your lines, which an agent can't;
   - `duplicate`: two typed notes with a title or an alias that's the same stemmed, in any case, run together ("Mental
     model", "mental-models"): on the first by path, the other in `key`;
   - `stale`: a typed note whose frontmatter `updated` is more than 180 days old that a source from the last 90 days
@@ -76,7 +83,8 @@ SOURCES_MAX = 5  # the newest sources named on a stale note; `named_by` counts t
 # A problem too large to send alone: what finish_lint takes back. staff-engineer: its key is a link as written,
 # which finish_lint takes up to 2,000 characters; one longer than that can't be reported either way.
 NAMED = ("path", "sha", "updated", "rule", "key")
-Rule = Literal["shape", "broken_link", "index_entry_gone", "not_in_index", "orphan", "duplicate", "stale"]
+NAMES_MAX = 10  # the notes named first on a `links` problem; `named` counts them all
+Rule = Literal["shape", "broken_link", "index_entry_gone", "not_in_index", "orphan", "links", "duplicate", "stale"]
 RULES = get_args(Rule)  # their order on one note
 FILE = re.compile(r"\.(?!md$)[a-z][a-z0-9]{1,4}$", re.IGNORECASE)  # a link to a file (`.pdf`), not a note
 ATX = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$")
@@ -204,8 +212,8 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
     `summary_paths` where a note is asked for a `summary:`. `withheld`: the #private notes left out of `index`,
     each with what it links to or embeds (its item's): links resolve among them too, as Obsidian resolves them, so a link
     to one is neither broken nor an entry gone, and a note one links to is no orphan; none is linted, read or named.
-    `yours`: your notes in a base kept in loam (loam.notes.yours), which agents only add to: never asked for closing
-    sections, and a link in one that's broken is `yours` too, for review, since mending it would change your line.
+    `yours`: your notes in a base kept in loam (loam.notes.yours), which agents only add to: never a `links` candidate,
+    and a link in one that's broken is `yours` too, for review, since mending it would change your line.
     Each is {"path", "sha", "title", "type", "updated", "rule", "key", "message"} and what its rule adds. Reads no
     clock: `today` says when it is."""
     named = _named(index, index_paths)
@@ -222,9 +230,9 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
         out.append({"path": path, "sha": e["etag"], "title": e["title"], "type": e["type"], "updated": e["updated"], "rule": rule, "key": key,
                     "message": message} | more)
 
-    memo: dict = {"resolver": resolver}  # `related` counts a link to a withheld note too
+    memo: dict = {}
     for p in typed:
-        if texts[p] is not None and p not in appended and (found := lint.problems(p, texts[p], index, prefixes, memo, summary_paths, p not in yours)):
+        if texts[p] is not None and p not in appended and (found := lint.problems(p, texts[p], index, prefixes, memo, summary_paths)):
             flag(p, "shape", "; ".join(f["message"] for f in found), problems=found)
 
     heads: dict[str, set[str] | None] = {}
@@ -280,6 +288,24 @@ def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(),
     for p in typed:
         if p not in linked:
             flag(p, "orphan", "No other note links to it" + (", only an index" if any(p in found for found in listed.values()) else ""))
+
+    # Each typed note's names, its title and aliases: a person's first name is too often someone else's, or a word.
+    by_name = {k: v for k, found in ingest.keys({p: index[p] for p in typed}).items() if (v := [x for x in found if x[1][0] < 2])}
+    for p in typed:
+        if texts[p] is None or p in appended or p in yours:
+            continue
+        lines = notes._parts(texts[p])[2]
+        end = notes._closing(lines)
+        to = {resolver.resolve(t) for t in links(p)}
+        unlinked = [c for c in ingest.candidates(vault.WIKILINK.sub(" ", _prose("".join(lines[:end]))), index, p, by_name) if c["path"] not in to]
+        ends = list(dict.fromkeys(m[2].strip() for line in lines[end:]
+                                  if (m := lint.HEADING.match(line.rstrip("\r\n"))) and m[2].strip().casefold() in notes.CLOSING))
+        if unlinked or ends:
+            said = [f"Its text names {len(unlinked)} note{'' if len(unlinked) == 1 else 's'} it doesn't link: "
+                    + ", ".join(c["title"] for c in unlinked[:NAMES_MAX]) + (", …" if len(unlinked) > NAMES_MAX else "")] if unlinked else []
+            said += [f"{'it' if said else 'It'} still ends with {', '.join('### ' + h for h in ends)}"] if ends else []
+            flag(p, "links", "; ".join(said), named=len(unlinked), names=[{k: c[k] for k in ("path", "title", "matched")} for c in unlinked[:NAMES_MAX]],
+                 sections=ends)
 
     names: dict[str, dict[str, str]] = {}  # a name run together → path → the name as written
     for p in typed:
