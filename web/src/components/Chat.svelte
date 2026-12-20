@@ -524,6 +524,16 @@
   const newChat = () => (location.hash = '#/chat/new');
 </script>
 
+{#snippet filesOf(m: Message, label: string)}
+  {#if m.files?.length}
+    <ul class="sent" class:theirs={m.author_id !== 0} aria-label={label}>
+      {#each m.files as f (f.id)}
+        <li><a href="/ui/api/chat/files/{f.id}" download={f.name} title="Download {f.name}">{f.name}</a> <span class="muted">{fileSize(f.size)}</span></li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
+
 {#snippet after(m: Message)}
   {#if m.changes && changes[m.id]?.length}
     <ul class="changes" aria-label="What @{m.author} changed">
@@ -621,13 +631,7 @@
                         {/each}
                       </ul>
                     {/if}
-                    {#if m.files?.length}
-                      <ul class="sent" aria-label="Files">
-                        {#each m.files as f (f.id)}
-                          <li><a href="/ui/api/chat/files/{f.id}" download={f.name} title="Download {f.name}">{f.name}</a> <span class="muted">{fileSize(f.size)}</span></li>
-                        {/each}
-                      </ul>
-                    {/if}
+                    {@render filesOf(m, 'Files')}
                     <time class="muted" datetime={m.created_at}>{time(m.created_at)}</time>
                   </li>
                 {:else}
@@ -639,14 +643,17 @@
                         <p class="proposed muted">{m.proposal.applied ? 'Its change to the passage is in the note.' : 'It proposed a change to the passage:'}
                           <a href={passageHref(thread.anchor.vault_id, thread.anchor.path, thread.id)}>Open the note</a></p>
                       {/if}
+                      {@render filesOf(m, `Files from @${m.author}`)}
                       {@render after(m)}
                     {:else if m.state === 'failed'}
                       {#if m.partial}<div class="md partial">{@html draft(m.id, m.partial)}</div>{/if}
                       <p class="failed"><strong>Failed:</strong> {m.error}</p>
+                      {@render filesOf(m, `Files from @${m.author}`)}
                       {@render after(m)}
                       {#if failed?.id === m.id}<button class="btn" onclick={retry} disabled={busy}><Icon name="repeat" size={15} />Retry</button>{/if}
                     {:else}
                       {#if m.partial}<div class="md">{@html draft(m.id, m.partial)}</div>{/if}
+                      {@render filesOf(m, `Files from @${m.author}`)}
                       <div class="pending muted">
                         <span class="dots" aria-hidden="true"></span>{turnLabel(m)}
                         {#if onItsWay(m)}<button class="btn quiet stop" onclick={() => stop(m)} disabled={busy}>Stop</button>{/if}
@@ -764,6 +771,7 @@
 
   .talk.dragging { outline: 2px dashed var(--accent); outline-offset: -4px; }
   .sent { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: var(--fs-sm); max-width: 100%; }
+  .sent.theirs { align-items: flex-start; }  /* a reply's files, under it on the left */
   .sent li, .attached li { overflow-wrap: anywhere; }
   .attached { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); font-size: var(--fs-sm); }
   .attached li { display: inline-flex; align-items: center; gap: var(--s1); max-width: 100%; padding: 2px var(--s1) 2px var(--s2);

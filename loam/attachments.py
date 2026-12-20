@@ -45,7 +45,7 @@ FORM_SLACK = 64 * 1024  # a multipart body's boundaries, headers and `id` field 
 NAME_BYTES = 200  # UTF-8 bytes; a runner writes the name into a path, and file systems allow 255
 CHUNK = MB
 UNUSED_AFTER = 3600  # seconds: cleanup leaves younger files alone, which may be an upload landing right now
-_MEDIA = re.compile(r"^[\w.+-]+/[\w.+-]+$")
+MEDIA = re.compile(r"^[\w.+-]+/[\w.+-]+$")
 _ULID = TypeAdapter(goals.GoalId)
 
 
@@ -137,7 +137,7 @@ def stage(conn: sqlite3.Connection, source: BinaryIO, name: str | None, media_ty
         part.unlink(missing_ok=True)
         raise
     return Staged(attachment_id, part, size, digest, sanitise(name),
-                  media_type if media_type and _MEDIA.match(media_type) else "application/octet-stream")
+                  media_type if media_type and MEDIA.match(media_type) else "application/octet-stream")
 
 
 def place(conn: sqlite3.Connection, staged: Staged, principal: int, *, goal_id: str | None = None, message_id: str | None = None) -> None:

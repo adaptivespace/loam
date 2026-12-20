@@ -14,7 +14,8 @@ initialize, as Claude Code 2.1.306 does.
 
 The tool list is per agent: tools/list shows only the TOOLS its scopes allow, read fresh by the gate on every request
 (an agent with goals `assigned` sees the reads the gate lets it make, tokens.ASSIGNED_READS), and per run: an `anchored`
-tool (propose_change) only to a change in place's run, for the passage it may propose a change to (loam.passage.proposable).
+tool (propose_change) only to a change in place's run, for the passage it may propose a change to (loam.passage.proposable),
+and a `replying` one (attach_file) only to a chat run whose reply may carry files (loam.chat.reply_turn).
 tools/call of any other name answers "Unknown tool", as for a name that doesn't exist, and the route's gate checks the
 scope again. A tool's answer is the route's JSON as text. An error status is a tool error (isError) carrying loam's
 {"error": {"code", "message"}}, so the model can correct itself; the route validates, so this layer doesn't.
@@ -65,7 +66,8 @@ class Tool:
     `also`: the scopes the route asks for on top, as contacts does: shown only to an agent with all of them.
     `slashes`: path arguments that are paths themselves (a note's), or that a `{…:path}` route takes whole (a
     label's name, `a/b`), so their `/` stay, each segment escaped.
-    `anchored`: only in a run of a chat about a passage, whatever the scopes."""
+    `anchored`: only in a run of a chat about a passage, whatever the scopes. `replying`: only in a chat run whose reply
+    may carry files (loam.chat.reply_turn), whatever the scopes."""
     name: str
     scope: str | None
     method: str
@@ -76,6 +78,7 @@ class Tool:
     also: tuple[str, ...] = ()
     slashes: tuple[str, ...] = ()
     anchored: bool = False
+    replying: bool = False
 
     def listed(self) -> dict:
         schema = {"type": "object", "properties": self.properties, "additionalProperties": False}
@@ -282,6 +285,14 @@ TOOLS: list[Tool] = [
          " whole new text of exactly that passage, once. It replaces the passage in the note, and your owner can undo it; you"
          " never write the note yourself. Only your first proposal counts. Say in your reply what you changed.",
          {"text": _s("The passage's whole replacement, Markdown as the note has it; empty takes the passage out")}, ("text",), anchored=True),
+    Tool("attach_file", None, "POST", "/chat/files",
+         "Attach a text file you made (a report, a CSV, Markdown) to the reply you're writing in this chat: your owner"
+         " downloads it under your reply, and it stays with the chat. For a file that isn't text (a PDF, a deck), only with"
+         " your shell: curl -s -X POST \"$LOAM_URL/api/v1/chat/files\" -H \"Authorization: Bearer $LOAM_TOKEN\" -F file=@report.pdf."
+         " Never make a goal to hand over a chat's file. Up to 10 files a reply, 25 MB each, and the chat's 200 MB together;"
+         " a file holding a secret is refused. A refused file isn't attached: say so in your reply.",
+         {"name": _s("The file's name, with its extension, e.g. week.csv"), "text": _s("The file's whole content, as text"),
+          "media_type": _s("Its media type, e.g. text/csv; text/plain when left out")}, ("name", "text"), replying=True),
     Tool("keep_episode", None, "PUT", "/memory/episode",
          "Keep this run's episode for memory: a short account of what the run did and for whom, which your owner's memory keeps"
          " once the run ends. Write it as a few plain sentences, at most 600 characters: the date written out; what was done,"
@@ -1068,9 +1079,11 @@ def _allowed(tool: Tool, scopes: frozenset[str]) -> bool:
     return tool.scope == "read" and "assigned" in scopes and tokens.ASSIGNED_READS.fullmatch(f"{tokens.PREFIX}{tool.path}") is not None
 
 
-def visible(scopes: frozenset[str], anchored: bool = False) -> dict[str, Tool]:
-    """The tools an agent with these scopes sees; `anchored` too in a run that may propose a change to a passage."""
-    return {t.name: t for t in TOOLS if _allowed(t, scopes) and all(s in scopes for s in t.also) and (anchored or not t.anchored)}
+def visible(scopes: frozenset[str], anchored: bool = False, replying: bool = False) -> dict[str, Tool]:
+    """The tools an agent with these scopes sees; `anchored` too in a run that may propose a change to a passage,
+    `replying` in a chat run whose reply may carry files."""
+    return {t.name: t for t in TOOLS if _allowed(t, scopes) and all(s in scopes for s in t.also)
+            and (anchored or not t.anchored) and (replying or not t.replying)}
 
 
 def _segment(name: str, value, slashes: bool = False) -> str:
@@ -1179,9 +1192,12 @@ async def post_mcp(request: Request) -> Response:
     if method not in ("tools/list", "tools/call"):
         return _error(msg_id, -32601, f"Method not found: {method}")
     name, arguments = params.get("name"), params.get("arguments") or {}
-    # Whether the run may propose a change to its chat's passage takes the database: asked only where it matters.
-    proposing = method == "tools/list" or any(t.anchored and t.name == name for t in TOOLS)
-    tools = visible(request.state.scopes, proposing and await _proposing(request))
+    # Whether the run may propose a change to its chat's passage, or attach files to its reply, takes the database:
+    # asked only where it matters.
+    listing = method == "tools/list"
+    proposing = listing or any(t.anchored and t.name == name for t in TOOLS)
+    replying = listing or any(t.replying and t.name == name for t in TOOLS)
+    tools = visible(request.state.scopes, proposing and await _proposing(request), replying and await _replying(request))
     if method == "tools/list":
         return _result(msg_id, {"tools": [t.listed() for t in tools.values()]})
     if not isinstance(name, str) or name not in tools:  # also a tool the agent's scopes hide: it doesn't exist for this agent
@@ -1199,6 +1215,13 @@ async def _proposing(request: Request) -> bool:
     from loam import passage  # here: loam.passage reaches loam.bundle, which imports this module
     run_id = getattr(request.state, "in_run", None)
     return run_id is not None and await run_in_threadpool(passage.offered, request.app.state.settings.db_path, run_id)
+
+
+async def _replying(request: Request) -> bool:
+    """Whether the caller is a chat run whose reply may carry files now (loam.chat.reply_turn)."""
+    from loam import chat  # here: loam.chat reaches loam.bundle, which imports this module
+    run_id = getattr(request.state, "in_run", None)
+    return run_id is not None and await run_in_threadpool(chat.offered, request.app.state.settings.db_path, run_id)
 
 
 @router.api_route(tokens.MCP, methods=["GET", "DELETE"], include_in_schema=False)

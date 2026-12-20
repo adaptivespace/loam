@@ -50,7 +50,8 @@ MCP = "/mcp"  # loam.mcp: any agent's token connects (a read-only agent POSTs to
 ANY_SCOPE = frozenset({f"{PREFIX}/me", f"{PREFIX}/openapi.json", MCP, f"{PREFIX}/search", f"{PREFIX}/memory", f"{PREFIX}/memory/episode", f"{PREFIX}/memory/ask", f"{PREFIX}/memory/episodes",
                        f"{PREFIX}/memory/card", f"{PREFIX}/user-md/suggestions",
                        f"{PREFIX}/user-md",
-                       f"{PREFIX}/chat/proposal"})  # a chat run's proposed change to its passage: the route takes its own run's only
+                       f"{PREFIX}/chat/proposal",  # a chat run's proposed change to its passage: the route takes its own run's only
+                       f"{PREFIX}/chat/files"})  # a chat run's files for its reply: the route takes its own working turn only
 # No agent or run token may read or change an agent, its own included, nor the gateway's accounts, allowlists,
 # approvals or log, nor a skill (a run gets only its own skills, with its bundle): only your browser
 # session, under /ui/api.
@@ -291,6 +292,8 @@ READS: dict[tuple[str, str], Read] = {
     ("GET", "/search"): "search",
     # a chat run's proposal for its own conversation's passage, handed with its bundle
     ("POST", "/chat/proposal"): "nothing",
+    # a chat run's file for its own reply: what it writes, not a read
+    ("POST", "/chat/files"): "nothing",
     # its own run: the bundle (and the chat's and tasks' files handed with it), its skills, progress and end
     ("GET", "/runs/{run_id}/bundle"): "bundle", ("GET", "/runs/{run_id}/files/{attachment_id}"): "bundle",
     ("GET", "/runs/{run_id}/skills/{sha256}"): "nothing", ("POST", "/runs/{run_id}/progress"): "nothing", ("POST", "/runs/{run_id}/end"): "nothing",

@@ -388,9 +388,10 @@ def render(conn: sqlite3.Connection, run_id: int, api_url: str, store: secrets.S
         # your date; a change in place is cited by nothing (#87): no source
         cited, cited_vault = (None, None) if chat.is_edit(conn, turn["conversation_id"]) else chat.source(
             conn, turn, periods.today(settings.timezone, datetime.fromisoformat(run["started_at"])))
-        rendered = bundle.render(dict(run) | {"chat": conversation, "desk": interview, "passage": about, "source": cited, "source_vault": cited_vault},
+        rendered = bundle.render(dict(run) | {"chat": conversation, "desk": interview, "passage": about, "source": cited, "source_vault": cited_vault,
+                                  "files": chat.plain(conn, turn["conversation_id"])},
                                  definition, f"{api_url}{tokens.PREFIX}",
-                                 bundle.Keys(store, conn, settings), skills=_skills(conn, run), user_md=profile, chat=bundle.chat_files(files))
+                                 bundle.Keys(store, conn, settings), skills=_skills(conn, run), user_md=profile, chat=bundle.chat_files(files, agents.names(conn), run["agent_id"]))
         chat.fetched(conn, run_id)
         return rendered
     since = inbox.run_since(conn, run["agent_id"], run_id)
