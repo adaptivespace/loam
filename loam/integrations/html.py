@@ -725,16 +725,33 @@ def feeds_of(markup: str, url: str) -> tuple[tuple[str, str], ...]:
 
 # Where a lazy-loading page keeps an image's real address while its src is a placeholder (#124), in order.
 LAZY_SRC = ("data-src", "data-lazy-src", "data-original")
-# A srcset's candidates as the HTML standard splits them: an address runs to whitespace (so a CDN's `w_400,h_300` stays
-# whole), and its descriptors to the next comma. Linear: the address always ends at whitespace or the end.
-_CANDIDATE = re.compile(r"[\s,]*([^\s,]\S*?)(,+(?=\s|$)|(?=\s|$)[^,]*)")
 _GIF = re.compile(r"\.gif(?:[?#]|$)", re.I)  # the address of a gif, a lazy page's usual placeholder
 _DESCRIPTOR = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?)[wx]")  # a candidate's width or density: always a float
 
 
 def _largest(srcset: str | None) -> str | None:
-    """The address of a srcset's largest candidate, by its width (else its density; none is 1x), or None."""
-    found = [(next((float(d[1]) for t in m[2].split() if (d := _DESCRIPTOR.fullmatch(t))), 1.0), m[1]) for m in _CANDIDATE.finditer(srcset or "")]
+    """The address of a srcset's largest candidate, by its width (else its density; none is 1x), or None. Split as the
+    HTML standard splits it: an address runs to whitespace (so a CDN's `w_400,h_300` stays whole), commas at its end
+    end the candidate, and its descriptors run to the next comma. One pass over its words: a page's srcset can be
+    megabytes."""
+    found: list[tuple[float, str]] = []
+    address, size = None, 1.0
+    for word in (srcset or "").split():
+        if address is not None:  # a descriptor, up to a comma that ends the candidate and may start the next
+            descriptor, comma, word = word.partition(",")
+            if m := _DESCRIPTOR.fullmatch(descriptor):
+                size = float(m[1])
+            if not comma:
+                continue
+            found.append((size, address))
+            address = None
+        if url := word.lstrip(","):
+            address, size = url.rstrip(","), 1.0
+            if address != url:
+                found.append((size, address))
+                address = None
+    if address is not None:
+        found.append((size, address))
     return max(found, key=lambda c: c[0])[1] if found else None
 
 
@@ -754,15 +771,19 @@ def _unlazy(markup: str, url: str) -> str:
     and the sanitiser still judges every address."""
     try:
         doc = lxml.html.document_fromstring(markup.encode("utf-8", "replace"), parser=lxml.html.HTMLParser(encoding="utf-8"))  # as readability parses
+        first = lambda found: next((r for f in found if f and (r := absolute(f, url))), None)  # noqa: E731
+        pictures: dict = {}  # a <picture>'s address, worked out once however many images it holds
         fixed = False
         for img in doc.iter("img"):
             if not _placeholder(img):
                 continue
-            picture = next(img.iterancestors("picture"), None)  # libxml2 doesn't know <source> is empty: the img may sit in one
-            sources = picture.iter("source") if picture is not None else ()
-            found = (*(img.get(a) for a in LAZY_SRC), _largest(img.get("data-srcset")), _largest(img.get("srcset")),
-                     *(_largest(s.get("data-srcset") or s.get("srcset")) for s in sources))
-            if real := next((r for f in found if f and (r := absolute(f, url))), None):
+            real = first((*(img.get(a) for a in LAZY_SRC), _largest(img.get("data-srcset")), _largest(img.get("srcset"))))
+            # libxml2 doesn't know <source> is empty: the img may sit inside one, so its <picture> is an ancestor
+            if real is None and (picture := next(img.iterancestors("picture"), None)) is not None:
+                if picture not in pictures:
+                    pictures[picture] = first(_largest(s.get("data-srcset") or s.get("srcset")) for s in picture.iter("source"))
+                real = pictures[picture]
+            if real:
                 img.set("src", real)
                 fixed = True
         return lxml.html.tostring(doc, encoding="unicode") if fixed else markup

@@ -275,3 +275,11 @@ def test_a_lazy_loaded_image_gets_its_real_address(img, real):
 
 def test_an_image_with_no_address_at_all_still_goes():
     assert images(html.page(map_page(body='<figure><img src="data:image/gif;base64,R0lGOD" data-src="javascript:x()"></figure>'), MAP).html) == []
+
+
+def test_a_srcset_is_read_in_one_pass():
+    """A page's srcset can be megabytes: what a backtracking pattern would take minutes over takes no time."""
+    hostile = "a" + "," * 200_000 + "b"
+    assert html._largest(hostile) == hostile  # one address: a comma inside one is part of it
+    assert html._largest(" " * 200_000) is None and html._largest("," * 200_000) is None
+    assert html._largest("/a.jpg 400w,/b.jpg 800w 300h,, /c.jpg 1.2.3x") == "/b.jpg"
