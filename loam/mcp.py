@@ -638,8 +638,8 @@ TOOLS: list[Tool] = [
     # The vault lint: what's wrong across a vault's notes, and its ledger, are loam's; what to do about it is yours.
     Tool("lint_inputs", "notes", "GET", "/vaults/{vault_id}/lint/inputs",
          "A lint job's next problems in a vault (your task names the vault): what's wrong in the notes it lints that you"
-         " haven't reported on, oldest first, as many as fit and at most its cap; `pending` counts all that wait, these"
-         " included, and the rest come next time. Each has path and sha (report"
+         " haven't reported on, findings before candidates, each oldest first, as many as fit and at most its cap;"
+         " `pending` counts all that wait, these included, and the rest come next time. Each has path and sha (report"
          " them back as they are), title, type, rule, key (which one of its rule on that note) and message. `rule`: shape (the"
          " note's own problems, in `problems`, as lint_note gives them), broken_link (a [[link]] to no note, to a name two"
          " notes have, or to a heading the note lacks: `target`, `heading`), index_entry_gone (an entry in the index whose note"
