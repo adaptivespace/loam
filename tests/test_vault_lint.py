@@ -332,7 +332,7 @@ def test_lint_inputs_serves_the_problems_oldest_first_capped_and_nothing_hidden(
 
 def test_a_new_broken_link_is_served_before_older_notes_candidates(app, owner, remote, wiki, curator):
     """Candidates come after every finding: an older note's `links` candidate waits behind a broken link in a newer note,
-    whatever the cap. Sunk cost's four findings are older still, so a cap of five holds the broken link and no candidate."""
+    whatever the cap. Sunk cost's four findings are no newer, so a cap of five holds the broken link and no candidate."""
     job(owner, wiki, curator, cap=5)
     remote.write(BASE, REMOTE[BASE].replace("A made-up note.", "Weigh the opportunity cost."))  # a `links` candidate
     sync(app, wiki)

@@ -207,18 +207,19 @@ def _named(index: dict[str, dict], index_paths) -> dict[str, str]:
 
 def check(index: dict[str, dict], read: Read, prefixes, today: date, sources=(), append_only=(), index_paths=(), generated=(),
           summary_paths=(), withheld: dict[str, list[str]] | None = None, yours: frozenset[str] = frozenset()) -> list[dict]:
-    """Every problem in the notes linted under `prefixes` (the vault's lint paths), oldest change of their note first:
-    `index` is the vault as the caller may see it (notes.index: path → entry, `_links` and `_embeds` its wikilinks' and
-    embeds' targets), `read` a note's text, `sources` the recent sources ([{"vault_id", "path", "title", "updated",
-    "text"}], `text` after the frontmatter) that may name a stale note, `append_only` and `index_paths` the vault's
-    append-only notes and its index notes, `generated` those of them loam generates (no index rule for them) and
-    `summary_paths` where a note is asked for a `summary:`. `withheld`: the #private notes left out of `index`,
-    each with what it links to or embeds (its item's): links resolve among them too, as Obsidian resolves them, so a link
-    to one is neither broken nor an entry gone, and a note one links to is no orphan; none is linted, read or named.
+    """Every problem in the notes linted under `prefixes` (the vault's lint paths), findings before candidates
+    (`CANDIDATES`), each oldest change of their note first: `index` is the vault as the caller may see it (notes.index:
+    path → entry, `_links` and `_embeds` its wikilinks' and embeds' targets), `read` a note's text, `sources` the recent
+    sources ([{"vault_id", "path", "title", "updated", "text"}], `text` after the frontmatter) that may name a stale
+    note, `append_only` and `index_paths` the vault's append-only notes and its index notes, `generated` those of them
+    loam generates (no index rule for them) and `summary_paths` where a note is asked for a `summary:`. `withheld`: the
+    #private notes left out of `index`, each with what it links to or embeds (its item's): links resolve among them too,
+    as Obsidian resolves them, so a link to one is neither broken nor an entry gone, and a note one links to is no
+    orphan; none is linted, read or named.
     `yours`: your notes in a base kept in loam (loam.notes.yours), which agents only add to: never a `links` candidate,
     and a link in one that's broken is `yours` too, for review, since mending it would change your line.
-    Each is {"path", "sha", "title", "type", "updated", "rule", "key", "message"} and what its rule adds. The findings
-    come before the candidates (`CANDIDATES`). Reads no clock: `today` says when it is."""
+    Each is {"path", "sha", "title", "type", "updated", "rule", "key", "message"} and what its rule adds. Reads no
+    clock: `today` says when it is."""
     named = _named(index, index_paths)
     typed = [p for p in index if lint.typed(p, prefixes, index_paths)]
     hubs = [p for p in index if p in named or _hub(p, prefixes)]  # at a lint path's top, or a named index: never a typed note
@@ -391,11 +392,11 @@ def _sources(conn: sqlite3.Connection, request: Request, vault_id: int, since: s
 
 
 def inputs(conn: sqlite3.Connection, request: Request, acc: notes.Access, job: sqlite3.Row, now: datetime) -> dict:
-    """The job's problems not in its ledger, findings before candidates, each oldest first, as many as fit the answer budget and at most its cap,
-    always one; `pending` counts all of them. One too large to send even alone comes by what names it, `truncated`, for
-    review, so that it never holds up the problems behind it. A #private note of a vault below `private` is
-    neither linted nor counted: as a run below `private` sees the vault, so what it's handed never raises it above the
-    vault it mends."""
+    """The job's problems not in its ledger, findings before candidates, each oldest first, as many as fit the answer
+    budget and at most its cap, always one; `pending` counts all of them. One too large to send even alone comes by what
+    names it, `truncated`, for review, so that it never holds up the problems behind it. A #private note of a vault
+    below `private` is neither linted nor counted: as a run below `private` sees the vault, so what it's handed never
+    raises it above the vault it mends."""
     repo = notes._repo(request, acc)
     here = agents.vault_level_of(acc.vault)
     index = {p: e for p, e in notes.index(conn, acc).items() if not levels.above(acc.level_of(p), here)}  # never a hidden note
