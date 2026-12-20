@@ -15,7 +15,7 @@ from fake_vault import VaultRemote
 from test_integrations import sync
 from test_mcp import Agent, bearer, run_as
 from test_notes import connect
-from loam import db, ingest, lint, notes, vault_lint
+from loam import db, ingest, lint, mcp, notes, vault_lint
 from loam.http import answer_size
 from loam.integrations import vault
 
@@ -638,13 +638,17 @@ def test_a_review_waits_in_needs_you_beside_the_ingests_until_filed_or_dismissed
     assert curator.get(f"{API}/ingest/review").status_code in (403, 404)  # yours alone: /ui/api only
 
 
-def test_the_finish_lint_tool_is_the_route(app, owner, orchestrator, wiki, curator):
-    made = job(owner, wiki, curator)
+def test_the_finish_lint_tool_is_the_route(app, owner, orchestrator, remote, wiki, curator):
+    made = job(owner, wiki, curator, cap=50)
+    remote.write(BASE, REMOTE[BASE].replace("A made-up note.", "Weigh the opportunity cost."))
+    sync(app, wiki)
     run = run_as(app, owner, orchestrator, curator)
     assert {"lint_inputs", "finish_lint"} <= run.names()
-    orphan = problem(run.tool("lint_inputs", vault_id=wiki)[1], "orphan")
-    failed, done = run.tool("finish_lint", job_id=made["id"], problems=[handled(orphan, "skipped")])
-    assert not failed and [r["outcome"] for r in done["ledger"]] == ["skipped"]
+    got = run.tool("lint_inputs", vault_id=wiki)[1]
+    assert mcp.LINTED["properties"]["rule"]["enum"] == list(vault_lint.RULES)  # every rule the route takes, the tool offers
+    report = [handled(problem(got, rule), "skipped") for rule in ("orphan", "links")]
+    failed, done = run.tool("finish_lint", job_id=made["id"], problems=report)
+    assert not failed and [(r["rule"], r["outcome"]) for r in done["ledger"]] == [("orphan", "skipped"), ("links", "skipped")]
 
 
 def test_a_fix_names_notes_in_the_jobs_own_vault(app, owner, monkeypatch, orchestrator, remote, wiki, curator):

@@ -37,7 +37,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from loam import auth, tokens
+from loam import auth, tokens, vault_lint
 from loam.briefing_config import ROLE
 from loam.http import ANSWER_MAX, ERROR_MAX  # the answer budget: there, so routes fill pages to it
 
@@ -187,7 +187,7 @@ INGESTED = {"type": "object", "additionalProperties": False, "required": ["sha",
     "followups": {"type": "array", "items": FOLLOWUP, "maxItems": 20, "description": "Its actions whose owner is your owner"}}}
 LINTED = {"type": "object", "additionalProperties": False, "required": ["path", "sha", "rule", "outcome"], "properties": {
     "path": NOTE_PATH, "sha": _s("The note's sha, as lint_inputs gave it", pattern=r"^[0-9a-f]{40}$"),
-    "rule": {"type": "string", "enum": ["shape", "broken_link", "index_entry_gone", "not_in_index", "orphan", "duplicate", "stale"]},
+    "rule": {"type": "string", "enum": list(vault_lint.RULES)},
     "key": _s("The problem's key, as lint_inputs gave it"),
     "outcome": {"type": "string", "enum": ["fixed", "skipped", "review"]},
     "reason": _s("With review: what you won't decide, for your owner"),
