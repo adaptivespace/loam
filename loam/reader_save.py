@@ -4,7 +4,8 @@ the Reader (loam.integrations.push), each through `save_url`.
 
 The address is yours to give, and the page is whoever wrote it: so the fetch is the Reader images' (loam.reading_images
 .fetch_public: http(s) on 80/443, public addresses as resolved, redirects checked, no cookies, size and time caps), and
-what's kept of the page is its main text by readability-lxml, sanitised like every way in (loam.integrations.html.page).
+what's kept of the page is its main text by readability-lxml, its lazy-loaded images by their real address and its
+lead image (og:image) at the top, sanitised like every way in (loam.integrations.html.page).
 No headless browser: a page that needs JavaScript or a login has no text loam can read, and is kept with its title and
 address all the same, saying so in its summary.
 

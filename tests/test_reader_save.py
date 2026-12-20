@@ -218,3 +218,60 @@ def test_absolute_takes_only_http_addresses_with_a_host():
     for bad in ("javascript:alert(1)", "mailto:a@b.example", "file:///etc/passwd", "http://[::1"):
         assert html.absolute(bad, "https://news.example/") is None, bad
     assert html.absolute("https:no-host", "https:no-host") is None  # on its own (an OPML's address): no host, refused
+
+
+MAP = "https://news.example/p/map"
+
+
+def map_page(head: str = "", body: str = "") -> str:
+    """A made-up article: a logo in its header, `head` in its <head>, `body` between its two paragraphs."""
+    return (f'<html><head><title>The map</title>{head}</head><body><header><img src="/logo.png" alt="Logo"></header>'
+            f"<article><h1>The map</h1><p>{WORDS}</p>{body}<p>{WORDS}</p></article></body></html>")
+
+
+def images(markup: str) -> list[str]:
+    return list(html.image_urls(markup).values())
+
+
+def test_a_saved_page_keeps_its_lead_image_at_the_top_as_loams_copy(owner, web):
+    """The page's og:image, outside the text readability picks, opens the text, the title its alt, and is served as
+    every image is: loam's copy (#124)."""
+    web.pages["/p/map"] = (200, {"Content-Type": "text/html"}, map_page('<meta property="og:image" content="/img/map.png">').encode())
+    doc = owner.post(SAVE, json={"url": MAP}).json()["document"]
+    text = owner.get(f"{UI}/reading/documents/{doc['id']}").json()["html"]
+    assert text.startswith(f'<p><img src="/ui/api/reading/images/{doc["id"]}/{html.image_key("https://news.example/img/map.png")}" alt="The map">')
+    assert "logo.png" not in text and html.image_key("https://news.example/logo.png") not in text
+
+
+def test_the_lead_image_is_added_once_and_only_to_a_text():
+    """Not when the text shows that image already (the same address), not to a page without text (it stays unreadable),
+    and only an http(s) address: else twitter:image, else none."""
+    og = '<meta property="og:image" content="https://news.example/img/map.png">'
+    assert images(html.page(map_page(og, '<figure><img src="/img/map.png" alt="A map"></figure>'), MAP).html) == ["https://news.example/img/map.png"]
+    assert html.page(f"<html><head>{og}<title>An app</title></head><body><div id=root></div></body></html>", MAP).html == ""
+    for bad in ("data:image/png;base64,iVBORw0KGgo=", "javascript:alert(1)", "ftp://news.example/map.png"):
+        assert images(html.page(map_page(f'<meta property="og:image" content="{bad}">'), MAP).html) == [], bad
+    twitter = html.page(map_page('<meta name="twitter:image" content="//cdn.example/map.jpg">'), MAP).html
+    assert images(twitter) == ["https://cdn.example/map.jpg"] and 'alt="The map"' in twitter
+    escaped = html.page(map_page('<meta property="og:image" content="/m.png?a=1&amp;b=&quot;2">'), MAP).html
+    assert images(escaped) == ['https://news.example/m.png?a=1&b="2']
+
+
+@pytest.mark.parametrize("img,real", [
+    ('<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/img/lazy.jpg" alt="Lazy">', "https://news.example/img/lazy.jpg"),
+    ('<img data-lazy-src="https://cdn.example/lazy.jpg">', "https://cdn.example/lazy.jpg"),
+    ('<img src="/img/blank.gif" data-original="/img/real.jpg">', "https://news.example/img/real.jpg"),  # a gif placeholder
+    ('<img src="" srcset="https://cdn.example/w_400,h_300/a.jpg 400w, https://cdn.example/w_1600,h_900/a.jpg 1600w,'
+     ' https://cdn.example/w_800,h_450/a.jpg 800w">', "https://cdn.example/w_1600,h_900/a.jpg"),  # the largest, commas and all
+    ('<img data-srcset="/img/a.jpg 1x, /img/a@2x.jpg 2x">', "https://news.example/img/a@2x.jpg"),
+    ('<picture><source type="image/avif" srcset="/img/p-400.avif 400w, /img/p-1600.avif 1600w"><source srcset="/img/p.jpg">'
+     '<img alt="Picture"></picture>', "https://news.example/img/p-1600.avif"),
+    ('<img src="/img/real.png" data-src="/img/other.png" srcset="/img/big.png 2x">', "https://news.example/img/real.png"),  # a real src stays
+    ('<img data-src="javascript:alert(1)" srcset="/img/safe.jpg">', "https://news.example/img/safe.jpg"),  # only http(s): the next one
+])
+def test_a_lazy_loaded_image_gets_its_real_address(img, real):
+    assert images(html.page(map_page(body=f"<figure>{img}</figure>"), MAP).html) == [real]
+
+
+def test_an_image_with_no_address_at_all_still_goes():
+    assert images(html.page(map_page(body='<figure><img src="data:image/gif;base64,R0lGOD" data-src="javascript:x()"></figure>'), MAP).html) == []

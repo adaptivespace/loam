@@ -25,6 +25,7 @@ dependencies = [
     "nh3>=0.3.8",
     "pyyaml>=6.0.4",
     "readability-lxml>=0.9",
+    "lxml>=6.1",
     "defusedxml>=0.7.1",
 ]
 
