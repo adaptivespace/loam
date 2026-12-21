@@ -51,7 +51,7 @@
   // note is changed by selecting all of it, within PASSAGE_MAX, as any selection (past it Change… is off). A field at
   // the selection, "Describe your change", or a preset, asks your chief of staff (POST /chat/changes, a request kept out
   // of Chat); the passage shimmers, with Stop, and the rest stays editable. The proposal replaces the passage as one step,
-  // the words it put in marked, with an Undo · Done bar: nothing is autosaved while the bar is untouched (lib/notesave
+  // all of it marked (#131), with an Undo · Done bar: nothing is autosaved while the bar is untouched (lib/notesave
   // `pause`); Done, leaving the note or typing saves it. Undo puts the original back, after any typing too, until you
   // leave the note or switch to Markdown. A result for a passage that changed meanwhile isn't placed: it shows, with
   // Copy. Typing inside the passage, leaving or Stop ends the request, changing nothing; one change at a time. No
@@ -102,7 +102,7 @@
   import PassagePanel from './PassagePanel.svelte';
   import ShareLink from './ShareLink.svelte';
   import { needsPoll, onItsWay, type Thread } from '../lib/chat';
-  import { changedWords, changeOff, ends, fromReading, overMax, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
+  import { changeOff, ends, fromReading, overMax, PASSAGE_MAX, placeable, PRESETS, toBody, toDoc, type Anchor } from '../lib/passage';
   import '../mockups/fonts';
 
   type Tab = 'notes' | 'types' | 'changes';
@@ -1122,7 +1122,7 @@
       return;
     }
     saver?.pause(true); // before it goes in: its own edit mustn't start the pause's commit
-    ed.place(text, changedWords(c.original, text));
+    ed.place(text);
     inline = { ...c, phase: 'placed' };
     say('Changed. Undo puts the text back; Done keeps it. Escape in the note goes to them.');
   }

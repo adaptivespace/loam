@@ -88,6 +88,15 @@ Status: accepted. Notes in chat with `@` in the first PR; the passage panel, the
 - **To achieve:** a change where the text is, taken back with one press, never saved until you've seen it, and no agent's run above the vault's level ever reaching the note.
 - **Accepting that:** a reload ends Undo (the draft keeps the changed text, which is then saved as you go on); a change whose passage you typed into meanwhile is stopped, not merged; a deletion-only change marks nothing; the request's chat can be opened by its id for 30 days but isn't listed; an old card's change can only be copied; the whole note is what the editor shows, its frontmatter left as it is, and a note over 5,000 characters is changed a part at a time.
 
+**Amendment (#131): the whole new passage marked, not only the words it put in.**
+- **Context:** after a Change… went in, only the words it added were marked (`changedWords`, a diff by words). On a rewritten paragraph that left scattered fragments, with no telling where the replaced passage started and ended, and a change that only took words out marked nothing.
+- **Facing:** the mark says what Undo would do; the text you're looking at stays readable.
+- **We decided for:** the whole new passage marked until Done or Undo: the range the editor already follows for Undo (`NoteEditor` `changing`), so the mark is exactly what Undo reverts, through your typing too. `changedWords` and `changeOf`, which only it used, are gone.
+- **This reverses:** *the words it put in are marked* (#87's amendment above), and *a deletion-only change marks nothing*: such a change now marks what's left of the passage.
+- **And neglected:** both marks, the passage and its new words in a stronger tint (two marks to tell apart, for a diff you can read in Undo anyway); a diff by characters (busier still).
+- **To achieve:** one mark with clear edges, which shows what Undo reverts.
+- **Accepting that:** the mark no longer shows which words changed: Undo, or ⌘Z, shows the original; a change that took the whole passage out marks nothing, as an empty range has nothing to mark, though the bar's Undo still puts it back.
+
 ## Y-statement
 
 - **context**: working with an agent where the text is: a passage of a note asked about or changed in a side panel, and notes added to a chat with `@`, version B on both sides (2026-11-18)

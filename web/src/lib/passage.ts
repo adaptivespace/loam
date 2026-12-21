@@ -49,18 +49,6 @@ export function toDoc(body: string, start: number, doc: string, from: number, to
   return { from: at(from), to: at(to) };
 }
 
-/** A change as one span: the words both have before and after it, and what's taken out and put in. By words and the
- *  spaces between them, so a sentence added at the end reads as one insertion. */
-export function changeOf(before: string, after: string): { head: string; out: string; in: string; tail: string } {
-  const words = (s: string) => s.match(/\s+|\S+/g) ?? [];
-  const a = words(before), b = words(after);
-  let i = 0;
-  while (i < a.length && i < b.length && a[i] === b[i]) i++;
-  let j = 0;
-  while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
-  return { head: a.slice(0, i).join(''), out: a.slice(i, a.length - j).join(''), in: b.slice(i, b.length - j).join(''), tail: a.slice(a.length - j).join('') };
-}
-
 // --- a selection in the reading view ------------------------------------------------------------------------------
 // A note you can't edit here (a vault loam only reads, an append-only note), asked about only, shows its rendered Markdown (lib/knowledge
 // renderNote), each part saying where its Markdown is: a block and a formatted part `data-src="from,to"`, a run of plain
@@ -189,36 +177,3 @@ export function changeOff(o: { editable: boolean; generated: boolean; chief: boo
  *  was asked in), where the passage is still exactly as it was asked about (`now`: its text where it is now, null when
  *  it's gone). Otherwise it's shown with Copy, and nothing is placed. */
 export const placeable = (original: string, now: string | null, same: boolean) => same && now === original;
-
-/** The words of `after` that a change put in, as ranges [from, to) of `after`, to highlight: a diff by words (LCS), each
- *  run of new words one range, the spaces around it left out. A change that only takes words out has none. */
-export function changedWords(before: string, after: string): { from: number; to: number }[] {
-  const words = (s: string) => s.match(/\s+|\S+/g) ?? [];
-  const a = words(before), b = words(after), n = a.length, m = b.length;
-  // staff-engineer: an n×m table. A passage is at most PASSAGE_MAX characters, so this is at most a few million cells;
-  // past the cap it's one range from the first changed word to the last (changeOf), which is still true, only coarser.
-  if (n * m > 4_000_000) {
-    const c = changeOf(before, after), from = c.head.length + (c.in.length - c.in.trimStart().length);
-    return c.in.trim() ? [{ from, to: from + c.in.trim().length }] : [];
-  }
-  const lcs = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-  const kept = new Array<boolean>(m).fill(false);
-  for (let i = 0, j = 0; i < n && j < m;) {
-    if (a[i] === b[j]) {
-      kept[j] = true;
-      i++;
-      j++;
-    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
-    else j++;
-  }
-  const out: { from: number; to: number }[] = [];
-  let cur: { from: number; to: number } | null = null;
-  for (let j = 0, at = 0; j < m; at += b[j++].length) {
-    if (!/\S/.test(b[j])) continue; // spaces neither start nor end a range
-    if (kept[j]) cur = null;
-    else if (cur) cur.to = at + b[j].length;
-    else out.push(cur = { from: at, to: at + b[j].length });
-  }
-  return out;
-}

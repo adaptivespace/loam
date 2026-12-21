@@ -6,7 +6,7 @@
   // marked, with its number in the margin, while its panel is open. The selection's menu: the page hears when a
   // selection settles (the pointer up, or a pause after the keys moved it; never while dragging) and when it goes or
   // moves again, and asks where it is on screen. A change in place (#87): the passage shimmers while it's asked for, and
-  // the new text goes in as one step with the words it put in marked; the editor carries both through your typing and
+  // the new text goes in as one step, all of it marked (#131); the editor carries both through your typing and
   // says when you typed inside a passage on its way, or anywhere once the change is in (`onchange`).
   import { onMount } from 'svelte';
   import { ensureSyntaxTree } from '@codemirror/language';
@@ -100,23 +100,24 @@
   });
 
   // --- a change in place (#87) ---------------------------------------------------------------------------------------
-  type Changing = { from: number; to: number; placed: boolean; words: { from: number; to: number }[] } | null;
+  type Changing = { from: number; to: number; placed: boolean; marked: boolean } | null;
   const ours = Annotation.define<boolean>(); // the change's own edits: never your typing
   const changingTo = StateEffect.define<Changing>();
-  // The passage asked about (`placed` false) or the text put in (true), and the words it put in: mapped through every
-  // edit, an insertion at either edge staying outside it.
+  // The passage asked about (`placed` false) or the text put in (true), `marked` until Done or Undo (#131): what Undo
+  // would revert. Mapped through every edit, an insertion at either edge staying outside it.
   const changing = StateField.define<Changing>({
     create: () => null,
     update(c, tr) {
       for (const e of tr.effects) if (e.is(changingTo)) return e.value;
       if (!c || !tr.docChanged) return c;
-      const span = (r: { from: number; to: number }) => ({ from: tr.changes.mapPos(r.from, 1), to: Math.max(tr.changes.mapPos(r.from, 1), tr.changes.mapPos(r.to, -1)) });
-      return { ...span(c), placed: c.placed, words: c.words.map(span).filter((w) => w.from < w.to) };
+      const from = tr.changes.mapPos(c.from, 1);
+      return { ...c, from, to: Math.max(from, tr.changes.mapPos(c.to, -1)) };
     },
     provide: (f) => EditorView.decorations.from(f, (c) => {
-      if (!c) return Decoration.none;
-      if (!c.placed) return c.from < c.to ? Decoration.set([Decoration.mark({ class: 'cm-changing' }).range(c.from, c.to)]) : Decoration.none;
-      return Decoration.set(c.words.map((w) => Decoration.mark({ class: 'cm-changed' }).range(w.from, w.to)), true);
+      // staff-engineer: a change that took the whole passage out leaves an empty range, and a mark can't be empty:
+      // nothing is marked then, and the bar's Undo still puts the original back.
+      if (!c || c.from >= c.to || (c.placed && !c.marked)) return Decoration.none;
+      return Decoration.set([Decoration.mark({ class: c.placed ? 'cm-changed' : 'cm-changing' }).range(c.from, c.to)]);
     }),
   });
   /** Your typing, told to the page: inside the passage on its way, or anywhere once the change is in. */
@@ -139,7 +140,7 @@
 
   /** The selection's range in the editor's text, as a change in place asks for it, shimmering until it's answered. */
   export function startChange(from: number, to: number) {
-    view?.dispatch({ effects: changingTo.of({ from, to, placed: false, words: [] }) });
+    view?.dispatch({ effects: changingTo.of({ from, to, placed: false, marked: false }) });
   }
   /** Where the passage asked about (or the text put in) is now, and its text; null for none. */
   export function changeRange(): { from: number; to: number; text: string } | null {
@@ -147,13 +148,13 @@
     return view && c ? { ...c, text: view.state.sliceDoc(c.from, c.to) } : null;
   }
   /** The new text in place of the passage, as one step of its own in the history (⌘Z takes it back after any later
-   *  typing), `words` (ranges of `text`) marked. */
-  export function place(text: string, words: { from: number; to: number }[]) {
+   *  typing), all of it marked. */
+  export function place(text: string) {
     const c = view?.state.field(changing);
     if (!view || !c) return;
     view.dispatch({
       changes: { from: c.from, to: c.to, insert: text }, annotations: [ours.of(true), isolateHistory.of('full')],
-      effects: changingTo.of({ from: c.from, to: c.from + text.length, placed: true, words: words.map((w) => ({ from: c.from + w.from, to: c.from + w.to })) }),
+      effects: changingTo.of({ from: c.from, to: c.from + text.length, placed: true, marked: true }),
     });
   }
   /** Undo: the text put in (wherever your typing moved it) back to `original`, exactly, the caret after it. */
@@ -166,7 +167,7 @@
   /** The passage asked about no longer shimmering, still followed through your typing (Ask about this). */
   export function stillChange() {
     const c = view?.state.field(changing);
-    if (c) view?.dispatch({ effects: changingTo.of({ ...c, placed: true, words: [] }) });
+    if (c) view?.dispatch({ effects: changingTo.of({ ...c, placed: true, marked: false }) });
   }
   /** No change in place any more: nothing shimmers or is marked. */
   export function endChange() {
@@ -259,8 +260,8 @@
     border-radius: 50%; background: var(--accent); color: var(--accent-ink); font: 600 11px / 1 var(--font);
   }
   @media (max-width: 760px) { .note-editor :global(.cm-passage-line)::before { left: -16px; width: 14px; height: 14px; font-size: 9px; } }
-  /* A change in place (#87): the passage shimmers while it's asked for (still, with reduced motion), and the words the
-     change put in are marked until you press Done or Undo. */
+  /* A change in place (#87): the passage shimmers while it's asked for (still, with reduced motion), and the whole new
+     passage is marked until you press Done or Undo (#131). */
   .note-editor :global(.cm-changing) { background: var(--paper-mark); border-radius: 2px; }
   @media (prefers-reduced-motion: no-preference) {
     .note-editor :global(.cm-changing) {
