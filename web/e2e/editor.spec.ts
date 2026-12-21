@@ -300,7 +300,7 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
   const dir = '📘 Knowledge/Concepts';
   const name = (title: string) => `${dir}/${title} ${stamp}.md`;
   const links = (t: string) => `See [[${t} ${stamp}]], [[${t} ${stamp}|the alias]] and [[${t} ${stamp}#Heading]].\n`;
-  const made = ['Old', 'Taken', 'Linker', 'New', 'Newer', 'Newest'].map(name); // whatever's left of them, deleted at the end
+  const made = ['Old', 'Taken', 'Linker', 'New', 'Newer', 'Newest', 'Last'].map(name); // whatever's left of them, deleted at the end
   const put = async (path: string, body: string) => expect((await page.request.put(at(vault, path), { headers, data: { body } })).status()).toBe(201);
   await put(name('Old'), `---\ntitle: Old ${stamp}\ntype: concept\n---\n# Heading\n\nText.\n`);
   await put(name('Taken'), 'Here already.\n');
@@ -332,12 +332,17 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
     expect((await read(page, vault, name('Linker'))).body).toBe(links('New'));
     await expect(title).toHaveValue(`New ${stamp}`);
 
-    // Typed over, then another note clicked at once: the rename was asked as the field was left, and its answer comes
-    // only once that note is open (held here). The rename, its title and the links all land; you stay where you went.
+    // Typed over, then another note clicked at once: the rename was asked as the field was left, and made, and its
+    // answer comes only once that note is open (held here). Its title and the links land too; you stay where you went.
     let release = () => {};
     const hold = () => new Promise<void>((ok) => (release = ok));
     let held = hold();
-    await page.route('**/ui/api/vaults/**', async (route) => (route.request().method() === 'PATCH' ? held.then(() => route.continue()) : route.fallback()));
+    await page.route('**/ui/api/vaults/**', async (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      const answer = await route.fetch(); // renamed on the server now; the page hears of it once released
+      await held;
+      await route.fulfill({ response: answer });
+    });
     await title.fill(`Newer ${stamp}`);
     await pane.locator('.backlinks').getByRole('link', { name: `Linker ${stamp}` }).click();
     await expect(page).toHaveURL(new RegExp(`${encodeURIComponent(`Linker ${stamp}.md`)}$`));
@@ -365,6 +370,27 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
     await expect.poll(async () => (await read(page, vault, name('Newest'))).body).toMatch(new RegExp(`^---\\ntitle: Newest ${stamp}\\ntype: concept\\n---\\n`));
     expect((await read(page, vault, name('Linker'))).body).toBe(links('Newest'));
     await expect(page).toHaveURL(/#\/settings$/);
+
+    // Typed over, then text typed in the note while the rename goes, and another note opened before its answer:
+    // leaving couldn't save that text at the old path (the note had moved), so it's saved to the renamed note, title too.
+    await page.goto(href(vault, name('Newest')));
+    await expect(title).toHaveValue(`Newest ${stamp}`);
+    held = hold();
+    await title.fill(`Last ${stamp}`);
+    const sent = page.waitForRequest((r) => r.method() === 'PATCH');
+    const editor = pane.getByRole('textbox', { name: 'The note' });
+    await editor.getByText('Text.').click(); // the title left: renamed
+    await sent;
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Typed meanwhile.');
+    await pane.locator('.backlinks').getByRole('link', { name: `Linker ${stamp}` }).click();
+    await expect(title).toHaveValue(`Linker ${stamp}`);
+    release();
+    await expect.poll(async () => (await page.request.get(at(vault, name('Last')))).status()).toBe(200);
+    await expect.poll(async () => (await read(page, vault, name('Last'))).body)
+      .toBe(`---\ntitle: Last ${stamp}\ntype: concept\n---\n# Heading\n\nText. Typed meanwhile.\n`);
+    expect((await read(page, vault, name('Linker'))).body).toBe(links('Last'));
+    await expect(page.getByRole('alert')).toHaveCount(0);
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     for (const path of made) {
