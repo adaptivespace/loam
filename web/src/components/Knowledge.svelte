@@ -472,33 +472,41 @@
         return refusal(err);
       }
     }
-    const error = await rename(s, form?.start.title ?? '');
-    if (error === null) form = null;
-    return error;
+    const r = await rename(s, form?.start.title ?? '', true);
+    if (r.why === null || r.made) form = null; // done, even when something after it wasn't: said in a toast (rename)
+    return r.made ? null : r.why;
   }
+
+  type Renamed = { why: string | null; made: boolean }; // made: renamed (or the title handed to the editor), whatever came after
 
   /** Rename or move, from its dialog or the title typed over (NoteTitle): what you typed committed first, then the file
    *  renamed (every link to it rewritten, in the same commit), then a frontmatter `title:` set to the new title. Once the
    *  rename is asked the title is written to the renamed note whether you're still on it or not; the page (`note`,
    *  `saver`, the address) is touched only while you are: `saver` is still this note's (leave() sets it null, on
-   *  another note and on leaving the page). Null when done, else why not. */
-  async function rename(s: Submit, from: string): Promise<string | null> {
+   *  another note and on leaving the page). `why` it wasn't done, or what wasn't after it, else null; said in a toast
+   *  too once the field or the dialog is gone with the note, and (`sayMade`: the dialog, which closes) when it's made. */
+  async function rename(s: Submit, from: string, sayMade = false): Promise<Renamed> {
     const old = saver, was = note;
-    if (!old || !was) return null;
+    if (!old || !was) return { why: null, made: false };
     const moving = s.path !== was.path, retitle = s.title !== from && retitled(full, s.title) !== null;
-    if (!moving && !retitle) return null;
+    if (!moving && !retitle) return { why: null, made: false };
+    /** `k`: the save that's this note's while you're on it; null: you went elsewhere before the answer. */
+    const end = (why: string | null, made: boolean, k: NoteSave | null): Renamed => {
+      if (why && (!k || saver !== k || (made && sayMade))) toast(why, { tone: 'error' });
+      return { why, made };
+    };
     await old.commit();
-    if (old.state !== 'saved') return local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.';
-    if (saver !== old && !moving) return 'You left the note before its title was saved: nothing changed.';
+    if (old.state !== 'saved') return end(local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.', false, old);
+    if (saver !== old && !moving) return end('You left the note before its title was saved: nothing changed.', false, null);
     const committed = full; // still this note's while you're on it; read nowhere else
     let n = was, keeper = old;
     if (moving) {
       try {
         n = await knowledge.rename(was.vault_id, was.path, s.path);
       } catch (err) {
-        return refusal(err);
+        return end(refusal(err), false, old);
       }
-      if (saver !== old) return titleAway(n, retitle ? s.title : null);
+      if (saver !== old) return end(await finishAway(was, n, retitle ? s.title : null), true, null);
       endInline();
       old.drop();
       keeper = saver = new NoteSave(noteUrl(n.vault_id, n.path), draftKey(n.vault_id, n.path), n, saved);
@@ -510,7 +518,7 @@
         const m = merged(committed, full, n.body); // and what you typed while it went
         if (!m.clean) {
           keeper.conflict({ base: committed, mine: (retitle && retitled(full, s.title)) || full, theirs: n });
-          return 'Renamed. What you typed meanwhile and the renamed note differ: settle it below.';
+          return end('Renamed. What you typed meanwhile and the renamed note differ: settle it below.', true, keeper);
         }
         show(m.text, raw);
       }
@@ -518,31 +526,46 @@
     const titled = retitle ? retitled(full, s.title) : null;
     if (titled !== null && raw) show(titled, true);
     else if (titled !== null) [full, front] = [titled, partsOf(titled)[0]];
-    if (full === n.body) return null;
+    if (full === n.body) return end(null, true, keeper);
     keeper.change(full);
     await keeper.commit();
-    return ['offline', 'failed', 'conflict'].includes(keeper.state) ? unsaved(keeper, moving, retitle) : null;
+    return end(['offline', 'failed', 'conflict'].includes(keeper.state) ? unsaved(keeper, moving, retitle) : null, true, keeper);
   }
 
   const unsaved = (k: NoteSave, moving: boolean, retitle: boolean) =>
     `${!retitle ? 'Renamed, but what you typed isn’t saved' : moving ? 'Renamed, but its new title isn’t saved' : 'The new title isn’t saved'}: ${k.state === 'offline' ? 'you’re offline, it’s kept here' : k.state === 'conflict' ? 'the note changed elsewhere' : k.error || 'try again'}.`;
 
-  /** The rename went while you went elsewhere: the title written to the renamed note all the same, by a save of its own
-   *  (its draft kept when it can't be made, for when you open it); said in a toast, the field being gone. */
-  async function titleAway(n: Note, title: string | null): Promise<string | null> {
-    const titled = title === null ? null : retitled(n.body, title);
-    if (titled === null || titled === n.body) return null;
-    const k = new NoteSave(noteUrl(n.vault_id, n.path), draftKey(n.vault_id, n.path), n, (m) => knowledge.keep(m));
-    k.change(titled);
-    await k.leave();
-    if (k.state === 'saved') return null;
-    const why = unsaved(k, true, true);
-    toast(why, { tone: 'error' });
+  /** The rename's answer came once you'd gone elsewhere: what you typed meanwhile and the title written to the renamed
+   *  note all the same, by a save of its own. What you typed is the old path's draft: leaving saved it there, refused
+   *  with the note moved. One that doesn't merge with the renamed note waits as the new path's draft, from an older
+   *  version (as takeTheirs' Undo), so opening the note shows the two. Why not saved, else null. */
+  async function finishAway(was: Note, n: Note, title: string | null): Promise<string | null> {
+    const from = draftKey(was.vault_id, was.path), to = draftKey(n.vault_id, n.path);
+    const d = await drafts.get(from);
+    let text = n.body;
+    if (d && d.text !== n.body) {
+      const m = merged(d.base, d.text, n.body);
+      if (!m.clean) {
+        await drafts.put({ key: to, text: (title !== null && retitled(d.text, title)) || d.text, etag: '', base: d.base, at: new Date().toISOString() });
+        await drafts.del(from);
+        return 'Renamed. What you typed meanwhile and the renamed note differ: open it to settle them.';
+      }
+      text = m.text;
+    }
+    const titled = (title !== null && retitled(text, title)) || text;
+    let why: string | null = null;
+    if (titled !== n.body) {
+      const k = new NoteSave(noteUrl(n.vault_id, n.path), to, n, (m) => knowledge.keep(m));
+      k.change(titled);
+      await k.leave(); // its draft kept, under the new path, when it can't be saved
+      if (k.state !== 'saved') why = unsaved(k, true, title !== null);
+    }
+    if (d) await drafts.del(from);
     return why;
   }
 
   const renameTo = (title: string) =>
-    note ? rename({ vault: note.vault_id, path: pathFor(note.path.split('/').slice(0, -1).join('/'), title), title, type: null }, note.title) : Promise.resolve(null);
+    note ? rename({ vault: note.vault_id, path: pathFor(note.path.split('/').slice(0, -1).join('/'), title), title, type: null }, note.title).then((r) => r.why) : Promise.resolve(null);
 
   // --- Start writing (#90) ---------------------------------------------------------------------------------------------
 
