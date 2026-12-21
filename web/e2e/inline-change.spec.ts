@@ -109,8 +109,8 @@ async function askChange(page: Page, s: Setup, change: string, preset = true, ty
   await expect(bar(page).getByRole('button', { name: 'Stop' })).toBeVisible();
 }
 
-/** The orchestrator's and the runner's part: the waiting turn's run, `quoted` in its prompt; `propose` its change; then
- *  its reply. */
+/** The orchestrator's and the runner's part: the waiting turn's run, `quoted` in its prompt; `propose` its change ('':
+ *  the passage taken out); then its reply. */
 async function run(s: Setup, reply: string, propose?: string, quoted = PASSAGE) {
   const started = await s.starter.post(`/api/v1/agents/${s.id}/runs`, { headers: s.auth });
   expect(started.status(), await started.text()).toBe(201);
@@ -119,7 +119,7 @@ async function run(s: Setup, reply: string, propose?: string, quoted = PASSAGE) 
   const bundle = await (await s.starter.get(`/api/v1/runs/${r.run_id}/bundle`, { headers: own })).json();
   expect(bundle.prompt).toContain(`> ${quoted}\n`);
   expect(bundle.prompt).toContain('change to the passage in place');
-  if (propose) expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: propose } })).status()).toBe(200);
+  if (propose !== undefined) expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: propose } })).status()).toBe(200);
   expect((await s.starter.post(`/api/v1/runs/${r.run_id}/end`, { headers: s.auth, data: { status: 'ok', reply } })).status()).toBe(200);
 }
 
@@ -198,6 +198,24 @@ test('⌘J, Enter, Make shorter: changed in place, nothing saved until Done; Und
   }
 });
 
+test('a change that takes the whole passage out marks nothing, and Undo puts it back (#131)', async ({ page, playwright, baseURL }) => {
+  test.setTimeout(60_000);
+  const s = await setUp(page, playwright, baseURL, 'emptied');
+  try {
+    await askChange(page, s, 'Remove this sentence', false);
+    await run(s, 'Took it out.', '');
+    const editor = editorOf(page);
+    await expect(editor).not.toContainText(PASSAGE);
+    await expect(bar(page).getByRole('button', { name: 'Done' })).toBeVisible();
+    await expect(page.locator('.cm-changed')).toHaveCount(0); // an empty passage: nothing to mark, and nothing thrown
+    await bar(page).getByRole('button', { name: 'Undo' }).click();
+    await expect(editor).toContainText(`something. ${PASSAGE} Written`);
+    await expect(bar(page)).toHaveCount(0);
+  } finally {
+    await tearDown(page, s);
+  }
+});
+
 test('typing elsewhere while waiting stays, and the change lands where the passage moved to', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'elsewhere');
@@ -262,6 +280,7 @@ test('Stop, typing inside the passage and leaving the note each end the request 
     await run(s, 'It is short already.');
     await expect(bar(page)).toContainText('It is short already.');
     await expect(editorOf(page)).toContainText(PASSAGE);
+    await expect(page.locator('.cm-changed')).toHaveCount(0); // followed for Ask about this, never marked
     await bar(page).getByRole('button', { name: 'Ask about this' }).click();
     const panel = page.getByRole('complementary', { name: 'About this passage' });
     await expect(panel.locator('blockquote')).toContainText(PASSAGE);
