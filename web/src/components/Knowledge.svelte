@@ -160,8 +160,7 @@
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('pagehide', onHide);
-      endInline();
-      void saver?.leave();
+      leave(); // `saver` null too: a rename on its way sees the page is gone (rename)
     };
   });
 
@@ -478,16 +477,20 @@
     return error;
   }
 
+  /** Rename or move, from its dialog or the title typed over (NoteTitle): what you typed committed first, then the file
+   *  renamed (every link to it rewritten, in the same commit), then a frontmatter `title:` set to the new title. Once the
+   *  rename is asked the title is written to the renamed note whether you're still on it or not; the page (`note`,
+   *  `saver`, the address) is touched only while you are: `saver` is still this note's (leave() sets it null, on
+   *  another note and on leaving the page). Null when done, else why not. */
   async function rename(s: Submit, from: string): Promise<string | null> {
     const old = saver, was = note;
     if (!old || !was) return null;
     const moving = s.path !== was.path, retitle = s.title !== from && retitled(full, s.title) !== null;
     if (!moving && !retitle) return null;
-    if (moving) endInline();
     await old.commit();
-    if (saver !== old) return null;
     if (old.state !== 'saved') return local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.';
-    const committed = full;
+    if (saver !== old && !moving) return 'You left the note before its title was saved: nothing changed.';
+    const committed = full; // still this note's while you're on it; read nowhere else
     let n = was, keeper = old;
     if (moving) {
       try {
@@ -495,13 +498,22 @@
       } catch (err) {
         return refusal(err);
       }
-      if (saver !== old) return null;
+      if (saver !== old) return titleAway(n, retitle ? s.title : null);
+      endInline();
       old.drop();
       keeper = saver = new NoteSave(noteUrl(n.vault_id, n.path), draftKey(n.vault_id, n.path), n, saved);
       note = n;
       asking = null;
       location.hash = noteHref(n.vault_id, n.path);
-      if (n.body !== committed) show(full === committed ? n.body : merged(committed, full, n.body).text, raw);
+      if (n.body !== committed && full === committed) show(n.body, raw); // its own links to itself, rewritten
+      else if (n.body !== committed) {
+        const m = merged(committed, full, n.body); // and what you typed while it went
+        if (!m.clean) {
+          keeper.conflict({ base: committed, mine: (retitle && retitled(full, s.title)) || full, theirs: n });
+          return 'Renamed. What you typed meanwhile and the renamed note differ: settle it below.';
+        }
+        show(m.text, raw);
+      }
     }
     const titled = retitle ? retitled(full, s.title) : null;
     if (titled !== null && raw) show(titled, true);
@@ -509,7 +521,24 @@
     if (full === n.body) return null;
     keeper.change(full);
     await keeper.commit();
-    return null;
+    return ['offline', 'failed', 'conflict'].includes(keeper.state) ? unsaved(keeper, moving, retitle) : null;
+  }
+
+  const unsaved = (k: NoteSave, moving: boolean, retitle: boolean) =>
+    `${!retitle ? 'Renamed, but what you typed isn’t saved' : moving ? 'Renamed, but its new title isn’t saved' : 'The new title isn’t saved'}: ${k.state === 'offline' ? 'you’re offline, it’s kept here' : k.state === 'conflict' ? 'the note changed elsewhere' : k.error || 'try again'}.`;
+
+  /** The rename went while you went elsewhere: the title written to the renamed note all the same, by a save of its own
+   *  (its draft kept when it can't be made, for when you open it); said in a toast, the field being gone. */
+  async function titleAway(n: Note, title: string | null): Promise<string | null> {
+    const titled = title === null ? null : retitled(n.body, title);
+    if (titled === null || titled === n.body) return null;
+    const k = new NoteSave(noteUrl(n.vault_id, n.path), draftKey(n.vault_id, n.path), n, (m) => knowledge.keep(m));
+    k.change(titled);
+    await k.leave();
+    if (k.state === 'saved') return null;
+    const why = unsaved(k, true, true);
+    toast(why, { tone: 'error' });
+    return why;
   }
 
   const renameTo = (title: string) =>
