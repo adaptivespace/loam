@@ -83,7 +83,7 @@
     type FiledNote, type Folder, type Heading, type Note, type NoteSource, type Order, type Vault,
   } from '../lib/knowledge';
   import { heldLink, knowledge, type Found } from '../lib/knowledge.svelte';
-  import { closingSections, editableIn, frontOf, linkTarget, merged, newNote, partsOf, resolver, sides, systemNote, under, type Submit } from '../lib/noteedit';
+  import { closingSections, editableIn, frontOf, linkTarget, merged, newNote, partsOf, pathFor, resolver, retitled, sides, systemNote, under, type Submit } from '../lib/noteedit';
   import { NoteSave } from '../lib/notesave.svelte';
   import { tagStore } from '../lib/tagstore.svelte';
   import { toast } from '../lib/toasts.svelte';
@@ -95,6 +95,7 @@
   import NoteConflict from './NoteConflict.svelte';
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
+  import NoteTitle from './NoteTitle.svelte';
   import NotesImport from './NotesImport.svelte';
   import NotesBacklog from './NotesBacklog.svelte';
   import OrganiseNotes from './OrganiseNotes.svelte';
@@ -459,8 +460,9 @@
     } } });
   }
 
+  const refusal = (err: unknown) => (err instanceof HttpError && err.status === 409 ? 'There’s a note at this path already.' : err instanceof Error ? err.message : 'Try again.');
+
   async function submitForm(s: Submit): Promise<string | null> {
-    const why = (err: unknown) => (err instanceof HttpError && err.status === 409 ? 'There’s a note at this path already.' : err instanceof Error ? err.message : 'Try again.');
     if (form?.mode === 'new') {
       try {
         const n = await knowledge.create(s.vault, s.path, newNote(s.title, s.type, vaultOf(s.vault)?.tag ?? null, board.today()));
@@ -468,21 +470,50 @@
         location.hash = noteHref(n.vault_id, n.path);
         return null;
       } catch (err) {
-        return why(err);
+        return refusal(err);
       }
     }
-    if (!note || s.path === note.path) return (form = null);
-    await saver?.commit();
-    if (saver && saver.state !== 'saved') return local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.';
-    try {
-      const n = await knowledge.rename(note.vault_id, note.path, s.path);
-      form = null;
-      location.hash = noteHref(n.vault_id, n.path);
-      return null;
-    } catch (err) {
-      return err instanceof HttpError && err.status === 422 ? err.message : why(err);
-    }
+    const error = await rename(s, form?.start.title ?? '');
+    if (error === null) form = null;
+    return error;
   }
+
+  async function rename(s: Submit, from: string): Promise<string | null> {
+    const old = saver, was = note;
+    if (!old || !was) return null;
+    const moving = s.path !== was.path, retitle = s.title !== from && retitled(full, s.title) !== null;
+    if (!moving && !retitle) return null;
+    if (moving) endInline();
+    await old.commit();
+    if (saver !== old) return null;
+    if (old.state !== 'saved') return local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.';
+    const committed = full;
+    let n = was, keeper = old;
+    if (moving) {
+      try {
+        n = await knowledge.rename(was.vault_id, was.path, s.path);
+      } catch (err) {
+        return refusal(err);
+      }
+      if (saver !== old) return null;
+      old.drop();
+      keeper = saver = new NoteSave(noteUrl(n.vault_id, n.path), draftKey(n.vault_id, n.path), n, saved);
+      note = n;
+      asking = null;
+      location.hash = noteHref(n.vault_id, n.path);
+      if (n.body !== committed) show(full === committed ? n.body : merged(committed, full, n.body).text, raw);
+    }
+    const titled = retitle ? retitled(full, s.title) : null;
+    if (titled !== null && raw) show(titled, true);
+    else if (titled !== null) [full, front] = [titled, partsOf(titled)[0]];
+    if (full === n.body) return null;
+    keeper.change(full);
+    await keeper.commit();
+    return null;
+  }
+
+  const renameTo = (title: string) =>
+    note ? rename({ vault: note.vault_id, path: pathFor(note.path.split('/').slice(0, -1).join('/'), title), title, type: null }, note.title) : Promise.resolve(null);
 
   // --- Start writing (#90) ---------------------------------------------------------------------------------------------
 
@@ -1545,7 +1576,7 @@
             </div>
             <!-- Share from ⋯: the link's box shows here once it's made (ShareLink without its own button). -->
             {#if canShare}{#key `${note.vault_id}:${note.path}`}<div class="sharing"><ShareLink bind:this={shareRef} button={false} note={toShare} /></div>{/key}{/if}
-            <h1>{note.title}</h1>
+            {#if editing}<NoteTitle title={note.title} onrename={renameTo} />{:else}<h1>{note.title}</h1>{/if}
             {#if note.frontmatter_invalid}<p class="notice warn">Its frontmatter can’t be read: the details at the end may be missing something.</p>{/if}
             {#if note.truncated}
               <p class="notice">{local ? 'This note is over 2 MB, too large to open here.' : 'This note is over 2 MB: open it in Obsidian.'}</p>
@@ -1858,7 +1889,7 @@
   .pick { margin: 30vh auto 0; text-align: center; font: italic 400 var(--read-fs) / 1.6 var(--serif); color: var(--paper-muted); }
   .reading { display: flex; justify-content: center; gap: var(--s6); padding: var(--read-pad); }
   article { flex: 0 1 33em; min-width: 0; font: 400 var(--read-fs) / 1.6 var(--serif); letter-spacing: -0.01em; }
-  article h1 { margin: 0 0 0.3em; font-size: var(--read-h1); font-weight: 500; line-height: 1.2; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
+  article h1, article :global(h1.note-title) { margin: 0 0 0.3em; font-size: var(--read-h1); font-weight: 500; line-height: 1.2; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
   .kind { margin: 0 0 var(--s2); font: 400 var(--fs-md) / 1.4 var(--font); color: var(--paper-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
   .front { margin: 0 0 2em; font: 400 var(--fs-md) / 1.4 var(--font); color: var(--paper-muted); display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
   .front a, :is(.body, .colophon) :global(a), .outline a { color: var(--paper-ink); text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }
