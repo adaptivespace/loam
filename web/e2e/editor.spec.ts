@@ -337,9 +337,11 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
     let release = () => {};
     const hold = () => new Promise<void>((ok) => (release = ok));
     let held = hold();
+    let renamed = () => {}; // the server has made the rename (its answer not yet given to the page)
     await page.route('**/ui/api/vaults/**', async (route) => {
       if (route.request().method() !== 'PATCH') return route.fallback();
       const answer = await route.fetch(); // renamed on the server now; the page hears of it once released
+      renamed();
       await held;
       await route.fulfill({ response: answer });
     });
@@ -377,10 +379,10 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
     await expect(title).toHaveValue(`Newest ${stamp}`);
     held = hold();
     await title.fill(`Last ${stamp}`);
-    const sent = page.waitForRequest((r) => r.method() === 'PATCH');
+    const onServer = new Promise<void>((ok) => (renamed = ok));
     const editor = pane.getByRole('textbox', { name: 'The note' });
     await editor.getByText('Text.').click(); // the title left: renamed
-    await sent;
+    await onServer; // typed, and left, only once the old path is gone: leaving's save there is refused
     await page.keyboard.press('End');
     await page.keyboard.type(' Typed meanwhile.');
     await pane.locator('.backlinks').getByRole('link', { name: `Linker ${stamp}` }).click();
@@ -391,6 +393,7 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
       .toBe(`---\ntitle: Last ${stamp}\ntype: concept\n---\n# Heading\n\nText. Typed meanwhile.\n`);
     expect((await read(page, vault, name('Linker'))).body).toBe(links('Last'));
     await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.locator('.toast.error')).toHaveCount(0); // nothing said in a toast either (Toasts.svelte)
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     for (const path of made) {
