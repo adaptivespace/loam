@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Entry } from './knowledge';
-import { closingSections, compare, editableIn, fileTitle, folderPath, folders, frontOf, kinds, linkTarget, merged, newNote, partsOf, pathFor, resolver, sides, systemNote, under } from './noteedit';
+import { closingSections, compare, editableIn, fileTitle, folderPath, folders, frontOf, kinds, linkTarget, merged, newNote, partsOf, pathFor, resolver, retitled, sides, systemNote, under } from './noteedit';
 
 const entry = (path: string, type: string | null = null): Entry =>
   ({ path, title: path.split('/').pop()!.replace(/\.md$/, ''), type, tags: [], updated: null, etag: 'e', conflict: false });
@@ -167,6 +167,32 @@ describe('a new note', () => {
       .toBe('---\ntitle: Resulting\ntype: concept\ncreated: 2026-10-26\nupdated: 2026-10-26\ntags: [personal]\n---\n');
     expect(newNote('Why: it works', null, null, '2026-10-26')).toBe('---\ntitle: "Why: it works"\ncreated: 2026-10-26\nupdated: 2026-10-26\n---\n'); // a vault without a tag: no tags line
     expect(newNote('true', null, 'a b', '2026-10-26')).toContain('title: "true"');
+  });
+});
+
+describe('a title typed over', () => {
+  it('replaces the frontmatter’s title, and nothing else of the file', () => {
+    expect(retitled('---\ntitle: Old\ntype: concept\n---\nText with title: Old.\n', 'New: one'))
+      .toBe('---\ntitle: "New: one"\ntype: concept\n---\nText with title: Old.\n');
+    expect(retitled('---\r\ntype: x\r\ntitle:   Old  \r\n---\r\nText\r\n', 'New')).toBe('---\r\ntype: x\r\ntitle: New\r\n---\r\nText\r\n');
+    expect(retitled('---\ntitle: >\n  Folded\n  old\ntags: [a]\n---\n', 'New')).toBe('---\ntitle: New\ntags: [a]\n---\n');
+  });
+  it('takes the whole of a title on several lines, and every title: there, so no line of the old one is left', () => {
+    // A block scalar with a blank line in it; the blank line before the next key stays.
+    expect(retitled('---\ntitle: |\n  a\n\n  b\n\ntype: x\n---\nText\n', 'New')).toBe('---\ntitle: New\n\ntype: x\n---\nText\n');
+    // A list at column 0, and an empty item in it.
+    expect(retitled('---\ntitle:\n- a\n-\n- b\ntype: x\n---\n', 'New')).toBe('---\ntitle: New\ntype: x\n---\n');
+    // The key twice: PyYAML reads the last, so both say the new title.
+    expect(retitled('---\ntitle: A\ntype: x\ntitle: B\n---\n', 'New')).toBe('---\ntitle: New\ntype: x\ntitle: New\n---\n');
+    // CRLF, a block scalar with a blank line in it.
+    expect(retitled('---\r\ntitle: |\r\n  a\r\n\r\n  b\r\ntype: x\r\n---\r\n', 'New')).toBe('---\r\ntitle: New\r\ntype: x\r\n---\r\n');
+    // Not a title's: a nested key, and the closing line.
+    expect(retitled('---\nmeta:\n  title: x\ntitle: |\n  a\n---\n', 'New')).toBe('---\nmeta:\n  title: x\ntitle: New\n---\n');
+  });
+  it('leaves a file without a title in its frontmatter as it is: the title is the file’s name', () => {
+    expect(retitled('Just text\ntitle: no\n', 'New')).toBeNull();
+    expect(retitled('---\ntype: concept\n---\ntitle: in the text\n', 'New')).toBeNull();
+    expect(retitled('---\nsubtitle: x\n---\n', 'New')).toBeNull();
   });
 });
 

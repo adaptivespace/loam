@@ -83,7 +83,7 @@
     type FiledNote, type Folder, type Heading, type Note, type NoteSource, type Order, type Vault,
   } from '../lib/knowledge';
   import { heldLink, knowledge, type Found } from '../lib/knowledge.svelte';
-  import { closingSections, editableIn, frontOf, linkTarget, merged, newNote, partsOf, resolver, sides, systemNote, under, type Submit } from '../lib/noteedit';
+  import { closingSections, editableIn, frontOf, linkTarget, merged, newNote, partsOf, pathFor, resolver, retitled, sides, systemNote, under, type Submit } from '../lib/noteedit';
   import { NoteSave } from '../lib/notesave.svelte';
   import { tagStore } from '../lib/tagstore.svelte';
   import { toast } from '../lib/toasts.svelte';
@@ -95,6 +95,7 @@
   import NoteConflict from './NoteConflict.svelte';
   import type NoteEditor from './NoteEditor.svelte';
   import NoteForm from './NoteForm.svelte';
+  import NoteTitle from './NoteTitle.svelte';
   import NotesImport from './NotesImport.svelte';
   import NotesBacklog from './NotesBacklog.svelte';
   import OrganiseNotes from './OrganiseNotes.svelte';
@@ -159,8 +160,7 @@
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('pagehide', onHide);
-      endInline();
-      void saver?.leave();
+      leave(); // `saver` null too: a rename on its way sees the page is gone (rename)
     };
   });
 
@@ -459,8 +459,9 @@
     } } });
   }
 
+  const refusal = (err: unknown) => (err instanceof HttpError && err.status === 409 ? 'There’s a note at this path already.' : err instanceof Error ? err.message : 'Try again.');
+
   async function submitForm(s: Submit): Promise<string | null> {
-    const why = (err: unknown) => (err instanceof HttpError && err.status === 409 ? 'There’s a note at this path already.' : err instanceof Error ? err.message : 'Try again.');
     if (form?.mode === 'new') {
       try {
         const n = await knowledge.create(s.vault, s.path, newNote(s.title, s.type, vaultOf(s.vault)?.tag ?? null, board.today()));
@@ -468,21 +469,103 @@
         location.hash = noteHref(n.vault_id, n.path);
         return null;
       } catch (err) {
-        return why(err);
+        return refusal(err);
       }
     }
-    if (!note || s.path === note.path) return (form = null);
-    await saver?.commit();
-    if (saver && saver.state !== 'saved') return local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.';
-    try {
-      const n = await knowledge.rename(note.vault_id, note.path, s.path);
-      form = null;
-      location.hash = noteHref(n.vault_id, n.path);
-      return null;
-    } catch (err) {
-      return err instanceof HttpError && err.status === 422 ? err.message : why(err);
-    }
+    const r = await rename(s, form?.start.title ?? '', true);
+    if (r.why === null || r.made) form = null; // done, even when something after it wasn't: said in a toast (rename)
+    return r.made ? null : r.why;
   }
+
+  type Renamed = { why: string | null; made: boolean }; // made: renamed (or the title handed to the editor), whatever came after
+
+  /** Rename or move, from its dialog or the title typed over (NoteTitle): what you typed committed first, then the file
+   *  renamed (every link to it rewritten, in the same commit), then a frontmatter `title:` set to the new title. Once the
+   *  rename is asked the title is written to the renamed note whether you're still on it or not; the page (`note`,
+   *  `saver`, the address) is touched only while you are: `saver` is still this note's (leave() sets it null, on
+   *  another note and on leaving the page). `why` it wasn't done, or what wasn't after it, else null; said in a toast
+   *  too once the field or the dialog is gone with the note, and (`sayMade`: the dialog, which closes) when it's made. */
+  async function rename(s: Submit, from: string, sayMade = false): Promise<Renamed> {
+    const old = saver, was = note;
+    if (!old || !was) return { why: null, made: false };
+    const moving = s.path !== was.path, retitle = s.title !== from && retitled(full, s.title) !== null;
+    if (!moving && !retitle) return { why: null, made: false };
+    /** `k`: the save that's this note's while you're on it; null: you went elsewhere before the answer. */
+    const end = (why: string | null, made: boolean, k: NoteSave | null): Renamed => {
+      if (why && (!k || saver !== k || (made && sayMade))) toast(why, { tone: 'error' });
+      return { why, made };
+    };
+    await old.commit();
+    if (old.state !== 'saved') return end(local ? 'Save your changes first.' : 'Save your changes first: they haven’t reached GitHub yet.', false, old);
+    if (saver !== old && !moving) return end('You left the note before its title was saved: nothing changed.', false, null);
+    const committed = full; // still this note's while you're on it; read nowhere else
+    let n = was, keeper = old;
+    if (moving) {
+      try {
+        n = await knowledge.rename(was.vault_id, was.path, s.path);
+      } catch (err) {
+        return end(refusal(err), false, old);
+      }
+      if (saver !== old) return end(await finishAway(was, n, retitle ? s.title : null), true, null);
+      endInline();
+      old.drop();
+      keeper = saver = new NoteSave(noteUrl(n.vault_id, n.path), draftKey(n.vault_id, n.path), n, saved);
+      note = n;
+      asking = null;
+      location.hash = noteHref(n.vault_id, n.path);
+      if (n.body !== committed && full === committed) show(n.body, raw); // its own links to itself, rewritten
+      else if (n.body !== committed) {
+        const m = merged(committed, full, n.body); // and what you typed while it went
+        if (!m.clean) {
+          keeper.conflict({ base: committed, mine: (retitle && retitled(full, s.title)) || full, theirs: n });
+          return end('Renamed. What you typed meanwhile and the renamed note differ: settle it below.', true, keeper);
+        }
+        show(m.text, raw);
+      }
+    }
+    const titled = retitle ? retitled(full, s.title) : null;
+    if (titled !== null && raw) show(titled, true);
+    else if (titled !== null) [full, front] = [titled, partsOf(titled)[0]];
+    if (full === n.body) return end(null, true, keeper);
+    keeper.change(full);
+    await keeper.commit();
+    return end(['offline', 'failed', 'conflict'].includes(keeper.state) ? unsaved(keeper, moving, retitle) : null, true, keeper);
+  }
+
+  const unsaved = (k: NoteSave, moving: boolean, retitle: boolean) =>
+    `${!retitle ? 'Renamed, but what you typed isn’t saved' : moving ? 'Renamed, but its new title isn’t saved' : 'The new title isn’t saved'}: ${k.state === 'offline' ? 'you’re offline, it’s kept here' : k.state === 'conflict' ? 'the note changed elsewhere' : k.error || 'try again'}.`;
+
+  /** The rename's answer came once you'd gone elsewhere: what you typed meanwhile and the title written to the renamed
+   *  note all the same, by a save of its own. What you typed is the old path's draft: leaving saved it there, refused
+   *  with the note moved. One that doesn't merge with the renamed note waits as the new path's draft, from an older
+   *  version (as takeTheirs' Undo), so opening the note shows the two. Why not saved, else null. */
+  async function finishAway(was: Note, n: Note, title: string | null): Promise<string | null> {
+    const from = draftKey(was.vault_id, was.path), to = draftKey(n.vault_id, n.path);
+    const d = await drafts.get(from);
+    let text = n.body;
+    if (d && d.text !== n.body) {
+      const m = merged(d.base, d.text, n.body);
+      if (!m.clean) {
+        await drafts.put({ key: to, text: (title !== null && retitled(d.text, title)) || d.text, etag: '', base: d.base, at: new Date().toISOString() });
+        await drafts.del(from);
+        return 'Renamed. What you typed meanwhile and the renamed note differ: open it to settle them.';
+      }
+      text = m.text;
+    }
+    const titled = (title !== null && retitled(text, title)) || text;
+    let why: string | null = null;
+    if (titled !== n.body) {
+      const k = new NoteSave(noteUrl(n.vault_id, n.path), to, n, (m) => knowledge.keep(m));
+      k.change(titled);
+      await k.leave(); // its draft kept, under the new path, when it can't be saved
+      if (k.state !== 'saved') why = unsaved(k, true, title !== null);
+    }
+    if (d) await drafts.del(from);
+    return why;
+  }
+
+  const renameTo = (title: string) =>
+    note ? rename({ vault: note.vault_id, path: pathFor(note.path.split('/').slice(0, -1).join('/'), title), title, type: null }, note.title).then((r) => r.why) : Promise.resolve(null);
 
   // --- Start writing (#90) ---------------------------------------------------------------------------------------------
 
@@ -1545,7 +1628,7 @@
             </div>
             <!-- Share from ⋯: the link's box shows here once it's made (ShareLink without its own button). -->
             {#if canShare}{#key `${note.vault_id}:${note.path}`}<div class="sharing"><ShareLink bind:this={shareRef} button={false} note={toShare} /></div>{/key}{/if}
-            <h1>{note.title}</h1>
+            {#if editing}<NoteTitle title={note.title} onrename={renameTo} />{:else}<h1>{note.title}</h1>{/if}
             {#if note.frontmatter_invalid}<p class="notice warn">Its frontmatter can’t be read: the details at the end may be missing something.</p>{/if}
             {#if note.truncated}
               <p class="notice">{local ? 'This note is over 2 MB, too large to open here.' : 'This note is over 2 MB: open it in Obsidian.'}</p>
@@ -1858,7 +1941,7 @@
   .pick { margin: 30vh auto 0; text-align: center; font: italic 400 var(--read-fs) / 1.6 var(--serif); color: var(--paper-muted); }
   .reading { display: flex; justify-content: center; gap: var(--s6); padding: var(--read-pad); }
   article { flex: 0 1 33em; min-width: 0; font: 400 var(--read-fs) / 1.6 var(--serif); letter-spacing: -0.01em; }
-  article h1 { margin: 0 0 0.3em; font-size: var(--read-h1); font-weight: 500; line-height: 1.2; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
+  article h1, article :global(h1.note-title) { margin: 0 0 0.3em; font-size: var(--read-h1); font-weight: 500; line-height: 1.2; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
   .kind { margin: 0 0 var(--s2); font: 400 var(--fs-md) / 1.4 var(--font); color: var(--paper-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
   .front { margin: 0 0 2em; font: 400 var(--fs-md) / 1.4 var(--font); color: var(--paper-muted); display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
   .front a, :is(.body, .colophon) :global(a), .outline a { color: var(--paper-ink); text-decoration: underline 1px var(--line-strong); text-underline-offset: 3px; }

@@ -245,6 +245,19 @@ export function newNote(title: string, type: string | null, tag: string | null, 
     ...(tag ? [`tags: [${yamlText(tag)}]`] : []), '---', ''].join('\n');
 }
 
+// A frontmatter's `title:` and the lines its value goes on: indented ones (a block scalar, blank lines inside it too: only
+// those another indented line follows) and a list's `- ` items at column 0. Every one of them: PyYAML takes a key's
+// last, so a duplicate left as it was would keep the old heading. staff-engineer: a line scan, not a YAML parser (none
+// in the web build); a frontmatter it can't follow is one the server couldn't read either.
+const TITLE_LINES = /^title:[^\n]*?(\r?\n)(?:(?:[ \t]*\r?\n)*(?:[ \t]+\S|-[ \t]|-\r?$)[^\n]*\n)*/gm;
+
+/** The file with its frontmatter's title set to `title` (each `title:` there, CRLF kept); null when it has none. */
+export function retitled(file: string, title: string): string | null {
+  const [front, rest] = frontOf(file);
+  if (front.search(TITLE_LINES) < 0) return null;
+  return front.replace(TITLE_LINES, (_, nl: string) => `title: ${yamlText(title.trim())}${nl}`) + rest;
+}
+
 // --- links ---------------------------------------------------------------------------------------------------------------
 
 const key = (s: string) => s.trim().normalize('NFC').toLowerCase().replace(/\.md$/, '');
