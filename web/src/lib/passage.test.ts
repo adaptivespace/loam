@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { noteHtml } from './knowledge';
 import { frontOf, partsOf } from './noteedit';
-import { changedWords, changeOff, changeOf, fromReading, overMax, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc } from './passage';
+import { changeOff, fromReading, overMax, placeable, NOT_FOUND, NOT_ONCE, ONE_BLOCK, toBody, toDoc } from './passage';
 
 const FRONT = '---\ntitle: Decision memory\n---\n';
 const REST = '🧩 Teams forget why. A decision log keeps the reasons. It costs five minutes.\n';
@@ -69,14 +69,6 @@ describe('a note whose closing sections are outside the editor (#118)', () => {
     const got = toBody(crlf, f.length, doc, from, to, e)!;
     expect(got.passage).toBe(t.slice(t.indexOf('🧩')));
     expect(toDoc(crlf, f.length, doc, got.from, got.to, e)).toEqual({ from, to });
-  });
-});
-
-describe('a change as one span', () => {
-  it('keeps the words both have and marks what is taken out and put in', () => {
-    expect(changeOf('A log keeps the reasons. It costs five minutes.', 'A log keeps the reasons. Written at the time, it costs five minutes.'))
-      .toEqual({ head: 'A log keeps the reasons. ', out: 'It', in: 'Written at the time, it', tail: ' costs five minutes.' });
-    expect(changeOf('Short.', 'Short. And more.')).toEqual({ head: 'Short.', out: '', in: ' And more.', tail: '' });
   });
 });
 
@@ -270,24 +262,6 @@ describe('a selection in the reading view as a range of the whole file', () => {
 });
 
 describe('a change in place', () => {
-  it('highlights the words a change put in, each run one range, never the spaces around it', () => {
-    const before = 'A decision log keeps teh reasons next to the outcome.';
-    const after = 'A decision log keeps the reasons beside the outcome.';
-    expect(changedWords(before, after).map((r) => after.slice(r.from, r.to))).toEqual(['the', 'beside']);
-    expect(changedWords('One two three.', 'One, two and three.').map((r) => [r.from, r.to])).toEqual([[0, 4], [9, 12]]);
-    expect(changedWords('Keep it all here.', 'Keep it here.')).toEqual([]); // only taken out: nothing to mark
-    expect(changedWords('', 'All new words')).toEqual([{ from: 0, to: 13 }]); // spaces inside a run stay in it
-    expect(changedWords('Same.', 'Same.')).toEqual([]);
-  });
-
-  it('is one range from the first new word to the last past its cap, still true', () => {
-    const before = Array.from({ length: 2100 }, (_, i) => `w${i}`).join(' ');
-    const after = before.replace('w5 ', 'x5 ').replace('w2000', 'x2000');
-    const got = changedWords(before, after);
-    expect(got).toHaveLength(1);
-    expect(after.slice(got[0].from, got[0].to)).toMatch(/^x5 .* x2000$/);
-  });
-
   it('counts a selection for its 5,000 characters as loam does: the note’s own line endings, code points', () => {
     const lines = Array.from({ length: 100 }, () => 'x'.repeat(49)), doc = `${lines.join('\n')}\n`; // 5,000 in the editor
     expect(doc.length).toBe(5_000);

@@ -3,11 +3,11 @@ import { expect, freshCode, test } from './fixtures';
 import { writeHeaders } from './helpers';
 
 // A change in place (#87): select text in a note, Change… (or ⌘J, Enter), a preset or your words, and your chief of
-// staff's proposal replaces the passage as one step, its new words marked, with Undo · Done. Nothing is saved while the
-// bar is untouched; Done saves; Undo puts the original back, after typing elsewhere too. Stop, typing inside the passage
-// and leaving the note end the request and change nothing; typing elsewhere doesn't. No proposal: its answer, with Ask
-// about this. The orchestrator's and the runner's sides are stubbed with their tokens, as passage.spec.ts does, in a
-// vault of their own (server.py's Passages.git); each test writes the note it changes.
+// staff's proposal replaces the passage as one step, all of it marked (#131), with Undo · Done. Nothing is saved while
+// the bar is untouched; Done saves; Undo puts the original back, after typing elsewhere too. Stop, typing inside the
+// passage and leaving the note end the request and change nothing; typing elsewhere doesn't. No proposal: its answer,
+// with Ask about this. The orchestrator's and the runner's sides are stubbed with their tokens, as passage.spec.ts
+// does, in a vault of their own (server.py's Passages.git); each test writes the note it changes.
 
 const PASSAGE = 'A decision log keeps the reasons next to the outcome.';
 const OTHER = 'The log only pays off if people read it.';
@@ -58,22 +58,28 @@ const saved = async (page: Page, s: Setup) => (await (await page.request.get(at(
 const answered = (page: Page, what: 'changes' | 'stop') => page.waitForResponse((r) => r.request().method() === 'POST'
   && (what === 'changes' ? r.url().endsWith('/ui/api/chat/changes') : /\/ui\/api\/chat\/messages\/[^/]+\/stop$/.test(r.url())));
 
-/** The text selected in the editor, as a mouse would: a DOM range, which CodeMirror takes as its selection. */
+/** The text selected in the editor, as a mouse would: a DOM range, which CodeMirror takes as its selection. Across
+ *  text nodes too: the changed text's mark is a span of its own, so a selection over its edge spans two. */
 async function select(editor: Locator, text: string) {
   await editor.click();
   await editor.evaluate((el, wanted) => {
-    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const i = n.textContent!.indexOf(wanted);
-      if (i < 0) continue;
-      const r = document.createRange();
-      r.setStart(n, i);
-      r.setEnd(n, i + wanted.length);
-      getSelection()!.removeAllRanges();
-      getSelection()!.addRange(r);
-      return;
-    }
-    throw new Error(`Not in the editor: ${wanted}`);
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes: Text[] = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) nodes.push(n as Text);
+    const i = nodes.map((n) => n.data).join('').indexOf(wanted);
+    if (i < 0) throw new Error(`Not in the editor: ${wanted}`);
+    /** The node and offset at `at` in the joined text; `end`: the end of a node rather than the start of the next. */
+    const spot = (at: number, end: boolean): [Text, number] => {
+      for (const n of nodes) {
+        if (end ? at <= n.data.length : at < n.data.length) return [n, at];
+        at -= n.data.length;
+      }
+      throw new Error('past the end');
+    };
+    const r = document.createRange();
+    r.setStart(...spot(i, false));
+    r.setEnd(...spot(i + wanted.length, true));
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
   }, text);
   await editor.page().waitForFunction((wanted) => getSelection()?.toString() === wanted, text);
 }
@@ -109,8 +115,8 @@ async function askChange(page: Page, s: Setup, change: string, preset = true, ty
   await expect(bar(page).getByRole('button', { name: 'Stop' })).toBeVisible();
 }
 
-/** The orchestrator's and the runner's part: the waiting turn's run, `quoted` in its prompt; `propose` its change; then
- *  its reply. */
+/** The orchestrator's and the runner's part: the waiting turn's run, `quoted` in its prompt; `propose` its change ('':
+ *  the passage taken out); then its reply. */
 async function run(s: Setup, reply: string, propose?: string, quoted = PASSAGE) {
   const started = await s.starter.post(`/api/v1/agents/${s.id}/runs`, { headers: s.auth });
   expect(started.status(), await started.text()).toBe(201);
@@ -119,7 +125,7 @@ async function run(s: Setup, reply: string, propose?: string, quoted = PASSAGE) 
   const bundle = await (await s.starter.get(`/api/v1/runs/${r.run_id}/bundle`, { headers: own })).json();
   expect(bundle.prompt).toContain(`> ${quoted}\n`);
   expect(bundle.prompt).toContain('change to the passage in place');
-  if (propose) expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: propose } })).status()).toBe(200);
+  if (propose !== undefined) expect((await s.starter.post('/api/v1/chat/proposal', { headers: own, data: { text: propose } })).status()).toBe(200);
   expect((await s.starter.post(`/api/v1/runs/${r.run_id}/end`, { headers: s.auth, data: { status: 'ok', reply } })).status()).toBe(200);
 }
 
@@ -133,7 +139,7 @@ test('⌘J, Enter, Make shorter: changed in place, nothing saved until Done; Und
     const editor = editorOf(page);
     await expect(editor).toContainText(SHORT);
     await expect(editor).not.toContainText(PASSAGE);
-    await expect(page.locator('.cm-changed')).toHaveText(['reasons.']); // the words it put in, marked
+    await expect(page.locator('.cm-changed')).toHaveText([SHORT]); // the whole new passage, marked: what Undo reverts
     await expect(said(page).filter({ hasText: 'Changed. Undo puts the text back; Done keeps it.' })).toHaveCount(1);
     await expect(page.getByRole('complementary', { name: /^About this/ })).toHaveCount(0); // no panel
     await page.clock.fastForward(61_000); // a minute with the bar untouched: a pause's commit would be due twice over
@@ -192,6 +198,24 @@ test('⌘J, Enter, Make shorter: changed in place, nothing saved until Done; Und
     await page.keyboard.press('ControlOrMeta+z');
     await expect(editor).toContainText(SHORT);
     await expect(editor).not.toContainText(PASSAGE);
+    await expect(bar(page)).toHaveCount(0);
+  } finally {
+    await tearDown(page, s);
+  }
+});
+
+test('a change that takes the whole passage out marks nothing, and Undo puts it back (#131)', async ({ page, playwright, baseURL }) => {
+  test.setTimeout(60_000);
+  const s = await setUp(page, playwright, baseURL, 'emptied');
+  try {
+    await askChange(page, s, 'Remove this sentence', false);
+    await run(s, 'Took it out.', '');
+    const editor = editorOf(page);
+    await expect(editor).not.toContainText(PASSAGE);
+    await expect(bar(page).getByRole('button', { name: 'Done' })).toBeVisible();
+    await expect(page.locator('.cm-changed')).toHaveCount(0); // an empty passage: nothing to mark, and nothing thrown
+    await bar(page).getByRole('button', { name: 'Undo' }).click();
+    await expect(editor).toContainText(`something. ${PASSAGE} Written`);
     await expect(bar(page)).toHaveCount(0);
   } finally {
     await tearDown(page, s);
@@ -262,6 +286,7 @@ test('Stop, typing inside the passage and leaving the note each end the request 
     await run(s, 'It is short already.');
     await expect(bar(page)).toContainText('It is short already.');
     await expect(editorOf(page)).toContainText(PASSAGE);
+    await expect(page.locator('.cm-changed')).toHaveCount(0); // followed for Ask about this, never marked
     await bar(page).getByRole('button', { name: 'Ask about this' }).click();
     const panel = page.getByRole('complementary', { name: 'About this passage' });
     await expect(panel.locator('blockquote')).toContainText(PASSAGE);
