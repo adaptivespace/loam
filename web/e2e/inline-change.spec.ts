@@ -58,22 +58,28 @@ const saved = async (page: Page, s: Setup) => (await (await page.request.get(at(
 const answered = (page: Page, what: 'changes' | 'stop') => page.waitForResponse((r) => r.request().method() === 'POST'
   && (what === 'changes' ? r.url().endsWith('/ui/api/chat/changes') : /\/ui\/api\/chat\/messages\/[^/]+\/stop$/.test(r.url())));
 
-/** The text selected in the editor, as a mouse would: a DOM range, which CodeMirror takes as its selection. */
+/** The text selected in the editor, as a mouse would: a DOM range, which CodeMirror takes as its selection. Across
+ *  text nodes too: the changed text's mark is a span of its own, so a selection over its edge spans two. */
 async function select(editor: Locator, text: string) {
   await editor.click();
   await editor.evaluate((el, wanted) => {
-    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const i = n.textContent!.indexOf(wanted);
-      if (i < 0) continue;
-      const r = document.createRange();
-      r.setStart(n, i);
-      r.setEnd(n, i + wanted.length);
-      getSelection()!.removeAllRanges();
-      getSelection()!.addRange(r);
-      return;
-    }
-    throw new Error(`Not in the editor: ${wanted}`);
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes: Text[] = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) nodes.push(n as Text);
+    const i = nodes.map((n) => n.data).join('').indexOf(wanted);
+    if (i < 0) throw new Error(`Not in the editor: ${wanted}`);
+    /** The node and offset at `at` in the joined text; `end`: the end of a node rather than the start of the next. */
+    const spot = (at: number, end: boolean): [Text, number] => {
+      for (const n of nodes) {
+        if (end ? at <= n.data.length : at < n.data.length) return [n, at];
+        at -= n.data.length;
+      }
+      throw new Error('past the end');
+    };
+    const r = document.createRange();
+    r.setStart(...spot(i, false));
+    r.setEnd(...spot(i + wanted.length, true));
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
   }, text);
   await editor.page().waitForFunction((wanted) => getSelection()?.toString() === wanted, text);
 }
