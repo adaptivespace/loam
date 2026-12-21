@@ -3,11 +3,11 @@ import { expect, freshCode, test } from './fixtures';
 import { writeHeaders } from './helpers';
 
 // A change in place (#87): select text in a note, Change… (or ⌘J, Enter), a preset or your words, and your chief of
-// staff's proposal replaces the passage as one step, its new words marked, with Undo · Done. Nothing is saved while the
-// bar is untouched; Done saves; Undo puts the original back, after typing elsewhere too. Stop, typing inside the passage
-// and leaving the note end the request and change nothing; typing elsewhere doesn't. No proposal: its answer, with Ask
-// about this. The orchestrator's and the runner's sides are stubbed with their tokens, as passage.spec.ts does, in a
-// vault of their own (server.py's Passages.git); each test writes the note it changes.
+// staff's proposal replaces the passage as one step, all of it marked (#131), with Undo · Done. Nothing is saved while
+// the bar is untouched; Done saves; Undo puts the original back, after typing elsewhere too. Stop, typing inside the
+// passage and leaving the note end the request and change nothing; typing elsewhere doesn't. No proposal: its answer,
+// with Ask about this. The orchestrator's and the runner's sides are stubbed with their tokens, as passage.spec.ts
+// does, in a vault of their own (server.py's Passages.git); each test writes the note it changes.
 
 const PASSAGE = 'A decision log keeps the reasons next to the outcome.';
 const OTHER = 'The log only pays off if people read it.';
@@ -133,7 +133,7 @@ test('⌘J, Enter, Make shorter: changed in place, nothing saved until Done; Und
     const editor = editorOf(page);
     await expect(editor).toContainText(SHORT);
     await expect(editor).not.toContainText(PASSAGE);
-    await expect(page.locator('.cm-changed')).toHaveText(['reasons.']); // the words it put in, marked
+    await expect(page.locator('.cm-changed')).toHaveText([SHORT]); // the whole new passage, marked: what Undo reverts
     await expect(said(page).filter({ hasText: 'Changed. Undo puts the text back; Done keeps it.' })).toHaveCount(1);
     await expect(page.getByRole('complementary', { name: /^About this/ })).toHaveCount(0); // no panel
     await page.clock.fastForward(61_000); // a minute with the bar untouched: a pause's commit would be due twice over
