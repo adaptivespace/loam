@@ -6,8 +6,8 @@ license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi>=0.168.0",
-    "uvicorn>=0.56.0",
+    "fastapi>=0.168.3",
+    "uvicorn>=0.58.0",
     "argon2-cffi>=25.1",
     "pyotp>=2.12.5",
     "cryptography>=51.0.1",
@@ -16,16 +16,16 @@ dependencies = [
     "icalendar>=7.3.3",
     "recurring-ical-events>=3.10.3",
     "tzdata>=2026.6",
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.37",
     "dkimpy>=1.1.8",
     "pyspf>=2.0.14",
     "dnspython>=2.9.2",
     "authres>=1.2",
     "publicsuffixlist>=1.1.2.20261209",
     "nh3>=0.3.8",
-    "pyyaml>=6.0.4",
+    "pyyaml>=6.0.5",
     "readability-lxml>=0.9",
-    "lxml>=6.1",
+    "lxml>=6.2.1",
     "defusedxml>=0.7.1",
 ]
 
