@@ -27,19 +27,19 @@
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.3",
     "dompurify": "^3.5.1",
-    "marked": "^18.4.1",
+    "marked": "^18.4.2",
     "node-diff3": "4.0.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^24.19.5",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.8.0",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "typescript": "^5.9.3",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
