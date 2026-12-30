@@ -393,6 +393,46 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
 
 const LONG = `---\ntitle: Long memory\n---\n# Long memory\n\n${'A decision log is read before a question is opened again. '.repeat(100)}\n`;
 
+// The editor holds the note's text without its frontmatter, split as the note opened. Split anew, the saved file would
+// give these to the frontmatter: the passage was refused, "Select the passage again", until the note was opened again.
+for (const [label, body, typed, saved] of [
+  ['a blank line', BODY, '\n', BODY.replace('---\n# ', '---\n\n# ')],
+  ['a frontmatter', BODY.replace(/^---[\s\S]*?---\n/, ''), '---\ntitle: Decision memory\n---\n', BODY],
+] as const) {
+  test(`${label} typed at the top of the note: a passage is asked about and changed as before`, async ({ page, playwright, baseURL }) => {
+    test.setTimeout(60_000);
+    const s = await setUp(page, playwright, baseURL, `top-${typed.length}`, { body });
+    try {
+      await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(s.path)}`);
+      const editor = editorOf(page);
+      await expect(editor).toContainText(PASSAGE);
+      await editor.focus();
+      await page.keyboard.press('ControlOrMeta+Home');
+      await page.keyboard.type(typed);
+      await select(editor, PASSAGE);
+      await page.getByRole('toolbar', { name: 'Note' }).getByRole('button', { name: 'Ask an agent' }).click();
+      const panel = passagePanel(page, 'desktop');
+      await expect(panel.locator('blockquote')).toContainText(PASSAGE);
+      await expect(page.locator('.cm-passage')).toHaveText(PASSAGE); // marked where it is, not a line off
+      expect((await (await page.request.get(at(s.vault, s.path))).json()).body).toBe(saved);
+      await panel.getByRole('button', { name: 'Close' }).click();
+
+      await select(editor, PASSAGE);
+      await page.keyboard.press('ControlOrMeta+j');
+      await page.keyboard.press('Enter');
+      const asked = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/ui/api/chat/changes'));
+      await page.getByRole('dialog', { name: 'Change the selected text' }).getByRole('button', { name: 'Make shorter' }).click();
+      const from = saved.indexOf(PASSAGE);
+      expect((await asked).status()).toBe(201);
+      expect((await asked).request().postDataJSON().anchor).toMatchObject({ from, to: from + PASSAGE.length, passage: PASSAGE });
+      await expect(page.locator('.cm-changing')).toHaveText(PASSAGE);
+      await page.getByRole('group', { name: 'Change in place' }).getByRole('button', { name: 'Stop' }).click();
+    } finally {
+      await tearDown(page, s);
+    }
+  });
+}
+
 test('Ctrl/Cmd+J with nothing selected asks about the whole note: an answer, and no change offered', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'whole');

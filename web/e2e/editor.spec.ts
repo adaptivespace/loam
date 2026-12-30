@@ -404,6 +404,45 @@ test('a note renamed by typing over its title: Esc puts it back, a refusal keeps
   }
 });
 
+test('a blank line, or a frontmatter, typed at the top of a note stays once in it when its title is typed over and you type on', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { vault, headers } = await connect(page);
+  const stamp = Date.now(), made: string[] = [];
+  const name = (title: string) => `📘 Knowledge/Concepts/${title} ${stamp}.md`;
+  try {
+    for (const [title, body, typed, top] of [
+      ['Blank', '---\ntitle: Old\n---\nText.\n', '\n', '\n'],
+      ['Front', 'Text.\n', '---\ntitle: Old\n---\n', ''],
+    ]) {
+      made.push(name(title), name(`${title} renamed`));
+      expect((await page.request.put(at(vault, name(title)), { headers, data: { body } })).status()).toBe(201);
+      await page.goto(href(vault, name(title)));
+      const pane = page.getByRole('region', { name: 'Note' }), editor = pane.getByRole('textbox', { name: 'The note' }), field = pane.getByRole('textbox', { name: 'Title' });
+      await expect(editor).toContainText('Text.');
+      await editor.focus();
+      await page.keyboard.press('ControlOrMeta+Home');
+      await page.keyboard.type(typed);
+      await field.fill(`${title} renamed ${stamp}`);
+      await field.press('Enter');
+      const file = `---\ntitle: ${title} renamed ${stamp}\n---\n${top}Text.`;
+      await expect.poll(async () => (await page.request.get(at(vault, name(`${title} renamed`)))).status()).toBe(200);
+      await expect.poll(async () => (await read(page, vault, name(`${title} renamed`))).body).toBe(`${file}\n`);
+      await editor.getByText('Text.').click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' More.');
+      await page.keyboard.press('ControlOrMeta+s');
+      await expect.poll(async () => (await read(page, vault, name(`${title} renamed`))).body).toContain('More.');
+      expect((await read(page, vault, name(`${title} renamed`))).body).toBe(`${file} More.\n`);
+    }
+  } finally {
+    for (const path of made) {
+      const left = await page.request.get(at(vault, path));
+      if (left.ok()) await page.request.delete(`${at(vault, path)}?etag=${(await left.json()).etag}`, { headers });
+    }
+    await page.request.delete(`/ui/api/integrations/${vault}`, { headers });
+  }
+});
+
 test('a note changed elsewhere while you edit, and one a sync left in conflict: both versions side by side, none lost', async ({ page, playwright, baseURL }) => {
   const { vault, headers } = await connect(page);
   const before = await read(page, vault, DECISIONS);
