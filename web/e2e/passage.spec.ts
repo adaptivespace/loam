@@ -433,6 +433,66 @@ for (const [label, body, typed, saved] of [
   });
 }
 
+test('the passage stays marked where it is, or not at all, as the raw text is edited and shown again unsaved', async ({ page, playwright, baseURL }) => {
+  test.setTimeout(60_000);
+  const s = await setUp(page, playwright, baseURL, 'marks');
+  try {
+    const editor = editorOf(page), mark = page.locator('.cm-passage');
+    const toggle = async (raw: boolean) => {
+      await page.keyboard.press('ControlOrMeta+e');
+      await expect(page.locator('.note-editor.raw')).toHaveCount(raw ? 1 : 0);
+      await page.locator('.cm-content').focus(); // a new editor, with a name of its own when raw
+    };
+    for (const [edit, change, marked] of [
+      ['a frontmatter line added', async () => { // after `title:`
+        await page.keyboard.press('ControlOrMeta+Home');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('End');
+        await page.keyboard.type('\ntype: concept');
+      }, true],
+      ['the frontmatter deleted', async () => {
+        await page.keyboard.press('ControlOrMeta+Home');
+        for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowDown');
+        await page.keyboard.press('Delete');
+      }, true],
+      ['typed below the passage', async () => {
+        await page.keyboard.press('ControlOrMeta+End');
+        await page.keyboard.type('More.');
+      }, true],
+      ['typed above the passage', async () => {
+        await page.keyboard.press('ControlOrMeta+Home');
+        for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+        await page.keyboard.type('More.');
+      }, false],
+    ] as [string, () => Promise<void>, boolean][]) {
+      await test.step(edit, async () => {
+        const path = s.path.replace('.md', `, ${edit}.md`); // a note of its own: leaving one saves its edit
+        expect((await page.request.put(at(s.vault, path), { headers: s.headers, data: { body: BODY } })).status()).toBe(201);
+        await page.goto(`/#/knowledge/${s.vault}/n/${encodeURIComponent(path)}`);
+        await expect(page).toHaveURL(new RegExp(`${encodeURIComponent(`${edit}.md`)}$`));
+        await expect(page.locator('[data-passage-panel]')).toHaveCount(0); // the note before's: gone with it
+        await expect(editor).toContainText(PASSAGE);
+        await editor.focus();
+        await page.keyboard.press('ControlOrMeta+Home');
+        if (edit.startsWith('typed')) await page.keyboard.press('Enter'); // a blank line at the top too, saved as the text's
+        await select(editor, PASSAGE);
+        await page.getByRole('toolbar', { name: 'Note' }).getByRole('button', { name: 'Ask an agent' }).click();
+        await expect(mark).toHaveText(PASSAGE);
+        await editor.focus();
+        await toggle(true);
+        await expect(mark).toHaveText(PASSAGE);
+        await change();
+        await toggle(false);
+        await expect(page.getByRole('region', { name: 'Note' }).locator('.status')).toHaveText('Edited'); // not saved: the panel's passage is of the version before
+        if (marked) await expect.soft(mark).toHaveText(PASSAGE);
+        else await expect.soft(mark).toHaveCount(0);
+      });
+    }
+  } finally {
+    await tearDown(page, s);
+  }
+});
+
 test('Ctrl/Cmd+J with nothing selected asks about the whole note: an answer, and no change offered', async ({ page, playwright, baseURL }) => {
   test.setTimeout(60_000);
   const s = await setUp(page, playwright, baseURL, 'whole');

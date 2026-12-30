@@ -443,6 +443,55 @@ test('a blank line, or a frontmatter, typed at the top of a note stays once in i
   }
 });
 
+test('typing goes on in a note while its title is typed over, its frontmatter typed in the text: nothing lost, ⌘Z still there', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { vault, headers } = await connect(page);
+  const stamp = Date.now();
+  const name = (title: string) => `📘 Knowledge/Concepts/${title} ${stamp}.md`;
+  try {
+    expect((await page.request.put(at(vault, name('Typing')), { headers, data: { body: 'Text.\n' } })).status()).toBe(201);
+    await page.goto(href(vault, name('Typing')));
+    const pane = page.getByRole('region', { name: 'Note' }), editor = pane.getByRole('textbox', { name: 'The note' }), field = pane.getByRole('textbox', { name: 'Title' });
+    await expect(editor).toContainText('Text.');
+    await editor.focus();
+    await page.keyboard.press('ControlOrMeta+Home');
+    await page.keyboard.type('---\ntitle: Old\n---\n');
+    let release = () => {};
+    const held = new Promise<void>((ok) => (release = ok));
+    await page.route('**/ui/api/vaults/**', async (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      const answer = await route.fetch();
+      await held;
+      await route.fulfill({ response: answer });
+    });
+    const asked = page.waitForRequest((r) => r.method() === 'PATCH');
+    await field.fill(`Typed ${stamp}`);
+    await field.press('Enter');
+    await asked;
+    await editor.getByText('Text.').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Before,');
+    const landed = page.waitForURL(new RegExp(`${encodeURIComponent(`Typed ${stamp}.md`)}$`));
+    release();
+    await page.keyboard.type(' while the answer comes and the title is written,', { delay: 20 });
+    await landed;
+    await expect(editor).toBeFocused();
+    await page.keyboard.type(' and after.');
+    await page.keyboard.press('ControlOrMeta+s');
+    const typed = 'Text. Before, while the answer comes and the title is written, and after.\n';
+    await expect.poll(async () => (await read(page, vault, name('Typed'))).body).toBe(`---\ntitle: Typed ${stamp}\n---\n${typed}`);
+    for (let i = 0; i < 20 && (await editor.innerText()).includes('Before'); i++) await page.keyboard.press('ControlOrMeta+z');
+    await expect(editor).not.toContainText('Before'); // what was typed before the title landed can still be undone
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const path of ['Typing', 'Typed'].map(name)) {
+      const left = await page.request.get(at(vault, path));
+      if (left.ok()) await page.request.delete(`${at(vault, path)}?etag=${(await left.json()).etag}`, { headers });
+    }
+    await page.request.delete(`/ui/api/integrations/${vault}`, { headers });
+  }
+});
+
 test('a note changed elsewhere while you edit, and one a sync left in conflict: both versions side by side, none lost', async ({ page, playwright, baseURL }) => {
   const { vault, headers } = await connect(page);
   const before = await read(page, vault, DECISIONS);

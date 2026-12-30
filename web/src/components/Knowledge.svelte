@@ -527,8 +527,8 @@
     if (titled !== null && raw) show(titled, true);
     else if (titled !== null) {
       const head = retitled(front, s.title); // the editor's own split, never a new one: a blank line typed at the top stays the text's
-      if (head === null) show(titled); // the frontmatter was typed into the text: the editor shows its new title
-      else [full, front] = [titled, head];
+      if (head !== null) [full, front] = [titled, head];
+      else editor?.become(titled.slice(0, titled.length - tail.length)); // the frontmatter was typed into the text: changed there (`full` follows), as you may be typing
     }
     if (full === n.body) return end(null, true, keeper);
     keeper.change(full);
@@ -869,15 +869,18 @@
     });
   });
 
-  // The passage marked in the editor while its panel is open: when it opens or moves, and in a new editor, for the version
-  // the editor shows. Then the editor carries it through your typing.
+  // The passage marked in the editor while its panel is open: when it opens or moves, and in a new editor. Then the editor
+  // carries it through your typing. A new editor can show edits not saved yet: its frontmatter's length is then not the
+  // saved file's, so both starts are tried, and the text up to the passage's end has to be the file's, or nothing is marked.
   $effect(() => {
     const a = asking?.anchor;
     void mount;
     untrack(() => {
-      const [s, e] = note ? [editorStart(), editorEnd(note.body)] : [0, 0];
-      const r = a && a.from !== null && a.to !== null && note && a.vault_id === note.vault_id && a.path === note.path && a.etag === note.etag
-        ? toDoc(note.body, s, note.body.slice(s, e).replace(/\r\n?/g, '\n'), a.from, a.to, e) : null;
+      const at = (n: Note, from: number, to: number) => {
+        const text = (raw ? full : full.slice(front.length, full.length - tail.length)).replace(/\r\n?/g, '\n'), e = editorEnd(n.body);
+        return toDoc(n.body, editorStart(), text, from, to, e) ?? (raw ? null : toDoc(n.body, frontOf(n.body)[0].length, text, from, to, e));
+      };
+      const r = a && a.from !== null && a.to !== null && note && a.vault_id === note.vault_id && a.path === note.path && a.etag === note.etag ? at(note, a.from, a.to) : null;
       mark = r ? { ...r, n: 1 } : null;
     });
   });
