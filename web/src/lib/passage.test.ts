@@ -40,7 +40,14 @@ describe('the anchor in the editor', () => {
     const from = BODY.indexOf(PASSAGE);
     expect(toDoc(BODY, FRONT.length, REST, from, from + PASSAGE.length)).toEqual({ from: from - FRONT.length, to: from - FRONT.length + PASSAGE.length });
     expect(toDoc(BODY, FRONT.length, REST, 4, 10)).toBeNull();
-    expect(toDoc(BODY, FRONT.length, `${REST}typed`, from, from + 3)).toBeNull();
+  });
+
+  it('is found with edits not saved yet below it, and nothing with any above or in it', () => {
+    const from = BODY.indexOf(PASSAGE), to = from + PASSAGE.length;
+    expect(toDoc(BODY, FRONT.length, `${REST}typed`, from, to)).toEqual({ from: from - FRONT.length, to: to - FRONT.length });
+    expect(toDoc(BODY, FRONT.length, `typed${REST}`, from, to)).toBeNull();
+    expect(toDoc(BODY, FRONT.length, REST.replace('log keeps', 'log always keeps'), from, to)).toBeNull();
+    expect(toDoc(BODY, FRONT.length + 5, REST, from, to)).toBeNull(); // not where the editor's text starts
   });
 });
 

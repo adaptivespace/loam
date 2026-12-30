@@ -525,7 +525,11 @@
     }
     const titled = retitle ? retitled(full, s.title) : null;
     if (titled !== null && raw) show(titled, true);
-    else if (titled !== null) [full, front] = [titled, partsOf(titled)[0]];
+    else if (titled !== null) {
+      const head = retitled(front, s.title); // the editor's own split, never a new one: a blank line typed at the top stays the text's
+      if (head !== null) [full, front] = [titled, head];
+      else editor?.become(titled.slice(0, titled.length - tail.length)); // the frontmatter was typed into the text: changed there (`full` follows), as you may be typing
+    }
     if (full === n.body) return end(null, true, keeper);
     keeper.change(full);
     await keeper.commit();
@@ -776,8 +780,9 @@
   let asking = $state<{ anchor: Anchor; chat: string | null } | null>(null);
   let mark = $state<{ from: number; to: number; n: number } | null>(null);
 
-  /** Where the editor's text starts in the file: after the frontmatter, unless it shows the raw file. */
-  const editorStart = (body: string) => (raw ? 0 : frontOf(body)[0].length);
+  /** Where the editor's text starts in the file: after the frontmatter it was opened without (`show`'s, not this
+   *  version's: a blank line typed at the top would be the frontmatter's in a new split), unless it shows the raw file. */
+  const editorStart = () => (raw ? 0 : front.length);
   /** Where it ends: before the closing sections it was opened without (`show`'s, not this version's: a line break typed
    *  at the end would be the tail's in a new split), unless it shows the raw file. A note that doesn't end with them
    *  any more maps nowhere: "Select the passage again". */
@@ -800,7 +805,7 @@
       return toast(`Save your changes first: ${whole ? 'the agent reads the note' : 'the passage has to be in the note'} as it’s saved`, { tone: 'error' });
     }
     if (whole || !sel) return void (asking = { anchor: wholeOf(note), chat: null });
-    openAnchor(passage(note, toBody(note.body, editorStart(note.body), sel.doc, sel.from, sel.to, editorEnd(note.body))));
+    openAnchor(passage(note, toBody(note.body, editorStart(), sel.doc, sel.from, sel.to, editorEnd(note.body))));
   }
 
   /** The selection's range of the note as its anchor, or why not. */
@@ -864,15 +869,18 @@
     });
   });
 
-  // The passage marked in the editor while its panel is open: when it opens or moves, and in a new editor, for the version
-  // the editor shows. Then the editor carries it through your typing.
+  // The passage marked in the editor while its panel is open: when it opens or moves, and in a new editor. Then the editor
+  // carries it through your typing. A new editor can show edits not saved yet: its frontmatter's length is then not the
+  // saved file's, so both starts are tried, and the text up to the passage's end has to be the file's, or nothing is marked.
   $effect(() => {
     const a = asking?.anchor;
     void mount;
     untrack(() => {
-      const [s, e] = note ? [editorStart(note.body), editorEnd(note.body)] : [0, 0];
-      const r = a && a.from !== null && a.to !== null && note && a.vault_id === note.vault_id && a.path === note.path && a.etag === note.etag
-        ? toDoc(note.body, s, note.body.slice(s, e).replace(/\r\n?/g, '\n'), a.from, a.to, e) : null;
+      const at = (n: Note, from: number, to: number) => {
+        const text = (raw ? full : full.slice(front.length, full.length - tail.length)).replace(/\r\n?/g, '\n'), e = editorEnd(n.body);
+        return toDoc(n.body, editorStart(), text, from, to, e) ?? (raw ? null : toDoc(n.body, frontOf(n.body)[0].length, text, from, to, e));
+      };
+      const r = a && a.from !== null && a.to !== null && note && a.vault_id === note.vault_id && a.path === note.path && a.etag === note.etag ? at(note, a.from, a.to) : null;
       mark = r ? { ...r, n: 1 } : null;
     });
   });
@@ -888,7 +896,7 @@
   /** Under the selection's end, or above its start when there's no room below; kept in the note's visible part. */
   function placeMenu() {
     const sel = editable ? editor?.selected() : null;
-    selLong = !!sel && !!note && overMax(note.body, editorStart(note.body), sel.doc, sel.from, sel.to, editorEnd(note.body));
+    selLong = !!sel && !!note && overMax(note.body, editorStart(), sel.doc, sel.from, sel.to, editorEnd(note.body));
     const box = editable ? editor?.selectionBox() : readingBox(), room = noteSection?.getBoundingClientRect(), seen = pane?.getBoundingClientRect();
     if (!box || !room || !seen) return void (selMenu = null);
     const [w, h] = [selMenuEl?.offsetWidth ?? 200, selMenuEl?.offsetHeight ?? 40];
@@ -1050,7 +1058,7 @@
     if (!n || keyOf(n) !== key || editor !== ed || saver !== s || s.state !== 'saved' || !sel) {
       return toast('Save your changes first: the passage has to be in the note as it’s saved', { tone: 'error' });
     }
-    const a = passage(n, toBody(n.body, editorStart(n.body), sel.doc, sel.from, sel.to, editorEnd(n.body)));
+    const a = passage(n, toBody(n.body, editorStart(), sel.doc, sel.from, sel.to, editorEnd(n.body)));
     if (typeof a === 'string') return toast(a, { tone: 'error' });
     ed.startChange(sel.from, sel.to);
     ed.select(sel.to, sel.to); // the caret after it: no selection, so no menu on it while it shimmers

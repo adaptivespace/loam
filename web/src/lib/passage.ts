@@ -40,11 +40,11 @@ export function overMax(body: string, start: number, doc: string, from: number, 
   return [...(toBody(body, start, doc, from, to, end)?.passage ?? doc.slice(from, to))].length > PASSAGE_MAX;
 }
 
-/** The anchor's range [from, to) of the whole file `body` in the editor's text, `body`'s [start, end): null when the
- *  editor doesn't show `body` (edits not saved yet) or the range isn't all in what it shows (the frontmatter, the
- *  closing sections). */
+/** The anchor's range [from, to) of the whole file `body` in the editor's text `doc`, which shows `body`'s [start, end):
+ *  null when `doc` isn't `body`'s text up to the range's end (edits not saved yet above or in it: where it is can't be
+ *  known), or the range isn't all in what the editor shows (the frontmatter, the closing sections). */
 export function toDoc(body: string, start: number, doc: string, from: number, to: number, end = body.length): { from: number; to: number } | null {
-  if (from < start || to > end || from > to || asEditor(body.slice(start, end)) !== doc) return null;
+  if (from < start || to > end || from > to || !doc.startsWith(asEditor(body.slice(start, to)))) return null;
   const at = (pos: number) => asEditor(body.slice(start, pos)).length;
   return { from: at(from), to: at(to) };
 }

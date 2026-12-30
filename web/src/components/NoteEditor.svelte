@@ -138,6 +138,17 @@
     }
   });
 
+  /** The editor's text made `text` (a title typed over, written in a frontmatter that's in the text), only what differs
+   *  replaced, as one step of its own in the history: the focus, the caret and your typing go on. */
+  export function become(text: string) {
+    if (!view) return;
+    const now = view.state.doc.toString(), most = Math.min(now.length, text.length);
+    let a = 0, z = 0; // the same at the start, and at the end
+    while (a < most && now[a] === text[a]) a++;
+    while (z < most - a && now[now.length - 1 - z] === text[text.length - 1 - z]) z++;
+    view.dispatch({ changes: { from: a, to: now.length - z, insert: text.slice(a, text.length - z) }, annotations: [ours.of(true), isolateHistory.of('full')] });
+  }
+
   /** The selection's range in the editor's text, as a change in place asks for it, shimmering until it's answered. */
   export function startChange(from: number, to: number) {
     view?.dispatch({ effects: changingTo.of({ from, to, placed: false, marked: false }) });
